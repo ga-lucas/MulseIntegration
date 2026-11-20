@@ -36,4 +36,5 @@ For faster restarts, [keep Keycloak running in Docker](docs/feature-reference.md
 - [Feature reference](docs/feature-reference.md) - flow design, execution, storage, and API behavior
 - [Module developer guide](Module-Developer-Guide.md) - build and load custom modules
 - [BizTalk import compatibility plan](BizTalk-Import-Compatibility-Plan.md) - supported behavior and known gaps
+- [Notifications and reporting plan](docs/notifications-and-reporting-plan.md) - planned scheduled reports, failure alerts, and provider-neutral notification plugins
 - [Service container publishing](Service/README.md)

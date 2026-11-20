@@ -60,6 +60,9 @@ See the exact signatures in `Mulse.Modules\Abstractions`. Fetch/parse graph edge
 routes and retry/compensation boundaries belong to the saved `PipelineDefinition`, not to registration order.
 Do not use a deliver extension to hide parsing errors or an augment to perform untracked delivery effects.
 
+Operational notification channels are a planned extension, distinct from flow delivery modules. See the
+[notifications and reporting plan](docs/notifications-and-reporting-plan.md) for the proposed SDK and rollout.
+
 ## Confirmed delivery
 
 A delivery action may opt into `RequireConfirmation` (default `false`). It requires database storage and an
