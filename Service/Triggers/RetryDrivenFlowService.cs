@@ -28,7 +28,7 @@ public sealed class RetryDrivenFlowService(
             {
                 if (processing?.IsAccepting != false) await ResumeDueRetriesAsync(stoppingToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(exception, "Retry driver poll failed unexpectedly; will retry on the next poll.");
             }
@@ -64,7 +64,7 @@ public sealed class RetryDrivenFlowService(
                     retryState.FlowId, retryState.ExecutionId, retryState.StageId, result.Outcome);
             }
             catch (AdmissionRejectedException) when (processing?.IsAccepting == false) { return; }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(
                     exception,

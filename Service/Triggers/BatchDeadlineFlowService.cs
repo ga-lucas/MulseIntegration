@@ -16,11 +16,11 @@ public sealed class BatchDeadlineFlowService(IFlowRuntime runtime, ILogger<Batch
                     stoppingToken.ThrowIfCancellationRequested();
                     if (processing?.IsAccepting == false) break;
                     try { await runtime.ReleaseDueBatchAsync(flow.Id, stoppingToken).ConfigureAwait(false); }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                     { logger.LogError(ex, "Persisted deadline check failed for flow {FlowId}; pending data is retained for review/retry.", flow.Id); }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             { logger.LogError(ex, "Deadline poll failed; the next poll will check persisted deadlines again."); }
             await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken).ConfigureAwait(false);
         }

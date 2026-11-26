@@ -135,6 +135,20 @@ public sealed class ProcessingCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void SameFlowAdmissionIsBoundedWithoutBlockingIndependentFlows()
+    {
+        using var lifetime = new TestLifetime();
+        using var coordinator = Coordinator(Store(), lifetime, limit: 2);
+        using var orders = coordinator.Enter(execution: true, flowId: "orders");
+        Assert.Throws<AdmissionRejectedException>(() => coordinator.Enter(execution: true, flowId: "ORDERS"));
+        using var invoices = coordinator.Enter(execution: true, flowId: "invoices");
+        Assert.Equal(2, coordinator.GetStatus().ActiveExecutions);
+        orders.Dispose();
+        using var nextOrders = coordinator.Enter(execution: true, flowId: "orders");
+        Assert.Equal(2, coordinator.GetStatus().ActiveExecutions);
+    }
+
+    [Fact]
     public async Task PausePersistenceFailure_FailsClosedUntilRestart()
     {
         var store = Store();

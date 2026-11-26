@@ -29,8 +29,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IConfigValueResolver, ConfigValueResolver>();
         services.AddSingleton<IHttpInboundRegistry, HttpInboundRegistry>();
         services.AddOptions<ProcessingOptions>().Bind(configuration.GetSection("Processing"))
-            .Validate(options => options.ShutdownDrainSeconds is >= 1 and <= 3600 && options.MaxConcurrentExecutions is >= 1 and <= 10000,
-                "Processing ShutdownDrainSeconds must be 1-3600 and MaxConcurrentExecutions 1-10000.").ValidateOnStart();
+            .Validate(options => options.ShutdownDrainSeconds is >= 1 and <= 3600 && options.MaxConcurrentExecutions is >= 1 and <= 10000
+                && options.MaxConcurrentExecutionsPerFlow is >= 1 and <= 10000,
+                "Processing ShutdownDrainSeconds must be 1-3600 and execution limits must be 1-10000.").ValidateOnStart();
         services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(
             configuration.GetValue("Processing:ShutdownDrainSeconds", 90) + 30));
         services.AddSingleton<ProcessingCoordinator>();

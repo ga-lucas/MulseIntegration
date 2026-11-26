@@ -1,0 +1,104 @@
+# Flow worker isolation plan
+
+Status: planned; no worker-process isolation has been implemented. The current service executes modules in its own process. This document is an implementation plan, not an availability or security guarantee.
+
+## Goal and scope
+
+Run each active flow in its own supervised, long-lived local worker process so that a faulty, hot-loadable, externally authored module is much less likely to crash or hang the management service or another flow. Prioritize correctness, security and stability over throughput. Support Windows and Linux first; keep the core portable to macOS and add it to the tested platform matrix before claiming support there.
+
+External modules are assumed potentially buggy, not intentionally malicious. A process is a crash-containment boundary, not a sandbox: modules can still access whatever their worker identity and environment permit. Whole-host failure, disk exhaustion, shared external systems, kernel failure and machine-wide resource exhaustion remain shared failure domains. No design here can guarantee uninterrupted execution.
+
+### Target architecture
+
+- The **service** remains the sole workspace owner and authority for admission, flow definitions, package policy, durable state, inboxes, journal and recovery decisions. It owns worker supervision and all externally visible APIs. Workers never independently acquire workspace ownership or open the workspace database/state file.
+- A **flow worker** hosts the flow execution runtime and module instances for one flow identity at a time. Different flows never share a worker. It is started lazily or when needed for a push registration, reused while healthy, and stopped when disabled, idle or superseded. There is at most one current worker generation per flow; enforce a configurable global worker cap with explicit backpressure. Preserve the existing per-flow execution serialization and admission limits.
+- A separate, short-lived **package inspection worker** obtains externally authored package metadata and capabilities. The service must not load external plugin assemblies or run their installers, constructors, descriptor getters or disposal code. Inspection failure marks the package unavailable, not the service unhealthy. Built-in-only code may remain in the service where it does not invoke external modules.
+- Communicate using a versioned, bounded, authenticated local IPC protocol over cross-platform .NET named pipes, subject to a Phase 1 feasibility spike. If the supported platforms cannot provide the required access control, use another verified local transport and document it. Do not expose a public worker listener or pass secrets in process arguments. Parent-only IPC access is defense in depth, not a claim that same-user malicious code is sandboxed.
+- Keep the service as the durable-state broker. Extract interfaces from concrete host-only dependencies, including `FlowJournal`, and implement narrowly scoped worker proxies over IPC. Host calls are authorized against the worker's assigned flow, execution and generation. Preserve ordering, transaction boundaries, source receipts, retries, checkpoints and delivery intents; a transport acknowledgement must not stand in for a durable commit. Nested module invokers run within the same flow worker and retain existing behavior.
+- Worker ownership is tied to a service incarnation and a fenced generation. On disconnect workers must stop accepting work and exit; the service must not start a replacement until the old worker has exited or its ability to issue host operations has been revoked. A previously issued external request may still complete after termination: fencing IPC does not fence the destination. Handle orphan cleanup and parent crashes explicitly for each supported OS.
+
+## Repository baseline and constraints
+
+- `Service\Execution\FlowRuntime*.cs` currently runs stages, source outcomes, retries, native/ODX continuations and batch release in-process. `CoordinatedFlowRuntime` applies global and per-flow admission, and `ProcessingCoordinator` owns maintenance, shutdown drain and workspace failure behavior. Preserve all `IFlowRuntime` operations, not only manual execution.
+- `ModuleCatalog` loads installers and module instances, calls descriptors and manages package leases; `ModuleSynchronizationService` synchronizes them at startup and periodically. Moving only `ExecuteAsync` would leave plugin code in the service during registration and reload. `PluginLoadContext` is collectible but is not process or security isolation.
+- `PushTriggeredFlowService` currently registers external fetch modules in the service; `HttpInboundRegistry` holds in-process route objects. Push subscriptions and their signals need explicit cross-process lifecycle and routing. Durable inbox polling must remain active and not lose accepted work.
+- `FlowLinkChannel` is static process-local state in JSON mode; the database-backed path uses `IDurableInbox`. A worker-per-flow split would otherwise break JSON flow links. Broker the legacy non-durable channel in the service while preserving its existing process-local loss semantics, or explicitly block JSON flow links in isolated mode until a compatible broker exists. Never silently substitute or drop messages.
+- `ParsedDataMappingEndpoints` invokes parsers and transforms for inspection and preview; nested invokers and any other externally authored module invocation surface also need isolation. Audit all call sites, including authoring, package lifecycle and module capability checks. `NativeFlowTestRunner` uses explicit mocks and must remain mock-only.
+- Current database and JSON modes have different durability. `FlowJournal` and its recovery rules apply to database-backed work; JSON queues and watcher notifications are not made durable merely by adding workers. Preserve current provider behavior and make unsupported cases explicit. Do not claim exactly-once delivery.
+- Existing module SDK compatibility, package discovery, descriptor formats, lease semantics, hot reload/disable/remove, maintenance and shutdown are user-visible behavior. Any unavoidable incompatibility requires an explicit migration path and documentation, not a silent fallback.
+
+## Delivery phases
+
+Each phase is independently reviewable. Do not make isolated mode the default until the release gates pass. Keep the existing in-process mode as an explicitly labeled compatibility/rollback option during rollout; it does not provide crash isolation. In isolated mode, inability to start or connect to a worker must fail that operation closed, never fall back to in-process execution.
+
+### 1. Inventory, feasibility and contracts
+
+1. Trace every entry point that can load or execute external code: catalog discovery and lifecycle, flow stages, nested invokers, source callbacks, push triggers, parser inspection and transform previews. Record exact SDK services, mutable `FlowExecutionContext` behavior and plugin compatibility requirements in the implementation changes and tests.
+2. Inventory all `FlowRuntime` dependencies and every durable write/read; extract minimal interfaces without changing behavior. Define which worker operations may call which host services, including durable inbox, retry/orchestration stores, journal, configuration and module invokers. Account for optional dependencies and JSON mode.
+3. Prototype named-pipe creation, connection, child-process lifecycle and parent-loss behavior on Windows and Linux; test the actual published/container artifacts, not just development builds. Choose endpoint permissions and handshake based on verified behavior. Document deployment constraints for any supported macOS configuration before claiming it.
+4. Specify protocol version negotiation, messages and maximum sizes before implementing data transfer: start/ready, worker generation, request and execution IDs, results, errors, cancellation, heartbeat, host RPC, push signals, shutdown and protocol faults. Define binary payload and metadata representation, bounded streaming/chunking, concurrency and backpressure; support existing 10 MiB sample inputs and representative production payloads without silently truncating them. Reject over-limit messages explicitly.
+5. Define worker state transitions (`starting`, `ready`, `running`, `draining`, `stopped`, `failed`, `backoff`, `held`) and a failure/recovery matrix for every durable stage. Define startup/shutdown timeouts, configurable execution timeout policy and restart/backoff limits; do not time out valid long-running executions by surprise. Distinguish process liveness from execution progress: heartbeats alone do not prove a module is progressing.
+
+**Gate:** Reviewed architecture and failure matrix cover all current runtime entry points and supported persistence providers. Feasibility tests demonstrate local IPC and worker lifecycle on Windows and Linux. No product behavior changes are claimed yet.
+
+### 2. Supervision and IPC foundation
+
+1. Add a worker executable and shared protocol project to the solution, with minimal dependencies and versioned DTOs. Implement a supervisor in the service: launch with an explicit executable path and argument list, handshake, connection timeout, worker generation, liveness monitoring, exit detection, bounded restart with backoff and observable failure state. Do not use shell command strings or expose credentials on the command line.
+2. Restrict endpoint access using platform-supported local controls; negotiate protocol versions and bind the connection to the spawned worker/flow/generation. Do not send secrets or payloads to logs, process arguments, or unrelated workers. Pass only needed environment/configuration, and document the residual same-user risk. Enforce frame sizes, queue bounds and explicit failure on malformed or incompatible messages.
+3. Implement cooperative cancellation followed by a configurable termination deadline. Kill only the specific tracked worker process/tree, verify exit, and avoid PID reuse errors. Stop or fence orphaned workers on parent loss. Protect the service from worker restart storms and exhaustion of process/IPC handles.
+4. Integrate with `ProcessingCoordinator`: reject new work during maintenance or stop; drain admitted work before stopping workers; retain forced-cancellation and ownership-loss behavior. Track actual worker termination before reporting a safe drain. Failed worker startup is an explicit error, not success.
+
+**Gate:** Real-process tests cover startup, handshake rejection, protocol mismatch, crashes, hung startup, graceful and forced stop, restart backoff, orphan cleanup and maintenance drain. A crash in one test worker leaves the service and a second worker responsive. Run on Windows and Linux.
+
+### 3. Host-owned state and one isolated flow slice
+
+1. Introduce host RPC adapters for the extracted journal, state stores, durable inbox and configuration services. Restrict calls to the flow/execution/generation assigned to the worker. Define sequencing, idempotency and behavior when a response is lost after a host-side commit; do not blindly retry mutating operations.
+2. Route a narrowly defined, explicitly enabled flow slice through the worker: execute fetch, parse, augment, render and deliver with nested invokers, resolved configuration, context mutations and source outcomes. Keep existing execution/result API shapes. Capture capability checks in the worker and keep the service's execution admission authoritative.
+3. Persist delivery intent before the worker begins an external effect; persist result only after it is known. Add a targeted worker-loss recovery operation scoped to the affected execution/flow. Do not call a workspace-wide startup recovery routine against unrelated active executions. Preserve held/unknown outcomes and replay-safe/confirmed-delivery rules.
+4. If the worker exits, loses IPC, or is forcibly terminated, fail the caller explicitly and retain durable inputs and state. Resume only from an already persisted continuation with the existing replay-safety checks. A worker restart alone does not authorize replay or compensation; unknown effects require reconciliation.
+
+**Gate:** Fault-injection tests kill a real worker before and after each persistence/side-effect boundary, including lost host RPC replies. They verify persisted state and exact destination call counts, that uncertain deliveries are held, and that an independent worker completes. Validate JSON and each configured database provider separately; do not advertise a provider/path until tested.
+
+### 4. Complete runtime and trigger parity
+
+1. Route all `IFlowRuntime` operations through the same admission and worker lifecycle: manual runs, retry/source-outcome resume, due and manually released batches, native/ODX continuation and native-effect reconciliation. Preserve source completion, compensation, response capture, checkpoint and retry semantics.
+2. Move push module registration and disposal into the assigned flow worker; forward signals to the service with flow/generation identity. Re-register after worker replacement without allowing stale registrations or duplicate dispatch. Preserve file-watcher semantics and document that notifications can be missed while a worker is down.
+3. Keep HTTP route ownership and inbound acceptance in the service. Broker worker registration/route interactions explicitly, preserve request/response semantics and durable inbox capacity/claim/acknowledgement ordering. Do not acknowledge an accepted message before the existing durable commit.
+4. Broker flow-link publish, subscriptions and fetch across workers. Preserve database-backed inbox and confirmation behavior. Implement and test the JSON process-local broker before enabling that combination, or fail it explicitly as unsupported with migration guidance.
+5. Ensure a slow or stuck flow cannot serially block polling/dispatch for unrelated flows; use bounded concurrent dispatch with one active execution per flow, fair scheduling and explicit admission rejection. Track and drain all dispatch tasks. Preserve pending durable work and do not silently discard signals on capacity rejection.
+
+**Gate:** Existing runtime, native/ODX, retry, source-outcome, flow-link, HTTP, trigger and maintenance tests pass in isolated mode, with real worker integration tests for each operation. A blocked or crashed flow does not prevent an independent flow's trigger and completion while capacity remains.
+
+### 5. Safe package lifecycle and non-flow surfaces
+
+1. Replace external-code execution in the service catalog with an inspection worker and a data-only metadata catalog. Inspect installer, descriptor, capability and dependency failures outside the service, including hangs and process-fatal exits. Keep existing package API representations and report failures explicitly.
+2. Pin an immutable package generation and all its dependency files for each admitted execution and active trigger. Stage package changes safely so a file being replaced cannot mix generations. Validate compatibility with existing net8/net9/net10/net11 plugin fixtures. Retain the old generation until its leases drain; update dependent workers without affecting unrelated flows. Disable/remove/reload must preserve current operator confirmations and give clear results for in-flight work.
+3. Route externally authored parser/transform calls in designer inspection and preview through a supervised isolated worker with bounded inputs and results. Audit all remaining catalog, SDK and authoring invocations; do not execute external code in the service. Preserve the mock-only native flow test behavior.
+4. Verify that plugin initialization and DI services available inside the worker preserve supported SDK contracts; explicitly identify any incompatible API or service and provide a migration path rather than silently weakening behavior.
+
+**Gate:** Tests using an external fixture that throws, hangs or terminates its process during inspection, construction, trigger registration, invocation and disposal leave the service and another flow responsive. Hot-reload tests prove old and new generations cannot be mixed in one execution and that failures are surfaced through existing package APIs.
+
+### 6. Resource controls, packaging and operations
+
+1. Implement a portable supervisor limit for the number of workers and explicit timeout/backoff policy. Provide platform-specific resource-control adapters where verified: Windows Job Objects and Linux cgroups/container controls, subject to actual privileges and deployment support. Verify child-process coverage and cleanup. Unsupported or unenforceable controls must be clearly reported; never imply that a requested limit is active when it is not. Do not use untested OS-specific mechanisms as a cross-platform guarantee.
+2. Publish and deploy the worker alongside the service for framework-dependent and self-contained deployments and the existing container/Compose and AppHost paths. Ensure paths, permissions, native plugin dependencies, framework versions and worker lifecycle work on Windows and Linux. Run actual published artifacts under the service manager/container configurations supported by the project.
+3. Expose worker status, flow/generation, last exit reason, restart count/backoff, unavailable limits and held recovery state through existing operations surfaces as appropriate. Correlate service/worker logs and traces without logging credentials or payload content by default. Document alerting recommendations, worker capacity, timeout semantics, hot reload and manual reconciliation.
+4. Update `docs\feature-reference.md`, deployment documentation and the module developer guide. Explain the process boundary, compatibility mode, per-flow worker cost, OS prerequisites, residual shared failure domains and why separate processes are not a security sandbox.
+
+**Gate:** Packaging smoke tests and failure-injection tests run in the supported Windows/Linux CI matrix. Resource limits are tested on actual supported environments, including denied/unsupported setup, and their effective status is observable. All documented deployment paths include the worker executable.
+
+### 7. Rollout and release
+
+1. Offer isolated mode as an explicit opt-in while parity gaps are closed. Expose the active mode and its limitations; never silently downgrade an isolated flow. Keep existing in-process behavior available for controlled rollback and label its failure boundary clearly.
+2. Run the existing targeted suites and provider integration tests, followed by full relevant suites and cross-platform real-process tests. Exercise two concurrent flows with one intentionally crashing, hanging, exceeding configured limits, failing during registration and losing IPC. Verify service/API health, independent flow progress and exact persisted recovery outcomes.
+3. Test service crash/restart, worker crash/restart, deployment upgrade, pending retry, maintenance, shutdown and rollback with work in each durable state. Include interruption after external effect but before acknowledgement. Confirm no ambiguous effects are automatically repeated and no unrelated active execution is marked interrupted.
+4. Make isolated mode the default only after supported execution surfaces, package management, provider behavior, packaging, diagnostics and recovery gates pass on Windows and Linux. Publish any remaining platform or provider limitations. Do not remove compatibility mode or change persisted formats without a documented migration/rollback path.
+
+## Acceptance criteria
+
+- External plugin discovery, initialization, invocation, callbacks, preview and disposal do not run in the management service in isolated mode; failures are observable and do not silently fall back in-process.
+- Each active flow has a distinct supervised worker; a worker crash or forced termination does not terminate the service or another worker. A stalled flow does not block unrelated dispatch when configured capacity is available.
+- Admission and host state remain authoritative. Maintenance and shutdown do not report a safe drain while tracked workers are still performing admitted work; worker generation fencing prevents stale host-state writes.
+- Database-backed work retains the existing durability and reconciliation guarantees, including unknown external outcomes. JSON-mode limitations are explicit and existing flow-link behavior is preserved or blocked with an actionable error. No exactly-once claim is made.
+- Windows and Linux builds, published deployments and real-process crash/recovery tests pass. Platform-specific resource limits either demonstrably apply or are reported unavailable; macOS is not advertised as supported until tested.
+- Operators can identify worker failures, restart backoff, capacity exhaustion and work requiring reconciliation. Logs do not expose secrets or payloads by default.

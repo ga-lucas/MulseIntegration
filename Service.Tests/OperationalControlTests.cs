@@ -102,6 +102,8 @@ public sealed class OperationalControlTests
     [InlineData("Processing:ShutdownDrainSeconds", "3601")]
     [InlineData("Processing:MaxConcurrentExecutions", "0")]
     [InlineData("Processing:MaxConcurrentExecutions", "10001")]
+    [InlineData("Processing:MaxConcurrentExecutionsPerFlow", "0")]
+    [InlineData("Processing:MaxConcurrentExecutionsPerFlow", "10001")]
     [InlineData("Persistence:History:MaxPendingMessages", "0")]
     [InlineData("Persistence:History:MaxPendingMessages", "1000001")]
     public void InvalidCapacityOrDrainOptions_AreRejected(string key, string value)
