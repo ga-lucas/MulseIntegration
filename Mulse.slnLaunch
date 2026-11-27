@@ -18,5 +18,15 @@
 		"DebugTarget": "external-keycloak"
 	  }
 	]
+  },
+  {
+	"Name": "Mulse (Aspire, Linux Service)",
+	"Projects": [
+	  {
+		"Path": "Mulse.AppHost\\Mulse.AppHost.csproj",
+		"Action": "Start",
+		"DebugTarget": "linux-container"
+	  }
+	]
   }
 ]

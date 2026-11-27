@@ -67,7 +67,7 @@ public sealed class WorkspacePersistenceTests
         Assert.Equal("Original", originalDefinition.RootElement.GetProperty("name").GetString());
         Assert.Equal(retry.NextAttemptAt.UtcTicks, Assert.Single(db.Retries).NextAttemptUtcTicks);
         Assert.Equal(1, db.Workspaces.Count());
-        Assert.Equal(5, db.Database.GetAppliedMigrations().Count());
+        Assert.Equal(6, db.Database.GetAppliedMigrations().Count());
         Assert.False(db.Database.HasPendingModelChanges());
         await store.DeleteRetryStateAsync("ORDERS", "EXECUTION", "FETCH:FETCH", default);
         await store.DeleteOrchestrationCheckpointAsync("orders", "tenant", default);
@@ -349,7 +349,7 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider, modelOnly: true);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal(5, db.Database.GetMigrations().Count());
+        Assert.Equal(6, db.Database.GetMigrations().Count());
         Assert.False(db.Database.HasPendingModelChanges());
         var sql = db.GetService<IMigrator>().GenerateScript();
         Assert.Contains("FlowRevisions", sql);
@@ -593,8 +593,10 @@ public sealed class WorkspacePersistenceTests
     internal sealed class CommitFailureInterceptor : DbTransactionInterceptor
     {
         public bool Fail { get; set; }
+        public Action? OnCommitted { get; set; }
         public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
         {
+            OnCommitted?.Invoke();
             if (Fail) throw new IOException("Simulated loss of commit acknowledgement.");
             return Task.CompletedTask;
         }
@@ -603,10 +605,13 @@ public sealed class WorkspacePersistenceTests
     internal sealed class FailureInterceptor : SaveChangesInterceptor
     {
         public Action? OnRetryWrite { get; set; }
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        public Func<CancellationToken, Task>? OnExecutionEventWrite { get; set; }
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             if (eventData.Context!.ChangeTracker.Entries<RetryRecord>().Any(entry => entry.State != EntityState.Unchanged)) OnRetryWrite?.Invoke();
-            return ValueTask.FromResult(result);
+            if (OnExecutionEventWrite is { } onWrite && eventData.Context.ChangeTracker.Entries<ExecutionEventRecord>().Any(entry => entry.State == EntityState.Added))
+                await onWrite(cancellationToken).ConfigureAwait(false);
+            return result;
         }
     }
 }

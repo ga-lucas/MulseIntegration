@@ -23,7 +23,7 @@ public sealed class StorageMigrationSafetyTests
         using (var context = target.Factory.CreateDbContext())
         {
             Assert.Empty(context.Workspaces);
-            Assert.Equal(5, context.Database.GetAppliedMigrations().Count());
+            Assert.Equal(6, context.Database.GetAppliedMigrations().Count());
         }
         Assert.False(database.IsMigrationSourceSealed);
         Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default)).Completed);
@@ -42,8 +42,30 @@ public sealed class StorageMigrationSafetyTests
         var database = Open(source);
         using var guard = new Guard();
         await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, Guid.NewGuid(), Fingerprint, true, false, null, default));
-        Assert.Equal(4, old.Database.GetAppliedMigrations().Count());
+        Assert.Equal(5, old.Database.GetAppliedMigrations().Count());
         Assert.False(database.IsMigrationSourceSealed);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task WorkerAssignmentMigrationPreservesExistingExecutions(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = new FlowExecutionContext("orders", "existing", DateTimeOffset.UtcNow);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        using var db = fixture.Factory.CreateDbContext();
+        var previous = db.Database.GetAppliedMigrations().ToArray()[^2];
+        await db.GetService<IMigrator>().MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        var execution = await db.Executions.AsNoTracking().SingleAsync();
+        Assert.Equal(context.ExecutionId, execution.ExecutionId);
+        Assert.Equal(context.FlowId, execution.FlowId);
+        Assert.Equal("Running", execution.State);
+        Assert.Null(execution.WorkerIncarnation);
+        Assert.Null(execution.WorkerAssignment);
+        Assert.Equal(1, await db.ExecutionEvents.CountAsync());
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 
     [Theory]

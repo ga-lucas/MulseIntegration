@@ -169,13 +169,22 @@ namespace Mulse.Persistence.Sqlite.Migrations
                     b.Property<long>("UpdatedUtcTicks")
                         .HasColumnType("INTEGER");
 
+                    b.Property<Guid?>("WorkerAssignment")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("WorkerIncarnation")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Key");
 
                     b.HasIndex("StartedUtcTicks");
 
                     b.HasIndex("FlowKey", "StartedUtcTicks");
 
-                    b.ToTable("Executions", (string)null);
+                    b.ToTable("Executions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Executions_WorkerAssignment", "(\"WorkerIncarnation\" IS NULL AND \"WorkerAssignment\" IS NULL) OR (\"WorkerIncarnation\" IS NOT NULL AND \"WorkerAssignment\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Mulse.Persistence.FlowRecord", b =>

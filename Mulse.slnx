@@ -3,6 +3,7 @@
   <Project Path="Mulse.CompatibilityPack/Mulse.CompatibilityPack.csproj" />
   <Project Path="Mulse.Dbms.SqlServer/Mulse.Dbms.SqlServer.csproj" />
   <Project Path="Mulse.Excel/Mulse.Excel.csproj" />
+  <Project Path="Mulse.FlowWorker/Mulse.FlowWorker.csproj" />
   <Project Path="Mulse.Hl7/Mulse.Hl7.csproj" />
   <Project Path="Mulse.Modules/Mulse.Modules.csproj" />
   <Project Path="Mulse.Persistence.PostgreSql/Mulse.Persistence.PostgreSql.csproj" />
@@ -12,6 +13,8 @@
   <Project Path="Mulse.SamplePlugin/Mulse.SamplePlugin.csproj" />
   <Project Path="Mulse.ServiceDefaults/Mulse.ServiceDefaults.csproj" />
   <Project Path="Mulse.Ui/Mulse.Ui.csproj" />
+  <Project Path="Mulse.WorkerProtocol/Mulse.WorkerProtocol.csproj" />
   <Project Path="Service.Tests/Service.Tests.csproj" />
+  <Project Path="Service.WorkerTestHost/Service.WorkerTestHost.csproj" />
   <Project Path="Service/Service.csproj" />
 </Solution>

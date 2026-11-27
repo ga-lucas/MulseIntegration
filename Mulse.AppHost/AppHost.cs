@@ -1,19 +1,22 @@
+using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.Configuration;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
+var linuxService = builder.Configuration.GetValue("LocalDevelopment:LinuxService", false);
+var externalKeycloak = builder.Configuration.GetValue("LocalAuth:UseExternalKeycloak", false);
+if (linuxService && externalKeycloak)
+    throw new InvalidOperationException("The Linux service profile requires the Aspire-managed Keycloak with its shared issuer hostname.");
 var keycloakPort = builder.Configuration.GetValue("LocalAuth:Port", 8081);
-var keycloakUrl = $"http://localhost:{keycloakPort}";
+var keycloakHost = linuxService ? "mulse-auth.test" : "localhost";
+var keycloakUrl = $"http://{keycloakHost}:{keycloakPort}";
 var authority = $"{keycloakUrl}/realms/mulse";
+IResourceBuilder<IResource> authentication;
 
-var service = builder.AddProject<Projects.Service>("service", "Service")
-    .WithEnvironment("Authentication__Authority", authority);
-
-if (builder.Configuration.GetValue("LocalAuth:UseExternalKeycloak", false))
+if (externalKeycloak)
 {
-    var keycloak = builder.AddExternalService("keycloak", keycloakUrl)
+    authentication = builder.AddExternalService("keycloak", keycloakUrl)
         .WithHttpHealthCheck("/realms/mulse/.well-known/openid-configuration");
-    service.WaitFor(keycloak);
 }
 else
 {
@@ -38,17 +41,44 @@ else
         .WithEnvironment("KC_DB_URL", "jdbc:postgresql://keycloak-db:5432/keycloak")
         .WithEnvironment("KC_DB_USERNAME", databaseUsername)
         .WithEnvironment("KC_DB_PASSWORD", databasePassword)
-        .WithHttpEndpoint(port: keycloakPort, targetPort: 8080, name: "http")
+        .WithHttpEndpoint(port: keycloakPort, targetPort: linuxService ? keycloakPort : 8080, name: "http")
         .WithHttpHealthCheck("/realms/master/.well-known/openid-configuration")
         .WaitFor(keycloakDb);
+    if (linuxService)
+        keycloak.WithEnvironment("KC_HTTP_PORT", keycloakPort.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .WithContainerNetworkAlias(keycloakHost);
+    authentication = keycloak;
+}
 
-    service.WaitFor(keycloak);
+IResourceBuilder<IResource> service;
+EndpointReference serviceEndpoint;
+if (linuxService)
+{
+    var container = builder.AddDockerfile("service", "..", "Service/Dockerfile")
+        .WithBuildArg("BUILD_CONFIGURATION", "Debug")
+        .WithHttpEndpoint(port: 5210, targetPort: 8080, name: "http")
+        .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
+        .WithEnvironment("DOTNET_ENVIRONMENT", "Development")
+        .WithEnvironment("Authentication__Authority", authority)
+        .WithVolume(builder.Configuration["LocalDevelopment:ServiceDataVolume"] ?? "mulse-aspire-linux-service-data", "/app/Data")
+        .WithHttpHealthCheck("/health")
+        .WaitFor(authentication);
+    service = container;
+    serviceEndpoint = container.GetEndpoint("http");
+}
+else
+{
+    var project = builder.AddProject<Projects.Service>("service", "Service")
+        .WithEnvironment("Authentication__Authority", authority)
+        .WaitFor(authentication);
+    service = project;
+    serviceEndpoint = project.GetEndpoint("http");
 }
 
 builder.AddProject<Projects.Mulse_Ui>("ui", "https")
-    .WithReference(service)
+    .WithReference(serviceEndpoint)
     .WithEnvironment("Authentication__Authority", authority)
-    .WithEnvironment("MulseApi__BaseUrl", service.GetEndpoint("http"))
+    .WithEnvironment("MulseApi__BaseUrl", serviceEndpoint)
     .WaitFor(service);
 
 builder.Build().Run();

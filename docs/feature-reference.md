@@ -1347,6 +1347,40 @@ Stop the AppHost to stop its resources without deleting the database. This confi
 If port 8081 is unavailable, the AppHost setting `LocalAuth:Port` changes both the Keycloak listener and
 issuer. It does not change the UI callback at `https://localhost:7021/signin-oidc`.
 
+### Run the Service in a Linux container with Aspire
+
+Start Docker Desktop in Linux container mode and complete the Aspire secrets and realm setup above. Add
+`127.0.0.1 mulse-auth.test` to the host's hosts file (`C:\Windows\System32\drivers\etc\hosts` on Windows,
+`/etc/hosts` on Linux/macOS). The browser, local UI and container must use the same issuer hostname;
+Aspire assigns `mulse-auth.test` to Keycloak on its container network. Without the host entry, local UI
+sign-in fails. This profile starts its own Aspire-managed Keycloak and cannot use the external-Keycloak profile.
+Stop other stacks using the same ports or Keycloak database volume first.
+
+Select **Mulse (Aspire, Linux Service)** in Visual Studio and press **F5**, or run:
+
+```powershell
+dotnet run --project .\Mulse.AppHost\Mulse.AppHost.csproj --launch-profile linux-container
+```
+
+Aspire builds `Service\Dockerfile` in Debug configuration, starts the service container with health checks,
+and runs the UI locally. Open the Aspire dashboard to inspect its resources and logs; the UI remains at
+`https://localhost:7021` and Keycloak is at `http://mulse-auth.test:8081`. The first image build can take
+several minutes. The profile uses the same Keycloak database volume and AppHost/UI secrets as the normal
+Aspire profile, but its issuer is `http://mulse-auth.test:8081/realms/mulse` instead of `localhost`. Switching
+profiles invalidates existing tokens; sign in again. `LocalAuth:Port` also changes this profile's issuer port.
+
+Service SQLite data persists separately in the Docker volume `mulse-aspire-linux-service-data`; it is not the
+local Service workspace. `LocalDevelopment:ServiceDataVolume` can select another volume. Back up data before
+changing or deleting volumes. The image does not mount host plugins or host paths; container-visible paths and
+Linux-compatible plugin files must be configured separately. Rebuild the image to pick up Service code changes.
+
+F5 debugs the AppHost and local UI; it does not automatically attach to the containerized Service. The image
+contains Debug symbols. To debug Service after it starts, choose **Debug > Attach to Process**, select
+**Docker (Linux Container)**, find the Aspire `service` container, and attach to its `dotnet` process. You can
+also attach from Visual Studio's **Containers** window. Container debugger attachment and breakpoint binding
+depend on the local Visual Studio container tooling. Do not treat this development profile as a production
+deployment or as proof of flow-worker isolation.
+
 #### Reuse the Compose Keycloak database
 
 Back up the existing database before switching. In `Mulse.AppHost` user secrets, use the existing
@@ -1485,6 +1519,9 @@ the placeholders with the values from the matching Keycloak client's **Credentia
 ```
 
 Run the UI using its **https** launch profile so its callback is `https://localhost:7021/signin-oidc`.
+If the identity provider rejects an OpenID Connect request, the UI shows a sign-in failure rather than an
+exception page. Check the provider's logs and the `mulse-ui` client configuration; after changing user secrets,
+restart the UI so the new values are loaded. This is distinct from the page shown when the provider is unreachable.
 The management API requires a valid bearer token from the configured issuer, the expected `mulse-api`
 audience, `azp` equal to `mulse-service`, and the `mulse-api-access` role. The UI itself requires the
 `mulse-admin` role. The local HTTP Keycloak issuer is permitted only in Development; production must use

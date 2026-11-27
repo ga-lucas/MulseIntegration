@@ -288,6 +288,26 @@ public sealed class IdentityProviderAvailabilityTests
         Assert.True(down.Result?.Handled);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, unreachable.Response.StatusCode);
 
+        using var rejectedBody = new MemoryStream();
+        var rejectedContext = NewHttpContext(rejectedBody);
+        var rejected = new RemoteFailureContext(rejectedContext, scheme, options,
+            new Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectProtocolException("sensitive-provider-detail"));
+        await options.Events.RemoteFailure(rejected);
+        Assert.True(rejected.Result?.Handled);
+        Assert.Equal(StatusCodes.Status502BadGateway, rejectedContext.Response.StatusCode);
+        Assert.DoesNotContain("sensitive-provider-detail", System.Text.Encoding.UTF8.GetString(rejectedBody.ToArray()));
+
+        using var canceledBody = new MemoryStream();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var canceledContext = NewHttpContext(canceledBody);
+        canceledContext.RequestAborted = cancellation.Token;
+        var canceled = new RemoteFailureContext(canceledContext, scheme, options,
+            new Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectProtocolException("rejected"));
+        await options.Events.RemoteFailure(canceled);
+        Assert.Null(canceled.Result);
+        Assert.Equal(0, canceledBody.Length);
+
         var denied = new RemoteFailureContext(NewHttpContext(new MemoryStream()), scheme, options, new Exception("access_denied"));
         await options.Events.RemoteFailure(denied);
 

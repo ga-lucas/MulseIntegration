@@ -7,7 +7,12 @@ public sealed class InboxFlowService(FlowJournal journal, IFlowRuntime runtime, 
 {
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (database?.IsMigrationSourceSealed != true) await journal.RecoverAsync(cancellationToken).ConfigureAwait(false);
+        if (database?.IsMigrationSourceSealed != true)
+        {
+            var assignments = await journal.RecoverAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var (flowId, executionId) in assignments)
+                logger.LogWarning("Flow {FlowId} execution {ExecutionId} retains a worker assignment; recovery and new executions are blocked until worker termination and host-call drainage are confirmed and ownership is reconciled.", flowId, executionId);
+        }
         else logger.LogWarning("Migration-sealed source opened for management/finalization only; execution recovery was not performed.");
         await base.StartAsync(cancellationToken).ConfigureAwait(false);
     }

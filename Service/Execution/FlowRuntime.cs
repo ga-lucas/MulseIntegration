@@ -28,7 +28,7 @@ public sealed partial class FlowRuntime(
     IConfigValueResolver configValueResolver,
     TimeProvider timeProvider,
     ILogger<FlowRuntime> logger,
-    FlowJournal? journal = null) : IFlowRuntime
+    IFlowExecutionJournal? journal = null) : IFlowRuntime
 {
     private const string ConditionJsonSetting = "conditionJson";
     private const string ExpectsResponseSetting = "expectsResponse";

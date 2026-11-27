@@ -65,6 +65,7 @@ internal static class PersistenceRegistration
         services.AddHostedService<Service.Triggers.WorkspaceOwnershipService>();
         services.AddSingleton(settings);
         services.AddSingleton<FlowJournal>();
+        services.AddSingleton<IFlowExecutionJournal>(serviceProvider => serviceProvider.GetRequiredService<FlowJournal>());
         services.AddSingleton<Mulse.Modules.Execution.IDurableInbox>(serviceProvider => serviceProvider.GetRequiredService<FlowJournal>());
         services.AddHostedService<Service.Triggers.InboxFlowService>();
     }

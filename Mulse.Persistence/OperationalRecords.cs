@@ -9,6 +9,8 @@ public sealed class ExecutionRecord
     public string State { get; set; } = "Running";
     public long StartedUtcTicks { get; set; }
     public long UpdatedUtcTicks { get; set; }
+    public Guid? WorkerIncarnation { get; set; }
+    public Guid? WorkerAssignment { get; set; }
     public byte[] Definition { get; set; } = [];
 }
 

@@ -174,13 +174,22 @@ namespace Mulse.Persistence.PostgreSql.Migrations
                     b.Property<long>("UpdatedUtcTicks")
                         .HasColumnType("bigint");
 
+                    b.Property<Guid?>("WorkerAssignment")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("WorkerIncarnation")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Key");
 
                     b.HasIndex("StartedUtcTicks");
 
                     b.HasIndex("FlowKey", "StartedUtcTicks");
 
-                    b.ToTable("Executions", (string)null);
+                    b.ToTable("Executions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Executions_WorkerAssignment", "(\"WorkerIncarnation\" IS NULL AND \"WorkerAssignment\" IS NULL) OR (\"WorkerIncarnation\" IS NOT NULL AND \"WorkerAssignment\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Mulse.Persistence.FlowRecord", b =>

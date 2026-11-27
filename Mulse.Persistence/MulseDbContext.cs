@@ -24,6 +24,7 @@ public abstract class MulseDbContext(DbContextOptions options) : DbContext(optio
         execution.Property(row => row.Key).HasMaxLength(64).IsUnicode(false);
         execution.Property(row => row.FlowKey).HasMaxLength(64).IsUnicode(false);
         execution.Property(row => row.State).HasMaxLength(32).IsUnicode(false);
+        execution.ToTable(table => table.HasCheckConstraint("CK_Executions_WorkerAssignment", "(\"WorkerIncarnation\" IS NULL AND \"WorkerAssignment\" IS NULL) OR (\"WorkerIncarnation\" IS NOT NULL AND \"WorkerAssignment\" IS NOT NULL)"));
         execution.HasIndex(row => new { row.FlowKey, row.StartedUtcTicks });
         execution.HasIndex(row => row.StartedUtcTicks);
         var entry = model.Entity<ExecutionEventRecord>();

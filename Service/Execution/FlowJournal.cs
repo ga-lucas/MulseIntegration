@@ -12,7 +12,7 @@ public sealed class FlowHistoryOptions
     public int MaxPendingMessages { get; set; } = 10000;
 }
 
-public sealed class FlowJournal : IDurableInbox
+public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
 {
     private readonly WorkspaceDatabase database;
     private readonly IRuntimeConfigurationStore store;
@@ -39,10 +39,11 @@ public sealed class FlowJournal : IDurableInbox
     private static List<FlowOrchestrationPayloadSnapshot> Snapshot(IntegrationBatch batch)
         => batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList();
 
-    private async Task<T> UseAsync<T>(Func<OperationalSession, Task<T>> action, bool write, CancellationToken cancellationToken)
+    private async Task<T> UseAsync<T>(Func<OperationalSession, Task<T>> action, bool write, CancellationToken cancellationToken, bool preserveCancellation = false)
     {
         try { return await database.OperationsAsync(action, write, cancellationToken).ConfigureAwait(false); }
-        catch (Exception exception) when (exception is not (FlowDurabilityException or KeyNotFoundException or ArgumentException or AdmissionRejectedException))
+        catch (Exception exception) when (exception is not (FlowDurabilityException or KeyNotFoundException or ArgumentException or AdmissionRejectedException)
+            && !(preserveCancellation && cancellationToken.IsCancellationRequested && exception is OperationCanceledException))
         {
             throw new FlowDurabilityException("Execution storage failed. Processing is held; inspect persisted state before replaying external effects.", exception);
         }
@@ -92,8 +93,22 @@ public sealed class FlowJournal : IDurableInbox
         }, false, cancellationToken);
 
     public Task<IntegrationBatch> ClaimAsync(string channel, FlowExecutionContext context, CancellationToken cancellationToken)
+        => ClaimCoreAsync(channel, context, null, cancellationToken);
+
+    internal Task<IntegrationBatch> ClaimForWorkerAsync(string channel, FlowExecutionContext context, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return ClaimCoreAsync(channel, context, (incarnation, assignment), cancellationToken);
+    }
+
+    private Task<IntegrationBatch> ClaimCoreAsync(string channel, FlowExecutionContext context,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {
+            var execution = await FindOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureInboxWorkerWriteAllowed(execution, worker);
+            await EnsureMessageOwnershipAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
             var channelKey = WorkspaceDocument.Identity(channel);
             var rows = await session.Db.Messages.Where(row => row.ChannelKey == channelKey && row.State == "Pending")
                 .OrderBy(row => row.CreatedUtcTicks).Take(100).ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -124,13 +139,29 @@ public sealed class FlowJournal : IDurableInbox
         }, true, cancellationToken);
 
     public Task CompleteAsync(FlowExecutionContext context, string channel, bool succeeded, CancellationToken cancellationToken)
+        => CompleteCoreAsync(context, channel, succeeded, null, cancellationToken);
+
+    internal Task CompleteForWorkerAsync(FlowExecutionContext context, string channel, bool succeeded, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return CompleteCoreAsync(context, channel, succeeded, (incarnation, assignment), cancellationToken);
+    }
+
+    private Task CompleteCoreAsync(FlowExecutionContext context, string channel, bool succeeded,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {
+            var execution = await FindOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureInboxWorkerWriteAllowed(execution, worker);
+            await EnsureMessageOwnershipAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
             var key = Key(context.ExecutionId);
             var channelKey = WorkspaceDocument.Identity(channel);
             foreach (var row in await session.Db.Messages.Where(row => row.ExecutionKey == key && row.ChannelKey == channelKey
                 && (row.State == "Claimed" || row.State == "Held")).ToListAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (row.FlowId is null || !row.FlowId.Equals(context.FlowId, StringComparison.OrdinalIgnoreCase))
+                    throw new FlowDurabilityException("An inbound message belongs to another flow. No claimed messages were completed.");
                 row.State = succeeded ? "Completed" : "Failed";
                 row.UpdatedUtcTicks = Now;
             }
@@ -141,11 +172,16 @@ public sealed class FlowJournal : IDurableInbox
         => UseAsync(async session =>
         {
             var key = Key(context.ExecutionId);
+            var flowKey = WorkspaceDocument.Identity(context.FlowId);
+            if (WorkspaceDocument.Identity(pipeline.Id) != flowKey)
+                throw new FlowDurabilityException("The execution definition does not belong to the requested flow.");
+            var execution = await FindOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            if (execution is not null) EnsureWorkerWriteAllowed(execution, null);
+            await EnsureMessageOwnershipAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
             var uncertain = await session.Db.Deliveries.Where(row => row.ExecutionKey == key && (row.State == "Unknown" || row.State == "InFlight")).ToArrayAsync(cancellationToken).ConfigureAwait(false);
             var retries = store.GetState().PendingRetries;
             if (uncertain.Any(row => !EligibleForConfirmation(session, row, retries, pipeline)))
                 throw new FlowDurabilityException("This execution has an uncertain delivery. Reconcile destination evidence before resuming; no effect was replayed.");
-            var execution = await session.Db.Executions.FindAsync([key], cancellationToken).ConfigureAwait(false);
             if (execution is null)
             {
                 execution = new()
@@ -163,10 +199,23 @@ public sealed class FlowJournal : IDurableInbox
         }, true, cancellationToken);
 
     public Task FinishAsync(FlowExecutionContext context, string state, string? detail, CancellationToken cancellationToken)
+        => FinishCoreAsync(context, state, detail, null, cancellationToken);
+
+    internal Task FinishForWorkerAsync(FlowExecutionContext context, string state, string? detail,
+        Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return FinishCoreAsync(context, state, detail, (incarnation, assignment), cancellationToken);
+    }
+
+    private Task FinishCoreAsync(FlowExecutionContext context, string state, string? detail,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {
             var key = Key(context.ExecutionId);
-            var execution = await session.Db.Executions.SingleAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
+            var execution = await RequireOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, worker);
             execution.State = state;
             execution.UpdatedUtcTicks = Now;
             AddEvent(session, key, "execution", state, detail);
@@ -174,11 +223,24 @@ public sealed class FlowJournal : IDurableInbox
         }, true, cancellationToken);
 
     public Task StageAsync(FlowExecutionContext context, string stage, string state, IntegrationBatch? batch, string? detail, CancellationToken cancellationToken, bool replaySafe = false)
+        => StageCoreAsync(context, stage, state, batch, detail, null, cancellationToken, replaySafe);
+
+    internal Task StageForWorkerAsync(FlowExecutionContext context, string stage, string state, IntegrationBatch? batch, string? detail,
+        Guid incarnation, Guid assignment, CancellationToken cancellationToken, bool replaySafe = false)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return StageCoreAsync(context, stage, state, batch, detail, (incarnation, assignment), cancellationToken, replaySafe);
+    }
+
+    private Task StageCoreAsync(FlowExecutionContext context, string stage, string state, IntegrationBatch? batch, string? detail,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken, bool replaySafe)
         => UseAsync(async session =>
         {
             var key = Key(context.ExecutionId);
+            var execution = await RequireOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, worker);
             AddEvent(session, key, stage, state, detail);
-            var execution = await session.Db.Executions.SingleAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
             var definition = System.Text.Json.Nodes.JsonNode.Parse(session.Decode(execution.Definition, "execution:" + key))
                 ?? throw new FlowDurabilityException("Invalid execution definition.");
             definition["runtimeStage"] = JsonSerializer.SerializeToNode(new StageCursor(stage, state, replaySafe), Json);
@@ -199,6 +261,47 @@ public sealed class FlowJournal : IDurableInbox
 
     private sealed record StageCursor(string Stage, string State, bool ReplaySafe);
 
+    private static async Task EnsureMessageOwnershipAsync(OperationalSession session, string flowId, string executionId, CancellationToken cancellationToken)
+    {
+        var executionKey = Key(executionId);
+        var flowKey = WorkspaceDocument.Identity(flowId);
+        await foreach (var owner in session.Db.Messages.AsNoTracking().Where(row => row.ExecutionKey == executionKey)
+            .Select(row => row.FlowId).AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            if (string.IsNullOrWhiteSpace(owner) || WorkspaceDocument.Identity(owner) != flowKey)
+                throw new FlowDurabilityException("An execution's retained messages have conflicting flow ownership; inspect the persisted state before continuing.");
+        }
+    }
+
+    private static async Task<ExecutionRecord?> FindOwnedExecutionAsync(OperationalSession session, string flowId, string executionId, CancellationToken cancellationToken)
+    {
+        var execution = await session.Db.Executions.SingleOrDefaultAsync(row => row.Key == Key(executionId), cancellationToken).ConfigureAwait(false);
+        if (execution is not null && execution.FlowKey != WorkspaceDocument.Identity(flowId))
+            throw new FlowDurabilityException("The execution identity belongs to another flow; no changes were made.");
+        return execution;
+    }
+
+    private static async Task<ExecutionRecord> RequireOwnedExecutionAsync(OperationalSession session, string flowId, string executionId, CancellationToken cancellationToken)
+        => await FindOwnedExecutionAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false)
+            ?? throw new FlowDurabilityException("The execution was not found; no changes were made.");
+
+    private static void EnsureWorkerWriteAllowed(ExecutionRecord execution, (Guid Incarnation, Guid Assignment)? worker)
+    {
+        if (worker is { } owner)
+        {
+            if (execution.State != "Running" || execution.WorkerIncarnation != owner.Incarnation || execution.WorkerAssignment != owner.Assignment)
+                throw new FlowDurabilityException("The worker assignment is stale or the execution is not running; no journal write was made.");
+        }
+        else if (execution.WorkerIncarnation is not null || execution.WorkerAssignment is not null)
+            throw new FlowDurabilityException("The execution has a worker assignment; an unfenced journal write is not permitted.");
+    }
+
+    private static void EnsureInboxWorkerWriteAllowed(ExecutionRecord? execution, (Guid Incarnation, Guid Assignment)? worker)
+    {
+        if (execution is not null) EnsureWorkerWriteAllowed(execution, worker);
+        else if (worker is not null) throw new FlowDurabilityException("The execution was not found; no inbox changes were made.");
+    }
+
     private static StageCursor? ReadCursor(OperationalSession session, ExecutionRecord execution)
     {
         using var definition = JsonDocument.Parse(session.Decode(execution.Definition, "execution:" + execution.Key));
@@ -206,9 +309,22 @@ public sealed class FlowJournal : IDurableInbox
     }
 
     public Task ValidateStageResumeAsync(FlowRetryState retry, bool replaySafeAvailable, CancellationToken cancellationToken)
+        => ValidateStageResumeCoreAsync(retry, replaySafeAvailable, null, cancellationToken);
+
+    internal Task ValidateStageResumeForWorkerAsync(FlowRetryState retry, bool replaySafeAvailable, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(retry.FlowId, retry.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return ValidateStageResumeCoreAsync(retry, replaySafeAvailable, (incarnation, assignment), cancellationToken);
+    }
+
+    private Task ValidateStageResumeCoreAsync(FlowRetryState retry, bool replaySafeAvailable,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {
-            var execution = await session.Db.Executions.FindAsync([Key(retry.ExecutionId)], cancellationToken).ConfigureAwait(false);
+            var execution = await FindOwnedExecutionAsync(session, retry.FlowId, retry.ExecutionId, cancellationToken).ConfigureAwait(false);
+            if (execution is not null) EnsureWorkerWriteAllowed(execution, worker);
+            else if (worker is not null) throw new FlowDurabilityException("The execution was not found; the worker continuation was not validated.");
             var cursor = execution is null ? null : ReadCursor(session, execution);
             var delivery = retry.StageId.StartsWith("delivery:", StringComparison.Ordinal) && retry.StageId.Contains(":deliver:", StringComparison.Ordinal);
             if (retry.ReplaySafeStage && !replaySafeAvailable)
@@ -237,9 +353,29 @@ public sealed class FlowJournal : IDurableInbox
     public async Task<bool> PrepareDeliveryAsync(FlowExecutionContext context, string stage, ModuleStepDefinition step, IntegrationBatch batch, CancellationToken cancellationToken)
         => (await PrepareDeliveryIntentAsync(context, stage, new DeliveryActionDefinition { Deliver = step }, batch, cancellationToken).ConfigureAwait(false)).State != "Succeeded";
 
+    async Task<FlowDeliveryIntent> IFlowExecutionJournal.PrepareDeliveryIntentAsync(FlowExecutionContext context, string stage, DeliveryActionDefinition action, IntegrationBatch batch, CancellationToken cancellationToken)
+    {
+        var result = await PrepareDeliveryIntentAsync(context, stage, action, batch, cancellationToken).ConfigureAwait(false);
+        return new FlowDeliveryIntent(result.Id, result.State);
+    }
+
     public Task<DeliveryIntent> PrepareDeliveryIntentAsync(FlowExecutionContext context, string stage, DeliveryActionDefinition action, IntegrationBatch batch, CancellationToken cancellationToken)
+        => PrepareDeliveryIntentCoreAsync(context, stage, action, batch, null, cancellationToken);
+
+    internal Task<DeliveryIntent> PrepareDeliveryIntentForWorkerAsync(FlowExecutionContext context, string stage, DeliveryActionDefinition action,
+        IntegrationBatch batch, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return PrepareDeliveryIntentCoreAsync(context, stage, action, batch, (incarnation, assignment), cancellationToken);
+    }
+
+    private Task<DeliveryIntent> PrepareDeliveryIntentCoreAsync(FlowExecutionContext context, string stage, DeliveryActionDefinition action,
+        IntegrationBatch batch, (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {
+            var execution = await RequireOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, worker);
             var key = WorkspaceDocument.Identity(context.ExecutionId, stage);
             var row = await session.Db.Deliveries.FindAsync([key], cancellationToken).ConfigureAwait(false);
             if (row is null)
@@ -273,8 +409,22 @@ public sealed class FlowJournal : IDurableInbox
         }, true, cancellationToken);
 
     public Task DeliveryStateAsync(FlowExecutionContext context, string stage, string state, CancellationToken cancellationToken, int responseStart = 0)
+        => DeliveryStateCoreAsync(context, stage, state, null, cancellationToken, responseStart);
+
+    internal Task DeliveryStateForWorkerAsync(FlowExecutionContext context, string stage, string state, Guid incarnation, Guid assignment,
+        CancellationToken cancellationToken, int responseStart = 0)
+    {
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return DeliveryStateCoreAsync(context, stage, state, (incarnation, assignment), cancellationToken, responseStart);
+    }
+
+    private Task DeliveryStateCoreAsync(FlowExecutionContext context, string stage, string state,
+        (Guid Incarnation, Guid Assignment)? worker, CancellationToken cancellationToken, int responseStart)
         => UseAsync(async session =>
         {
+            var execution = await RequireOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, worker);
             var key = WorkspaceDocument.Identity(context.ExecutionId, stage);
             var row = await session.Db.Deliveries.SingleAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
             row.State = state;
@@ -291,7 +441,82 @@ public sealed class FlowJournal : IDurableInbox
 
     public Task<bool> IsBlockedAsync(string flowId, CancellationToken cancellationToken)
         => UseAsync(session => session.Db.Executions.AnyAsync(row => row.FlowKey == WorkspaceDocument.Identity(flowId)
-            && (row.State == "Held" || row.State == "Running"), cancellationToken), false, cancellationToken);
+            && (row.State == "Held" || row.State == "Running" || row.WorkerAssignment != null || row.WorkerIncarnation != null), cancellationToken), false, cancellationToken);
+
+    internal Task<Guid> AssignWorkerAsync(string flowId, string executionId, Guid incarnation, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(flowId, executionId, incarnation);
+        var assignment = Guid.NewGuid();
+        return UseAsync(async session =>
+        {
+            var execution = await RequireOwnedExecutionAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            if (execution.State != "Running" || execution.WorkerIncarnation is not null || execution.WorkerAssignment is not null)
+                throw new FlowDurabilityException("The execution is not running or already has a worker assignment; inspect its persisted state.");
+            execution.WorkerIncarnation = incarnation;
+            execution.WorkerAssignment = assignment;
+            return assignment;
+        }, true, cancellationToken, preserveCancellation: true);
+    }
+
+    // Call only after the assigned worker has stopped and its host operations have drained.
+    internal Task RevokeWorkerAssignmentAsync(string flowId, string executionId, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(flowId, executionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return UseAsync(async session =>
+        {
+            var execution = await RequireOwnedExecutionAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            if (execution.WorkerIncarnation != incarnation || execution.WorkerAssignment != assignment)
+                throw new FlowDurabilityException("The worker assignment no longer matches; no ownership was released.");
+            execution.WorkerIncarnation = null;
+            execution.WorkerAssignment = null;
+            return true;
+        }, true, cancellationToken, preserveCancellation: true);
+    }
+
+    // The supervisor calls this only after confirmed worker exit and session drainage.
+    internal Task ReconcileStoppedWorkerAsync(string flowId, string executionId, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(flowId, executionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        return UseAsync(async session =>
+        {
+            var execution = await RequireOwnedExecutionAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            if (execution.WorkerIncarnation != incarnation || execution.WorkerAssignment != assignment)
+                throw new FlowDurabilityException("The worker assignment no longer matches; no ownership was released.");
+            await EnsureMessageOwnershipAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            var uncertain = await session.Db.Deliveries.AnyAsync(row => row.ExecutionKey == execution.Key && (row.State == "InFlight" || row.State == "Unknown"), cancellationToken).ConfigureAwait(false);
+            var claimed = await session.Db.Messages.AnyAsync(row => row.ExecutionKey == execution.Key && row.State == "Claimed", cancellationToken).ConfigureAwait(false);
+            if (execution.State == "Running" || uncertain || claimed)
+                await RecoverExecutionCoreAsync(session, execution, cancellationToken).ConfigureAwait(false);
+            execution.WorkerIncarnation = null;
+            execution.WorkerAssignment = null;
+            return true;
+        }, true, cancellationToken);
+    }
+
+    private static void ValidateWorkerAssignment(string flowId, string executionId, Guid incarnation)
+    {
+        if (string.IsNullOrWhiteSpace(flowId) || flowId.Length > 256) throw new ArgumentException("A flow ID of at most 256 characters is required.", nameof(flowId));
+        if (string.IsNullOrWhiteSpace(executionId) || executionId.Length > 256) throw new ArgumentException("An execution ID of at most 256 characters is required.", nameof(executionId));
+        if (incarnation == Guid.Empty) throw new ArgumentException("A nonempty host incarnation is required.", nameof(incarnation));
+    }
+
+    Task IWorkerExecutionJournal.VerifyRunningExecutionAsync(string flowId, string executionId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(flowId) || flowId.Length > 256) throw new ArgumentException("A flow ID of at most 256 characters is required.", nameof(flowId));
+        if (string.IsNullOrWhiteSpace(executionId) || executionId.Length > 256) throw new ArgumentException("An execution ID of at most 256 characters is required.", nameof(executionId));
+        cancellationToken.ThrowIfCancellationRequested();
+        return UseAsync(async session =>
+        {
+            var key = Key(executionId);
+            var execution = await session.Db.Executions.AsNoTracking().SingleOrDefaultAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
+            if (execution is null || execution.FlowKey != WorkspaceDocument.Identity(flowId) || execution.State != "Running")
+                throw new FlowDurabilityException("A running execution belonging to the assigned flow is required; the worker session was not assigned.");
+            EnsureWorkerWriteAllowed(execution, null);
+            return true;
+        }, false, cancellationToken, preserveCancellation: true);
+    }
 
     public Task<IReadOnlyList<string>> PendingChannelsAsync(CancellationToken cancellationToken)
         => UseAsync<IReadOnlyList<string>>(async session => await session.Db.Messages.Where(row => row.State == "Pending")
@@ -326,10 +551,48 @@ public sealed class FlowJournal : IDurableInbox
             && Serialize(step.Deserialize<ModuleStepDefinition>(Json)) == Serialize(action.Deliver);
     }
 
-    public Task RecoverAsync(CancellationToken cancellationToken)
-        => UseAsync(async session =>
+    // The supervisor must fence host operations and confirm worker termination before invoking this method.
+    internal Task RecoverInterruptedExecutionAsync(string flowId, string executionId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(flowId)) throw new ArgumentException("A flow ID is required.", nameof(flowId));
+        if (string.IsNullOrWhiteSpace(executionId)) throw new ArgumentException("An execution ID is required.", nameof(executionId));
+        return UseAsync(async session =>
         {
-            foreach (var row in await session.Db.Executions.Where(row => row.State == "Running").ToListAsync(cancellationToken).ConfigureAwait(false))
+            var key = Key(executionId);
+            var execution = await session.Db.Executions.SingleOrDefaultAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException("Interrupted execution was not found.");
+            if (execution.FlowKey != WorkspaceDocument.Identity(flowId))
+                throw new FlowDurabilityException("Interrupted execution does not belong to the specified flow; nothing was recovered.");
+            if (execution.State != "Running")
+                throw new FlowDurabilityException("Only a running interrupted execution can be recovered; inspect its current state.");
+            EnsureWorkerWriteAllowed(execution, null);
+            await EnsureMessageOwnershipAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            await RecoverExecutionCoreAsync(session, execution, cancellationToken).ConfigureAwait(false);
+            return true;
+        }, true, cancellationToken);
+    }
+
+    private async Task RecoverExecutionCoreAsync(OperationalSession session, ExecutionRecord execution, CancellationToken cancellationToken)
+    {
+        var key = execution.Key;
+        var deliveries = await session.Db.Deliveries.Where(row => row.ExecutionKey == key && (row.State == "Unknown" || row.State == "InFlight"))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var hasRetry = await session.Db.Retries.AnyAsync(row => row.ExecutionKey == key, cancellationToken).ConfigureAwait(false);
+        execution.State = deliveries.Count == 0 && hasRetry ? "Retrying" : "Held";
+        execution.UpdatedUtcTicks = Now;
+        AddEvent(session, key, "recovery", execution.State, "Interrupted execution retained. Uncertain effects are not replayed automatically.");
+        foreach (var delivery in deliveries.Where(row => row.State == "InFlight")) delivery.State = "Unknown";
+        foreach (var message in await session.Db.Messages.Where(row => row.ExecutionKey == key && row.State == "Claimed")
+            .ToListAsync(cancellationToken).ConfigureAwait(false)) message.State = "Held";
+    }
+
+    public Task<IReadOnlyList<(string FlowId, string ExecutionId)>> RecoverAsync(CancellationToken cancellationToken)
+        => UseAsync<IReadOnlyList<(string FlowId, string ExecutionId)>>(async session =>
+        {
+            var assignments = await session.Db.Executions.AsNoTracking()
+                .Where(row => row.WorkerAssignment != null || row.WorkerIncarnation != null)
+                .Select(row => new { row.FlowId, row.ExecutionId }).ToArrayAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var row in await session.Db.Executions.Where(row => row.State == "Running" && row.WorkerAssignment == null && row.WorkerIncarnation == null).ToListAsync(cancellationToken).ConfigureAwait(false))
             {
                 var uncertain = await session.Db.Deliveries.AnyAsync(delivery => delivery.ExecutionKey == row.Key
                     && (delivery.State == "Unknown" || delivery.State == "InFlight"), cancellationToken).ConfigureAwait(false);
@@ -337,9 +600,13 @@ public sealed class FlowJournal : IDurableInbox
                 row.UpdatedUtcTicks = Now;
                 AddEvent(session, row.Key, "recovery", row.State, "Interrupted execution retained. Uncertain effects are not replayed automatically.");
             }
-            foreach (var row in await session.Db.Deliveries.Where(row => row.State == "InFlight").ToListAsync(cancellationToken).ConfigureAwait(false)) row.State = "Unknown";
-            foreach (var row in await session.Db.Messages.Where(row => row.State == "Claimed").ToListAsync(cancellationToken).ConfigureAwait(false)) row.State = "Held";
-            return true;
+            foreach (var row in await session.Db.Deliveries.Where(row => row.State == "InFlight"
+                && !session.Db.Executions.Any(execution => execution.Key == row.ExecutionKey && (execution.WorkerAssignment != null || execution.WorkerIncarnation != null)))
+                .ToListAsync(cancellationToken).ConfigureAwait(false)) row.State = "Unknown";
+            foreach (var row in await session.Db.Messages.Where(row => row.State == "Claimed"
+                && !session.Db.Executions.Any(execution => execution.Key == row.ExecutionKey && (execution.WorkerAssignment != null || execution.WorkerIncarnation != null)))
+                .ToListAsync(cancellationToken).ConfigureAwait(false)) row.State = "Held";
+            return assignments.Select(row => (row.FlowId, row.ExecutionId)).ToArray();
         }, true, cancellationToken);
 
     public Task<IReadOnlyList<ExecutionRecord>> ListAsync(string? flowId, int take, CancellationToken cancellationToken)
@@ -436,6 +703,7 @@ public sealed class FlowJournal : IDurableInbox
             if (step.Settings.TryGetValue("expectsResponse", out var expectsResponse) && bool.TryParse(expectsResponse, out var expects) && expects)
                 throw new FlowDurabilityException("Request-response deliveries require verified response data; this one-way confirmation cannot safely resume them.");
             var execution = await session.Db.Executions.SingleAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, null);
             var retryKey = WorkspaceDocument.Identity(execution.FlowId, executionId, delivery.Stage);
             if (!await session.Db.Retries.AnyAsync(row => row.Key == retryKey, cancellationToken).ConfigureAwait(false))
                 throw new FlowDurabilityException("No saved continuation exists for this delivery. This execution cannot safely resume through delivery confirmation.");
@@ -455,6 +723,7 @@ public sealed class FlowJournal : IDurableInbox
             var key = Key(executionId);
             var execution = await session.Db.Executions.SingleOrDefaultAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false)
                 ?? throw new KeyNotFoundException("Execution not found.");
+            EnsureWorkerWriteAllowed(execution, null);
             if (execution.State != "Held") throw new FlowDurabilityException("Refresh history: only a held execution can be closed without replay.");
             if (await session.Db.Retries.AnyAsync(row => row.ExecutionKey == key, cancellationToken).ConfigureAwait(false)
                 || await session.Db.Checkpoints.AnyAsync(row => row.FlowKey == execution.FlowKey, cancellationToken).ConfigureAwait(false))
@@ -476,6 +745,7 @@ public sealed class FlowJournal : IDurableInbox
         {
             var cutoff = timeProvider.GetUtcNow().AddDays(-options.Value.RetentionDays).UtcTicks;
             var old = await session.Db.Executions.Where(row => (row.State == "Completed" || row.State == "Failed" || row.State == "Closed") && row.UpdatedUtcTicks < cutoff
+                && row.WorkerAssignment == null && row.WorkerIncarnation == null
                 && !session.Db.Retries.Any(retry => retry.ExecutionKey == row.Key)
                 && !session.Db.Checkpoints.Any(checkpoint => checkpoint.FlowKey == row.FlowKey)
                 && !session.Db.Messages.Any(message => message.ExecutionKey == row.Key && (message.State == "Pending" || message.State == "Claimed" || message.State == "Held"))

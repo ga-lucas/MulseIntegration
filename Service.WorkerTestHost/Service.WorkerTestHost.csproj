@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+	<OutputType>Exe</OutputType>
+	<TargetFramework>net11.0</TargetFramework>
+	<ImplicitUsings>enable</ImplicitUsings>
+	<Nullable>enable</Nullable>
+	<IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+	<Compile Include="..\Service\Execution\WorkerProcess.cs" Link="WorkerProcess.cs" />
+	<ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
+  </ItemGroup>
+
+</Project>

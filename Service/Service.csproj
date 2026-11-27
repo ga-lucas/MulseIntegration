@@ -25,6 +25,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Mulse.ServiceDefaults\Mulse.ServiceDefaults.csproj" />
     <ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
+    <ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
     <ProjectReference Include="..\Mulse.CompatibilityPack\Mulse.CompatibilityPack.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.Sqlite\Mulse.Persistence.Sqlite.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.SqlServer\Mulse.Persistence.SqlServer.csproj" />
