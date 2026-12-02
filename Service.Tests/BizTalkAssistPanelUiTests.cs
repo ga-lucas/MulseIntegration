@@ -340,8 +340,7 @@ public sealed class BizTalkAssistPanelUiTests
         public async Task ReplaceConsentAsync(BizTalkAssistConsent consent)
         {
             Consent = consent;
-            _host!.Consent = consent;
-            await _host.RefreshAsync();
+            await _host!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(PanelHost.Consent)] = consent }));
         }
 
         private static MethodInfo Method(object target, string name, object?[] args)

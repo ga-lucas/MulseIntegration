@@ -166,6 +166,12 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         return resolved ?? settings;
     }
 
+    /// <param name="value">Structured configuration to substitute.</param>
+    /// <param name="configValues">Available configuration values.</param>
+    /// <param name="onMissing">Called for missing references.</param>
+    /// <param name="depth">Current nested substitution depth.</param>
+    /// <param name="dependenciesOnly">Collect dependencies without resolving values.</param>
+    /// <param name="sizeLimit">Maximum structured configuration size.</param>
     /// <param name="deferStored">Inside render dispatch choices, a whole-value reference in a stored-definition setting is only checked for existence and stays a token.</param>
     internal static string SubstituteJson(string value, IReadOnlyDictionary<string, string>? configValues, Action<string> onMissing, int depth = 0, bool dependenciesOnly = false, int sizeLimit = 262144, bool deferStored = false)
     {

@@ -217,8 +217,7 @@ public sealed class CompareExplainPanelUiTests
 
         public async Task ReplaceResultsAsync(List<NativeFlowComparePairResultViewModel> results)
         {
-            _host!.Results = results;
-            await _host.RefreshAsync();
+            await _host!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(Host.Results)] = results }));
         }
 
         private static MethodInfo Method(object target, string name, object?[] args)

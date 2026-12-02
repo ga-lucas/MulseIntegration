@@ -250,7 +250,7 @@ public sealed class DesignerEditHistoryTests
         {
             var nodes = Nodes(designer);
             var fetchId = Id(nodes.First(node => Stage(node) == "Fetch"));
-            designer.OnNodeMoved(fetchId, 123, 456);
+            await designer.OnNodeMoved(fetchId, 123, 456);
             var before = (string)Invoke(designer, "CaptureAuthoringDraft")!;
 
             await Raise(designer, () => Set(designer, "_flowName", "Renamed"));
