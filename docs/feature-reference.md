@@ -1638,7 +1638,13 @@ maintenance pause. Power loss, forced kill, uncooperative plugins and insufficie
 be made into a guaranteed graceful shutdown; existing journal/reconciliation rules still apply.
 
 `Processing:MaxConcurrentExecutions` (`Processing__MaxConcurrentExecutions`) defaults to **64**, range
-1-10000, counting admitted work including per-flow lock waiters. `Persistence:History:MaxPendingMessages`
+1-10000. `Processing:MaxConcurrentExecutionsPerFlow` (`Processing__MaxConcurrentExecutionsPerFlow`)
+defaults to **1**, range 1-10000; it bounds admitted executions for each flow, including requests waiting
+on that flow's runtime lock, so a burst for one flow cannot consume all global execution slots. Excess
+requests are rejected with **503 / Retry-After: 5**; durable trigger work remains pending for a later poll.
+These limits isolate admission capacity, not CPU/memory or process-fatal faults: modules run in the Service
+process, so strong crash/resource isolation requires moving module execution to a separate worker process.
+`Persistence:History:MaxPendingMessages`
 (`Persistence__History__MaxPendingMessages`) defaults to **10000**, range 1-1000000, and bounds Pending,
 Claimed and Held database inbox messages. New acceptance fails explicitly when full; an identical existing
 idempotent acceptance still returns its original receipt. The Storage panel shows inbox capacity, held work

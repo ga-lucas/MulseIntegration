@@ -7,6 +7,7 @@ public sealed class ProcessingOptions
 {
     public int ShutdownDrainSeconds { get; set; } = 90;
     public int MaxConcurrentExecutions { get; set; } = 64;
+    public int MaxConcurrentExecutionsPerFlow { get; set; } = 1;
 }
 
 public sealed class AdmissionRejectedException(string message) : InvalidOperationException(message);
@@ -32,6 +33,7 @@ public sealed class ProcessingCoordinator : IHostedLifecycleService, IDisposable
     private bool _transitioning;
     private int _executions;
     private int _admissions;
+    private readonly Dictionary<string, int> _flowExecutions = new(StringComparer.OrdinalIgnoreCase);
     private string? _error;
 
     public ProcessingCoordinator(IRuntimeConfigurationStore store, IHostApplicationLifetime lifetime,
@@ -69,7 +71,7 @@ public sealed class ProcessingCoordinator : IHostedLifecycleService, IDisposable
         _abort.Cancel();
     }
 
-    public IDisposable Enter(bool execution)
+    public IDisposable Enter(bool execution, string? flowId = null)
     {
         try { _ownership?.EnsureAvailable(); }
         catch (Exception exception)
@@ -83,17 +85,33 @@ public sealed class ProcessingCoordinator : IHostedLifecycleService, IDisposable
             if (!IsAccepting) throw new AdmissionRejectedException("Processing is paused, draining or shutting down. No new work was admitted; retry after maintenance.");
             if (execution && _executions >= _options.MaxConcurrentExecutions)
                 throw new AdmissionRejectedException("The active execution limit has been reached. Retry later.");
+            if (execution && flowId is not null && _flowExecutions.GetValueOrDefault(flowId) >= _options.MaxConcurrentExecutionsPerFlow)
+                throw new AdmissionRejectedException($"Flow '{flowId}' has reached its concurrent execution limit. Retry later.");
             if (_executions + _admissions == 0) _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (execution) _executions++; else _admissions++;
-            return new Admission(this, execution);
+            if (execution)
+            {
+                _executions++;
+                if (flowId is not null) _flowExecutions[flowId] = _flowExecutions.GetValueOrDefault(flowId) + 1;
+            }
+            else _admissions++;
+            return new Admission(this, execution, flowId);
         }
     }
 
-    private void Leave(bool execution)
+    private void Leave(bool execution, string? flowId)
     {
         lock (_sync)
         {
-            if (execution) _executions--; else _admissions--;
+            if (execution)
+            {
+                _executions--;
+                if (flowId is not null && _flowExecutions.TryGetValue(flowId, out var count))
+                {
+                    if (count == 1) _flowExecutions.Remove(flowId);
+                    else _flowExecutions[flowId] = count - 1;
+                }
+            }
+            else _admissions--;
             if (_executions + _admissions == 0) _drained.TrySetResult();
         }
     }
@@ -156,7 +174,7 @@ public sealed class ProcessingCoordinator : IHostedLifecycleService, IDisposable
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            owner.Leave(execution: false);
+            owner.Leave(execution: false, flowId: null);
             owner._transition.Release();
         }
     }
@@ -193,9 +211,9 @@ public sealed class ProcessingCoordinator : IHostedLifecycleService, IDisposable
         return signal;
     }
 
-    private sealed class Admission(ProcessingCoordinator owner, bool execution) : IDisposable
+    private sealed class Admission(ProcessingCoordinator owner, bool execution, string? flowId) : IDisposable
     {
         private int _disposed;
-        public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Leave(execution); }
+        public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Leave(execution, flowId); }
     }
 }

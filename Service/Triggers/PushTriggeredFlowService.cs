@@ -119,7 +119,18 @@ public sealed class PushTriggeredFlowService(
                     await RemoveRegistrationAsync(flow.Id).ConfigureAwait(false);
                 }
 
-                await RegisterFlowAsync(flow, signature, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await RegisterFlowAsync(flow, signature, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    logger.LogError(exception, "Push-trigger registration failed for flow {FlowId}; other flows will continue and registration will be retried.", flow.Id);
+                }
             }
         }
         finally

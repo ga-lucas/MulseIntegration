@@ -34,7 +34,7 @@ public sealed class InboxFlowService(FlowJournal journal, IFlowRuntime runtime, 
                     if (processing?.IsAccepting == false) break;
                     if (!pending) continue;
                     try { await runtime.ExecuteAsync(flow.Id, stoppingToken).ConfigureAwait(false); }
-                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                     { logger.LogError(exception, "Durable inbox processing failed for flow {FlowId}; pending and held messages remain persisted.", flow.Id); }
                 }
                 if (timeProvider.GetUtcNow() >= nextPurge)
@@ -44,7 +44,7 @@ public sealed class InboxFlowService(FlowJournal journal, IFlowRuntime runtime, 
                     nextPurge = timeProvider.GetUtcNow().AddHours(1);
                 }
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             { logger.LogError(exception, "Durable inbox poll failed; no storage fallback or automatic replay was performed."); }
             await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken).ConfigureAwait(false);
         }
