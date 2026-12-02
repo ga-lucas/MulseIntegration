@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Mulse.ServiceDefaults.Security;
 
 namespace Mulse.Ui.Services;
@@ -13,11 +14,25 @@ public static class OidcSession
         options.BackchannelTimeout = TimeSpan.FromSeconds(15);
         options.Events.OnRemoteFailure = context =>
         {
+            if (context.Response.HasStarted || context.HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                return Task.CompletedTask;
+            }
+
             // Signing in needs the provider twice (the browser comes back, then the code is redeemed); either can fail.
-            if (!IdentityProviderAvailability.IsProviderFailure(context.Failure)) return Task.CompletedTask;
-            IdentityProviderUnavailablePage.LogUnavailable(context.HttpContext, context.Failure!);
-            context.HandleResponse();
-            return IdentityProviderUnavailablePage.WriteAsync(context.HttpContext);
+            if (IdentityProviderAvailability.IsProviderFailure(context.Failure))
+            {
+                IdentityProviderUnavailablePage.LogUnavailable(context.HttpContext, context.Failure!);
+                context.HandleResponse();
+                return IdentityProviderUnavailablePage.WriteAsync(context.HttpContext);
+            }
+            if (context.Failure is OpenIdConnectProtocolException)
+            {
+                IdentityProviderUnavailablePage.LogRejected(context.HttpContext);
+                context.HandleResponse();
+                return IdentityProviderUnavailablePage.WriteRejectedAsync(context.HttpContext);
+            }
+            return Task.CompletedTask;
         };
         options.Events.OnTicketReceived = context =>
         {
