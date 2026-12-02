@@ -489,7 +489,7 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         var none = Derive(WriteFlatTargetProject(NativeMapImportTests.TargetXsd), Literals(Good));
 
         Assert.Contains(kept.Report, item => item.Value == "HL7Multipart" && item.Status == "ExplicitChoice");
-        Assert.Empty(RenderDispatchDefinition.Read(none.CasesJson).Where(entry => entry.Module == "hl7-schema-render"));
+        Assert.DoesNotContain(RenderDispatchDefinition.Read(none.CasesJson), entry => entry.Module == "hl7-schema-render");
         Assert.DoesNotContain(none.Report, item => item.Value == "HL7Multipart");
     }
 

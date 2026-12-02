@@ -130,7 +130,7 @@ public sealed class ComparisonScenarioUiTests
             Assert.Contains("2026-03-04 09:30 UTC", html);
             Assert.Contains("Matches 2 of 2 compared samples.", html);
             Assert.Contains("Not run yet", html);
-            Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(html, @"\(real data\)").Count);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, @"\(real data\)"));
 
             fixture.Respond("GET " + Root, Array.Empty<ComparisonScenarioSummaryViewModel>());
             await fixture.CallAsync(editor, "RefreshScenariosAsync");

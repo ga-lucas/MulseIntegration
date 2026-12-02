@@ -38,9 +38,18 @@
                 <NavLink href="/backup-restore" aria-label="Backup & Restore" title="Backup & Restore"><span class="nav-icon" aria-hidden="true">&#8645;</span><span class="menu-text">Backup &amp; Restore</span></NavLink>
             </nav>
             <div class="sidebar-footer">
-                <button type="button" class="secondary-button theme-toggle" data-theme-toggle aria-label="Toggle dark mode" title="Toggle dark mode" aria-pressed="false">
-                    <span aria-hidden="true">&#9680;</span><span class="menu-text">Dark mode</span>
-                </button>
+                <label class="theme-picker">
+                    <span class="menu-text">Theme</span>
+                    <select data-theme-select aria-label="Theme" title="Theme">
+                        <option value="system">System</option>
+                        <option value="light">Light</option>
+                        <option value="dark">Dark</option>
+                        <option value="purple">Purple</option>
+                        <option value="green">Green</option>
+                        <option value="blue">Blue</option>
+                        <option value="high-contrast">High contrast</option>
+                    </select>
+                </label>
                 <button type="button" class="secondary-button" aria-label="Date and time display" title="Show date and time fields in server-local time or UTC. Stored and executed values are always UTC." aria-pressed="@(!_timeDisplay.ServerLocal ? "true" : "false")" @onclick="ToggleTimeDisplay">
                     <span aria-hidden="true">&#8986;</span><span class="menu-text">Times: @(_timeDisplay.ServerLocal ? "server local" : "UTC")</span>
                 </button>

@@ -3,13 +3,13 @@
 	<TargetFramework>net11.0</TargetFramework>
 	<ImplicitUsings>enable</ImplicitUsings>
 	<Nullable>enable</Nullable>
+	<AcceptNPOIOSMFLicense>true</AcceptNPOIOSMFLicense>
 	<OutDir>..\Service\plugins\Mulse.Excel\net11.0\</OutDir>
 	<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
 	<ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
-	<PackageReference Include="NPOI" Version="2.7.5" />
+	<PackageReference Include="NPOI" Version="2.8.1" />
 	<PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.0" />
-	<PackageReference Include="SixLabors.ImageSharp" Version="3.2.0" />
   </ItemGroup>
 </Project>

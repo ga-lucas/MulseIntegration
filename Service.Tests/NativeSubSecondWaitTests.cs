@@ -58,7 +58,8 @@ public sealed class NativeSubSecondWaitTests
     public async Task AFixedSubSecondWaitPausesInPlaceInsteadOfParkingTheInstance()
     {
         var store = new InMemoryFlowOrchestrationStateStore(); var clock = new Clock();
-        var module = new NativeControlFlowAugmentModule(null, null, store, clock, null);
+        var invoker = new NoEffectModuleInvoker();
+        var module = new NativeControlFlowAugmentModule(invoker, invoker, store, clock, null);
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = Json(Flow(new() { Kind = NativeFlowNodeKind.Wait, DurationMilliseconds = 150 })) } };
         var input = new IntegrationBatch([new("one.json", BinaryData.FromString("{}"), "application/json",
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);
@@ -79,7 +80,8 @@ public sealed class NativeSubSecondWaitTests
     public async Task AWaitOfOneSecondOrMoreStillParksTheInstanceWithAnExactDeadline(int seconds, int milliseconds)
     {
         var store = new InMemoryFlowOrchestrationStateStore(); var clock = new Clock();
-        var module = new NativeControlFlowAugmentModule(null, null, store, clock, null);
+        var invoker = new NoEffectModuleInvoker();
+        var module = new NativeControlFlowAugmentModule(invoker, invoker, store, clock, null);
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = Json(Flow(new() { Kind = NativeFlowNodeKind.Wait, DurationSeconds = seconds, DurationMilliseconds = milliseconds })) } };
         var input = new IntegrationBatch([new("one.json", BinaryData.FromString("{}"), "application/json",
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);

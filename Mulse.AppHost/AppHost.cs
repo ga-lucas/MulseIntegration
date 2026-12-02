@@ -13,7 +13,7 @@ var keycloakUrl = $"http://{keycloakHost}:{keycloakPort}";
 var authority = $"{keycloakUrl}/realms/mulse";
 IResourceBuilder<IResource> authentication;
 
-if (externalKeycloak)
+if (builder.Configuration.GetValue("LocalAuth:UseExternalKeycloak", false))
 {
     authentication = builder.AddExternalService("keycloak", keycloakUrl)
         .WithHttpHealthCheck("/realms/mulse/.well-known/openid-configuration");
@@ -68,14 +68,14 @@ if (linuxService)
 }
 else
 {
-    var project = builder.AddProject<Projects.Service>("service", "Service")
+    var project = builder.AddDotnetProject("service", "../Service/Service.csproj", options => options.LaunchProfileName = "Service")
         .WithEnvironment("Authentication__Authority", authority)
         .WaitFor(authentication);
     service = project;
     serviceEndpoint = project.GetEndpoint("http");
 }
 
-builder.AddProject<Projects.Mulse_Ui>("ui", "https")
+builder.AddDotnetProject("ui", "../Mulse.Ui/Mulse.Ui.csproj", options => options.LaunchProfileName = "https")
     .WithReference(serviceEndpoint)
     .WithEnvironment("Authentication__Authority", authority)
     .WithEnvironment("MulseApi__BaseUrl", serviceEndpoint)

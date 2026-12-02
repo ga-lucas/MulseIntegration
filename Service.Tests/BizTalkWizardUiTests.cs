@@ -722,6 +722,7 @@ public sealed class BizTalkWizardUiTests
     }
 
     /// <summary>Stands in for biztalk-session-store.js: same function names, strings kept in memory, results passed through JSON like real interop.</summary>
+#pragma warning disable BL0016 // This in-memory fake does not invoke browser interop.
     private sealed class FakeBrowser : IJSRuntime
     {
         private readonly Dictionary<string, string> _index = new(StringComparer.Ordinal);
@@ -786,4 +787,5 @@ public sealed class BizTalkWizardUiTests
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
+#pragma warning restore BL0016
 }

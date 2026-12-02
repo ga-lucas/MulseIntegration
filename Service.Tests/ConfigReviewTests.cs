@@ -153,7 +153,7 @@ public sealed class ConfigReviewTests
             Assert.DoesNotContain(SecretValue, text);
             using var document = JsonDocument.Parse(text);
             var codes = document.RootElement.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("code").GetString()).ToArray();
-            Assert.Equal(["missing", "unused"], codes);
+            Assert.Equal(new string?[] { "missing", "unused" }, codes);
         }
         finally { await app.StopAsync(); }
     }

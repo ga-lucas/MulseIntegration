@@ -13,7 +13,7 @@
 .sidebar-collapsed .brand { justify-content: center; padding: 0; }
 .sidebar-collapsed .nav-label { height: 0; margin: 1rem 0 .25rem; overflow: hidden; }
 .sidebar-collapsed .workspace-nav ::deep a { justify-content: center; padding: .8rem .5rem; }
-.sidebar-collapsed .theme-toggle { justify-content: center; padding: .65rem .5rem; }
+.sidebar-collapsed .theme-picker select { padding: .65rem .15rem; }
 .sidebar-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .sidebar {
@@ -116,9 +116,23 @@
     padding-top: 1.5rem;
 }
 
-.theme-toggle {
-    justify-content: flex-start;
-    gap: 0.65rem;
+.theme-picker {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-weight: 600;
+}
+
+.theme-picker select {
+    width: 100%;
+    min-width: 0;
+    padding: 0.65rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--surface-input);
+    color: var(--text-primary);
+    cursor: pointer;
 }
 
 .workspace-caption {
@@ -202,7 +216,7 @@
         padding: 0;
     }
 
-    .theme-toggle {
+    .theme-picker select {
         padding: 0.4rem 0.65rem;
         min-height: 2.25rem;
     }

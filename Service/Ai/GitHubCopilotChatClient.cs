@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using GitHub.Copilot;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
 using Mulse.ServiceDefaults.Security;
@@ -70,7 +70,9 @@ internal sealed class CopilotAuthoringRuntime(ILogger<CopilotAuthoringRuntime> l
             var settings = new AiAuthoringEffectiveSettings(false, AiAuthoringProviders.GitHubCopilot, "", null, 256, userToken);
             return await RunAsync(settings, async (client, _, token) =>
             {
-                var result = await client.Rpc.Models.ListAsync(gitHubToken: userToken, cancellationToken: token).ConfigureAwait(false);
+#pragma warning disable MCPSDK001 // Explicit-user model discovery uses experimental RPC request metadata.
+                var result = await client.Rpc.Models.ListAsync(new ModelsListRequest { GitHubToken = userToken }, token).ConfigureAwait(false);
+#pragma warning restore MCPSDK001
                 token.ThrowIfCancellationRequested();
                 return AvailableModels(result.Models);
             }, timeout.Token).ConfigureAwait(false);
@@ -85,8 +87,8 @@ internal sealed class CopilotAuthoringRuntime(ILogger<CopilotAuthoringRuntime> l
         finally { _modelRequests.Release(); }
     }
 
-    #pragma warning disable GHCP001 // The pinned SDK's explicit-user model catalog uses experimental RPC model metadata.
-    internal static IReadOnlyList<AiAuthoringModelResponse> AvailableModels(IEnumerable<GitHub.Copilot.Rpc.Model> models)
+    #pragma warning disable MCPSDK001 // The SDK's explicit-user model catalog uses experimental RPC model metadata.
+    internal static IReadOnlyList<AiAuthoringModelResponse> AvailableModels(IEnumerable<Microsoft.Copilot.Rpc.Model> models)
     {
         var available = models.Where(model => model.Policy?.State != ModelPolicyState.Disabled)
             .Select(model =>
@@ -100,7 +102,7 @@ internal sealed class CopilotAuthoringRuntime(ILogger<CopilotAuthoringRuntime> l
             throw new AiAuthoringException(StatusCodes.Status409Conflict, "No available Copilot models were returned for your connected account. Check your subscription and organization policies.");
         return available;
     }
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
     public async Task<string> CompleteAsync(AiAuthoringEffectiveSettings settings, IReadOnlyList<ChatMessage> messages,
         int maxOutputTokens, CancellationToken cancellationToken)
@@ -170,53 +172,54 @@ internal sealed class CopilotAuthoringRuntime(ILogger<CopilotAuthoringRuntime> l
         return new CopilotClientOptions
         {
             Mode = CopilotClientMode.Empty,
-            Connection = RuntimeConnection.ForStdio(),
-            BaseDirectory = directory,
-            WorkingDirectory = directory,
-            GitHubToken = settings.ApiKey,
-            UseLoggedInUser = false,
-            LogLevel = CopilotLogLevel.None,
-            Environment = environment
+            Runtime = RuntimeConnection.ForSpawnedStdio(environment: environment, workingDirectory: directory, baseDirectory: directory),
+            GitHub = new ClientGitHubOptions { Token = settings.ApiKey, UseLoggedInUser = false },
+            Observability = new ClientObservabilityOptions { LogLevel = CopilotLogLevel.None }
         };
     }
 
-    internal static SessionConfig CreateSessionConfig(AiAuthoringEffectiveSettings settings, IReadOnlyList<ChatMessage> messages,
+    internal static CreateSessionOptions CreateSessionConfig(AiAuthoringEffectiveSettings settings, IReadOnlyList<ChatMessage> messages,
         int maxOutputTokens, string directory)
     {
-        return new SessionConfig
+        return new CreateSessionOptions
         {
             Model = settings.Model,
-            GitHubToken = settings.ApiKey,
+            GitHub = new SessionGitHubOptions { Token = settings.ApiKey, TelemetryEnabled = false },
             WorkingDirectory = directory,
-            AvailableTools = [],
-            Tools = [],
-            McpServers = new Dictionary<string, McpServerConfig>(),
-            IncludedBuiltInAgents = [],
-            CustomAgents = [],
+            Tools = new SessionToolOptions { AvailableTools = [], Definitions = [] },
+            Mcp = new SessionMcpOptions { Servers = new Dictionary<string, McpServerConfig>() },
+            Agents = new SessionAgentOptions { IncludedBuiltInAgents = [], Definitions = [] },
             EnableConfigDiscovery = false,
-            SkipCustomInstructions = true,
-            EnableOnDemandInstructionDiscovery = false,
-            EnableFileHooks = false,
-            EnableHostGitOperations = false,
-            EnableSkills = false,
-            EnableSessionStore = false,
-            EnableSessionTelemetry = false,
-            InfiniteSessions = new InfiniteSessionConfig { Enabled = false },
-#pragma warning disable GHCP001 // The pinned SDK's explicit fail-closed permission decision is experimental.
-            OnPermissionRequest = (_, _) => Task.FromResult(PermissionDecision.Reject("Flow authoring does not permit tool execution.")),
-#pragma warning restore GHCP001
+            Instructions = new CreateSessionInstructionOptions { SkipCustomInstructions = true, OnDemandDiscovery = false },
+            Hooks = new SessionHookOptions { EnableHostHooks = false, EnableRepositoryHooks = false },
+            Git = new SessionGitOptions { EnableHostGitOperations = false },
+            Skills = new SessionSkillOptions { Enabled = false },
+            State = new SessionStateOptions
+            {
+                EnableCrossSessionStore = false,
+                InfiniteSessions = new InfiniteSessionConfig { Enabled = false }
+            },
+#pragma warning disable MCPSDK001 // The SDK's explicit fail-closed permission decision is experimental.
+            Permissions = new SessionPermissionOptions
+            {
+                OnRequest = (_, _) => Task.FromResult(PermissionDecision.Reject("Flow authoring does not permit tool execution."))
+            },
+#pragma warning restore MCPSDK001
             SystemMessage = new SystemMessageConfig
             {
                 Mode = SystemMessageMode.Replace,
                 Content = string.Join("\n\n", messages.Where(message => message.Role == ChatRole.System).Select(message => message.Text))
                     + "\nThe user message is a JSON array of conversation messages in chronological order. Answer the final user request using that conversation. Do not execute tools."
             },
-#pragma warning disable GHCP001 // The pinned SDK exposes per-session model output bounds through this experimental API.
-            ModelCapabilities = new ModelCapabilitiesOverride
+#pragma warning disable MCPSDK001 // The SDK exposes per-session model output bounds through this experimental API.
+            Inference = new SessionInferenceOptions
             {
-                Limits = new ModelCapabilitiesOverrideLimits { MaxOutputTokens = Math.Clamp(maxOutputTokens, 256, 16384) }
+                Capabilities = new ModelCapabilitiesOverride
+                {
+                    Limits = new ModelCapabilitiesOverrideLimits { MaxOutputTokens = Math.Clamp(maxOutputTokens, 256, 16384) }
+                }
             }
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
         };
     }
 }

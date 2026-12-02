@@ -17,11 +17,11 @@ namespace Service.Tests;
 
 public sealed class CopilotModelDiscoveryTests
 {
-    #pragma warning disable GHCP001 // Test the same pinned experimental RPC metadata used for explicit-user model discovery.
+    #pragma warning disable MCPSDK001 // Test the same experimental RPC metadata used for explicit-user model discovery.
     [Fact]
     public void CatalogUsesRealIdsFiltersDisabledModelsAndDoesNotInventAlternatives()
     {
-        var models = JsonSerializer.Deserialize<GitHub.Copilot.Rpc.Model[]>("""
+        var models = JsonSerializer.Deserialize<Microsoft.Copilot.Rpc.Model[]>("""
             [{"id":"z-model","name":"Zulu"},
              {"id":"a-model","name":"Alpha","policy":{"state":"enabled"}},
              {"id":"blocked","name":"Blocked","policy":{"state":"disabled"}},
@@ -38,15 +38,15 @@ public sealed class CopilotModelDiscoveryTests
     [InlineData("[{\"id\":\"valid\",\"name\":\"\"}]", 502)]
     public void EmptyAndMalformedCatalogsProduceExplicitErrors(string json, int status)
     {
-        var models = JsonSerializer.Deserialize<GitHub.Copilot.Rpc.Model[]>(json, JsonSerializerOptions.Web)!;
+        var models = JsonSerializer.Deserialize<Microsoft.Copilot.Rpc.Model[]>(json, JsonSerializerOptions.Web)!;
         var error = Assert.Throws<AiAuthoringException>(() => CopilotAuthoringRuntime.AvailableModels(models));
         Assert.Equal(status, error.StatusCode);
     }
 
-    #pragma warning restore GHCP001
+    #pragma warning restore MCPSDK001
 
-        [Fact]
-        public async Task DiscoveryRejectsInvalidCredentialsAndCancellationBeforeLaunchingRuntime()
+    [Fact]
+    public async Task DiscoveryRejectsInvalidCredentialsAndCancellationBeforeLaunchingRuntime()
     {
         var runtime = new CopilotAuthoringRuntime(NullLogger<CopilotAuthoringRuntime>.Instance, Options.Create(new AiAuthoringOptions()));
         var error = await Assert.ThrowsAsync<AiAuthoringException>(() => runtime.ListModelsAsync("bad token", default));
