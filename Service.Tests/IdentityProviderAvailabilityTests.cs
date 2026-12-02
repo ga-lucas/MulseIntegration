@@ -63,8 +63,8 @@ public sealed class IdentityProviderAvailabilityTests
     {
         var harness = new TokenHarness(_ => throw new HttpRequestException("Connection refused to https://idp.test"));
 
-        var first = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
-        var second = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        var first = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
+        var second = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
 
         Assert.Contains("could not be reached", first.Message);
         Assert.Contains("Nothing was changed", first.Message);
@@ -73,7 +73,7 @@ public sealed class IdentityProviderAvailabilityTests
         Assert.Equal(1, harness.Calls);
 
         harness.Clock.Advance(MulseApiAccessTokenProvider.FailureBackoff + TimeSpan.FromSeconds(1));
-        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, harness.Calls);
     }
 
@@ -87,11 +87,11 @@ public sealed class IdentityProviderAvailabilityTests
             return TokenHarness.Success(request, "recovered-token", 300);
         });
 
-        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
         down = false;
         harness.Clock.Advance(MulseApiAccessTokenProvider.FailureBackoff + TimeSpan.FromSeconds(1));
 
-        Assert.Equal("recovered-token", await harness.Provider.GetAccessTokenAsync(default));
+        Assert.Equal("recovered-token", await harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -104,7 +104,7 @@ public sealed class IdentityProviderAvailabilityTests
             ? TokenHarness.Discovery()
             : new HttpResponseMessage(status));
 
-        var exception = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        var exception = await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
 
         Assert.Contains($"HTTP {(int)status}", exception.Message);
     }
@@ -114,7 +114,7 @@ public sealed class IdentityProviderAvailabilityTests
     {
         var harness = new TokenHarness(_ => throw new TaskCanceledException("The request timed out.", new TimeoutException()));
 
-        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class IdentityProviderAvailabilityTests
             ? TokenHarness.Discovery()
             : new HttpResponseMessage(HttpStatusCode.Unauthorized));
 
-        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => harness.Provider.GetAccessTokenAsync(default));
+        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
 
         Assert.IsNotType<IdentityProviderUnavailableException>(exception);
         Assert.Contains("rejected the Mulse API client credentials (HTTP 401)", exception.Message);
@@ -132,7 +132,7 @@ public sealed class IdentityProviderAvailabilityTests
         Assert.DoesNotContain(TokenHarness.Secret, exception.Message);
 
         // Wrong credentials must not be retried on every request.
-        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => harness.Provider.GetAccessTokenAsync(default));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, harness.Calls);
     }
 
@@ -145,14 +145,14 @@ public sealed class IdentityProviderAvailabilityTests
             if (down) throw new HttpRequestException("refused");
             return TokenHarness.Success(request, "cached-token", 60);
         });
-        Assert.Equal("cached-token", await harness.Provider.GetAccessTokenAsync(default));
+        Assert.Equal("cached-token", await harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
 
         down = true;
         harness.Clock.Advance(TimeSpan.FromSeconds(35));
-        Assert.Equal("cached-token", await harness.Provider.GetAccessTokenAsync(default));
+        Assert.Equal("cached-token", await harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
 
         harness.Clock.Advance(TimeSpan.FromSeconds(21));
-        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(default));
+        await Assert.ThrowsAsync<IdentityProviderUnavailableException>(() => harness.Provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -189,15 +189,15 @@ public sealed class IdentityProviderAvailabilityTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapGet("/api/x", () => "ok");
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = ClientFor(app);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, "/api/x");
             request.Headers.Authorization = new("Bearer", WellFormedToken());
-            using var response = await client.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
+            using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
             Assert.Equal("5", response.Headers.RetryAfter!.Delta!.Value.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -207,12 +207,12 @@ public sealed class IdentityProviderAvailabilityTests
             Assert.DoesNotContain("IDX", body);
 
             // With no token there is nothing to verify, so it is still an ordinary 401.
-            using var anonymous = await client.GetAsync("/api/x");
+            using var anonymous = await client.GetAsync("/api/x", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 
@@ -226,8 +226,8 @@ public sealed class IdentityProviderAvailabilityTests
 
             using var page = new HttpRequestMessage(HttpMethod.Get, "/");
             page.Headers.Accept.ParseAdd("text/html");
-            using var htmlResponse = await client.SendAsync(page);
-            var html = await htmlResponse.Content.ReadAsStringAsync();
+            using var htmlResponse = await client.SendAsync(page, TestContext.Current.CancellationToken);
+            var html = await htmlResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.ServiceUnavailable, htmlResponse.StatusCode);
             Assert.Equal("text/html", htmlResponse.Content.Headers.ContentType!.MediaType);
@@ -239,14 +239,14 @@ public sealed class IdentityProviderAvailabilityTests
 
             using var api = new HttpRequestMessage(HttpMethod.Get, "/");
             api.Headers.Accept.ParseAdd("application/json");
-            using var jsonResponse = await client.SendAsync(api);
+            using var jsonResponse = await client.SendAsync(api, TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.ServiceUnavailable, jsonResponse.StatusCode);
             Assert.Equal("application/problem+json", jsonResponse.Content.Headers.ContentType!.MediaType);
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 
@@ -258,9 +258,9 @@ public sealed class IdentityProviderAvailabilityTests
         {
             using var client = ClientFor(app);
 
-            using var signin = await client.GetAsync("/test-signin");
+            using var signin = await client.GetAsync("/test-signin", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, signin.StatusCode);
-            using var logout = await client.PostAsync("/test-signout", null);
+            using var logout = await client.PostAsync("/test-signout", null, TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
             Assert.Equal("/", logout.Headers.Location!.OriginalString);
@@ -269,7 +269,7 @@ public sealed class IdentityProviderAvailabilityTests
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 

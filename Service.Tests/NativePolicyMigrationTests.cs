@@ -131,16 +131,16 @@ public sealed class NativePolicyMigrationTests : IDisposable
         IFlowOrchestrationStateStore Store() => new FlowOrchestrationStateStore(new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(_directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance));
         var input = Input(group, batch, declaration: true);
         var context = new FlowExecutionContext("policy", "run", clock.Now);
-        var output = await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, input, step, default);
+        var output = await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, input, step, TestContext.Current.CancellationToken);
         Assert.Equal(input.Payloads[0].GetText(), output.Payloads[0].GetText());
-        var saved = Assert.Single(await Store().GetAllAsync("policy", default));
+        var saved = Assert.Single(await Store().GetAllAsync("policy", TestContext.Current.CancellationToken));
         var state = saved.Native!.State;
         Assert.Equal(input.Payloads[0].GetText(), state.Messages["copy"].Single().Restore().GetText());
         Assert.Equal(expected, XDocument.Parse(state.Messages["facts"].Single().Restore().GetText()).Root!.Element("MapName")!.Value);
         clock.Now += TimeSpan.FromSeconds(1);
         var resumed = new FlowExecutionContext("policy", "resume", clock.Now);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var reply = Assert.Single(resumed.CapturedResponses);
         Assert.Equal(input.Payloads[0].Name, reply.Name); Assert.Equal("application/xml", reply.ContentType);
         Assert.Equal("lower", reply.Metadata["group"]); Assert.Equal("upper", reply.Metadata["Group"]);
@@ -158,7 +158,7 @@ public sealed class NativePolicyMigrationTests : IDisposable
         var (_, definition) = await Import();
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } };
         var failure = await Assert.ThrowsAnyAsync<Exception>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(),
-            new InMemoryFlowOrchestrationStateStore(), new Clock()).AugmentAsync(new FlowExecutionContext("policy", "run", new Clock().Now), Input(group, batch, declaration: true), step, default));
+            new InMemoryFlowOrchestrationStateStore(), new Clock()).AugmentAsync(new FlowExecutionContext("policy", "run", new Clock().Now), Input(group, batch, declaration: true), step, TestContext.Current.CancellationToken));
         Assert.Contains("No XML rule matched", failure.ToString());
     }
 
@@ -193,8 +193,8 @@ public sealed class NativePolicyMigrationTests : IDisposable
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } };
         var store = new InMemoryFlowOrchestrationStateStore();
         var context = new FlowExecutionContext("policy-failure", "run", DateTimeOffset.UtcNow);
-        await Assert.ThrowsAsync<ArgumentException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(context, input, step, default));
-        var state = Assert.Single(await store.GetAllAsync("policy-failure", default)).Native!.State;
+        await Assert.ThrowsAsync<ArgumentException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(context, input, step, TestContext.Current.CancellationToken));
+        var state = Assert.Single(await store.GetAllAsync("policy-failure", TestContext.Current.CancellationToken)).Native!.State;
         Assert.Equal("Faulted", state.Status);
         Assert.Equal(input.Payloads[0].GetText(), state.Messages["facts"].Single().Restore().GetText());
         Assert.Null(state.EffectNodeId);
@@ -210,7 +210,7 @@ public sealed class NativePolicyMigrationTests : IDisposable
     public async Task TargetVersionMustBeExplicitCanonicalMajorMinor(string version)
     {
         await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(new()
-        { SourcePath = _directory, GenerateNativeFlow = true, NativePolicyVersions = new Dictionary<string, string> { ["Any Policy"] = version } }, default));
+        { SourcePath = _directory, GenerateNativeFlow = true, NativePolicyVersions = new Dictionary<string, string> { ["Any Policy"] = version } }, TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -224,8 +224,8 @@ public sealed class NativePolicyMigrationTests : IDisposable
         await Import();
         var targets = Enumerable.Range(0, count).ToDictionary(index => (nameLength == 0 ? "" : index.ToString().PadLeft(nameLength, 'x')), _ => "1.52", StringComparer.Ordinal);
         var request = new AnalyzeBizTalkSolutionRequest { SourcePath = Path.Combine(_directory, "Test.btproj"), AdditionalRulePaths = [Path.Combine(_directory, "rules.xml")], GenerateNativeFlow = native, NativePolicyVersions = targets };
-        if (valid) Assert.Single((await new BizTalkImportService().AnalyzeAsync(request, default)).FlowCandidates);
-        else Assert.Contains("Native policy targets", (await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(request, default))).Message);
+        if (valid) Assert.Single((await new BizTalkImportService().AnalyzeAsync(request, TestContext.Current.CancellationToken)).FlowCandidates);
+        else Assert.Contains("Native policy targets", (await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(request, TestContext.Current.CancellationToken))).Message);
     }
 
     [Theory]

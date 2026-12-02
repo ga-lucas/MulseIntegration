@@ -49,15 +49,15 @@ public sealed class OidcRejectedSignInTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapGet("/", () => "Protected workspace").RequireAuthorization();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
             using var request = new HttpRequestMessage(HttpMethod.Get, "/");
             request.Headers.Accept.ParseAdd(accept);
-            using var response = await client.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
+            using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
             Assert.Equal(contentType, response.Content.Headers.ContentType!.MediaType);
             Assert.Contains("Sign-in", body);
@@ -66,12 +66,12 @@ public sealed class OidcRejectedSignInTests
             Assert.DoesNotContain("provider-sensitive-detail", body);
             Assert.False(response.Headers.Contains("Retry-After"));
             handler.Reject = false;
-            using var retry = await client.GetAsync("/");
+            using var retry = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Redirect, retry.StatusCode);
             Assert.Equal("identity.example.test", retry.Headers.Location!.Host);
             Assert.Equal(2, handler.Calls);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private sealed class PushedAuthorizationHandler : HttpMessageHandler

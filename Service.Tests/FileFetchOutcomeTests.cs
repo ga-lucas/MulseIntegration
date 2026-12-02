@@ -40,13 +40,13 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var path = await WriteAsync(Path.Combine("nested", "item.txt"));
         var step = Step(action);
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.True(File.Exists(path));
         var receipt = Receipt(batch, step);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
         Assert.Equal(action == "None", File.Exists(path));
-        if (action == "MoveToArchive") Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(_directory, "success", "nested", "item.txt")));
+        if (action == "MoveToArchive") Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(_directory, "success", "nested", "item.txt"), TestContext.Current.CancellationToken));
         if (action == "Rename") Assert.True(File.Exists(path + ".processed"));
     }
 
@@ -60,11 +60,11 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var path = await WriteAsync();
         var step = Step("Delete", action);
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.True(File.Exists(path));
         var receipt = Receipt(batch, step);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(false, "destination unavailable"), default);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(false), default);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(false, "destination unavailable"), TestContext.Current.CancellationToken);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(false), TestContext.Current.CancellationToken);
         Assert.Equal(action == "None", File.Exists(path));
         if (action == "MoveToArchive") Assert.True(File.Exists(Path.Combine(_directory, "failure", "item.txt")));
         if (action == "Rename") Assert.True(File.Exists(path + ".failed"));
@@ -79,13 +79,13 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var path = await WriteAsync(text: "original");
         var step = Step(action);
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var timestamp = File.GetLastWriteTimeUtc(path);
-        await File.WriteAllTextAsync(path, "replaced");
+        await File.WriteAllTextAsync(path, "replaced", TestContext.Current.CancellationToken);
         File.SetLastWriteTimeUtc(path, timestamp);
-        var error = await Assert.ThrowsAsync<IOException>(() => module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(true), default));
+        var error = await Assert.ThrowsAsync<IOException>(() => module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(true), TestContext.Current.CancellationToken));
         Assert.Contains("changed", error.Message);
-        Assert.Equal("replaced", await File.ReadAllTextAsync(path));
+        Assert.Equal("replaced", await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -94,11 +94,11 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var original = await WriteAsync();
         var step = Step("Delete");
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var added = await WriteAsync("later.txt");
         step.Settings["path"] = Path.Combine(_directory, "unrelated");
         step.Settings["afterProcessing"] = "None";
-        await module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(true), default);
+        await module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(true), TestContext.Current.CancellationToken);
         Assert.False(File.Exists(original));
         Assert.True(File.Exists(added));
     }
@@ -109,15 +109,15 @@ public sealed class FileFetchOutcomeTests : IDisposable
         await WriteAsync();
         var target = Path.Combine(_directory, "success", "item.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        await File.WriteAllTextAsync(target, "previous run");
+        await File.WriteAllTextAsync(target, "previous run", TestContext.Current.CancellationToken);
         var step = Step("MoveToArchive");
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var receipt = Receipt(batch, step);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
-        Assert.Equal("previous run", await File.ReadAllTextAsync(target));
-        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(_directory, "success", "item-stable-execution.txt")));
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
+        Assert.Equal("previous run", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(_directory, "success", "item-stable-execution.txt"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -125,23 +125,23 @@ public sealed class FileFetchOutcomeTests : IDisposable
     {
         var path = await WriteAsync();
         var untouched = Path.Combine(_directory, "unrelated.txt");
-        await File.WriteAllTextAsync(untouched, "do not touch");
+        await File.WriteAllTextAsync(untouched, "do not touch", TestContext.Current.CancellationToken);
         var sidecar = path + ".metadata.json";
-        await File.WriteAllTextAsync(sidecar, JsonSerializer.Serialize(new Dictionary<string, string> { ["fullPath"] = untouched }));
+        await File.WriteAllTextAsync(sidecar, JsonSerializer.Serialize(new Dictionary<string, string> { ["fullPath"] = untouched }), TestContext.Current.CancellationToken);
         var step = Step("MoveToArchive");
         var module = new DocumentRepositoryFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.True(File.Exists(path));
         Assert.True(File.Exists(sidecar));
         var receipt = Receipt(batch, step);
         var destination = Path.Combine(_directory, "success", "item.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         File.Move(path, destination);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
-        await module.OnProcessingCompletedAsync(Context, receipt, new(true), default);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
+        await module.OnProcessingCompletedAsync(Context, receipt, new(true), TestContext.Current.CancellationToken);
         Assert.True(File.Exists(destination + ".metadata.json"));
         Assert.False(File.Exists(sidecar));
-        Assert.Equal("do not touch", await File.ReadAllTextAsync(untouched));
+        Assert.Equal("do not touch", await File.ReadAllTextAsync(untouched, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -151,12 +151,12 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var step = Step("None", "MoveToArchive");
         step.Settings.Remove("failureArchivePath");
         var module = new FileSystemFetchModule();
-        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
-        await module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(false), default);
+        var batch = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
+        await module.OnProcessingCompletedAsync(Context, Receipt(batch, step), new(false), TestContext.Current.CancellationToken);
         Assert.True(File.Exists(Path.Combine(Input + ".failed", "item.txt")));
         await WriteAsync();
         step.Settings["onFailure"] = "999";
-        await Assert.ThrowsAsync<ArgumentException>(() => module.FetchAsync(Context, IntegrationBatch.Empty, step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken));
         Assert.True(File.Exists(path));
     }
 
@@ -169,16 +169,16 @@ public sealed class FileFetchOutcomeTests : IDisposable
         IFetchOutcomeModule module = repository ? new DocumentRepositoryFetchModule() : new FileSystemFetchModule();
         var settings = Step("Delete").Settings;
         var step = new ModuleStepDefinition { Module = module.Descriptor.Id, Settings = settings };
-        var first = await module.FetchAsync(Context, IntegrationBatch.Empty, step, default);
+        var first = await module.FetchAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var next = new FlowExecutionContext("files", "next", DateTimeOffset.UtcNow)
         {
             PendingSourceReceipts = [Receipt(first, step)]
         };
-        var idle = await module.FetchAsync(next, IntegrationBatch.Empty, step, default);
+        var idle = await module.FetchAsync(next, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.Empty(idle.Payloads);
         Assert.Null(idle.SourceReceipt);
         await WriteAsync("new.txt", "new message");
-        var followup = await module.FetchAsync(next, IntegrationBatch.Empty, step, default);
+        var followup = await module.FetchAsync(next, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.Equal("new.txt", Assert.Single(followup.Payloads).Name);
         Assert.True(File.Exists(original));
     }
@@ -229,20 +229,20 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var runtime = new FlowRuntime(new FakeFlowDefinitionService([pipeline]), catalog, checkpoints, retries,
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new RuntimeMulseState())), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync("files", default)).Outcome);
-        var idle = await runtime.ExecuteAsync("files", default);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync("files", TestContext.Current.CancellationToken)).Outcome);
+        var idle = await runtime.ExecuteAsync("files", TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, idle.Outcome);
         Assert.Equal(0, idle.PayloadCount);
         Assert.Equal(0, attempts);
         Assert.Single(Assert.Single(checkpoints.Checkpoints).SourceReceipts);
         await WriteAsync("new.txt", "follow up");
-        var result = await runtime.ExecuteAsync("files", default);
+        var result = await runtime.ExecuteAsync("files", TestContext.Current.CancellationToken);
         if (retryDelivery)
         {
             Assert.Equal(FlowExecutionOutcome.Retrying, result.Outcome);
             Assert.Single(checkpoints.Checkpoints);
             Assert.Equal("files", Assert.Single(retries.States).CheckpointFlowId);
-            result = (await runtime.ResumeRetryAsync(Assert.Single(retries.States), default))!;
+            result = (await runtime.ResumeRetryAsync(Assert.Single(retries.States), TestContext.Current.CancellationToken))!;
         }
         Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
         Assert.Equal(2, result.PayloadCount);
@@ -287,9 +287,9 @@ public sealed class FileFetchOutcomeTests : IDisposable
         var runtime = new FlowRuntime(new FakeFlowDefinitionService([pipeline]), catalog, new InMemoryFlowOrchestrationStateStore(), store,
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new RuntimeMulseState())), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("files", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("files", TestContext.Current.CancellationToken)).Outcome);
         Assert.True(File.Exists(path));
-        var result = await runtime.ResumeRetryAsync(Assert.Single(store.States), default);
+        var result = await runtime.ResumeRetryAsync(Assert.Single(store.States), TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
         Assert.False(File.Exists(path));
         Assert.Equal(permanent, File.Exists(Path.Combine(_directory, "failure", "item.txt")));

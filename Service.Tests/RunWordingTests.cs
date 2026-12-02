@@ -131,9 +131,9 @@ public sealed class RunWordingTests
         var pair = fixture.Journal();
         var flow = new PipelineDefinition { Id = "orders", Name = "Orders", Category = "Invoices", Enabled = false };
         var context = new FlowExecutionContext("orders", "run-42", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(flow, context, default);
+        await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
         var batch = new IntegrationBatch([new("message", BinaryData.FromString("payload-sentinel"), "text/plain", new Dictionary<string, string>())]);
-        await pair.Journal.StageAsync(context, "parse:p", "Failed", batch, ErrorText, default);
+        await pair.Journal.StageAsync(context, "parse:p", "Failed", batch, ErrorText, TestContext.Current.CancellationToken);
 
         var (service, client, _) = Create();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -148,12 +148,12 @@ public sealed class RunWordingTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAiAuthoringEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var previewResponse = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42/preview", new RunWordingRequest(), JsonSerializerOptions.Web);
-            var previewText = await previewResponse.Content.ReadAsStringAsync();
+            using var previewResponse = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42/preview", new RunWordingRequest(), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+            var previewText = await previewResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(previewResponse.IsSuccessStatusCode, previewText);
             Assert.Equal("no-store", previewResponse.Headers.CacheControl?.ToString());
             Assert.DoesNotContain("payload-sentinel", previewText);
@@ -161,19 +161,19 @@ public sealed class RunWordingTests
             var preview = JsonSerializer.Deserialize<RunWordingDisclosure>(previewText, JsonSerializerOptions.Web)!;
             Assert.Contains("parse:p", preview.Payload);
 
-            using var refused = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42", new RunWordingRequest(DisclosureSha256: "WRONG"), JsonSerializerOptions.Web);
+            using var refused = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42", new RunWordingRequest(DisclosureSha256: "WRONG"), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
             Assert.Empty(client.Received);
 
-            using var sent = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42", new RunWordingRequest(DisclosureSha256: preview.PayloadSha256), JsonSerializerOptions.Web);
-            var sentText = await sent.Content.ReadAsStringAsync();
+            using var sent = await http.PostAsJsonAsync("/api/authoring/run-wording/run-42", new RunWordingRequest(DisclosureSha256: preview.PayloadSha256), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+            var sentText = await sent.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(sent.IsSuccessStatusCode, sentText);
             Assert.Contains("The run stopped while parsing.", sentText);
 
-            using var missing = await http.PostAsJsonAsync("/api/authoring/run-wording/nope/preview", new RunWordingRequest(), JsonSerializerOptions.Web);
+            using var missing = await http.PostAsJsonAsync("/api/authoring/run-wording/nope/preview", new RunWordingRequest(), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -191,13 +191,13 @@ public sealed class RunWordingTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAiAuthoringEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await http.PostAsJsonAsync("/api/authoring/run-wording/anything/preview", new RunWordingRequest(), JsonSerializerOptions.Web);
-            Assert.True(response.StatusCode == HttpStatusCode.Conflict, await response.Content.ReadAsStringAsync());
+            using var response = await http.PostAsJsonAsync("/api/authoring/run-wording/anything/preview", new RunWordingRequest(), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(response.StatusCode == HttpStatusCode.Conflict, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

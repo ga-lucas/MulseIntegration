@@ -43,8 +43,8 @@ public sealed class MainLayoutTests
             Assert.Contains("aria-controls=\"main-menu\"", collapsed);
             Assert.Contains("id=\"main-menu\"", collapsed);
             Assert.Contains("Current workspace", collapsed);
-            Assert.Contains("data-theme-toggle", collapsed);
-            Assert.Contains("aria-label=\"Toggle dark mode\"", collapsed);
+            Assert.Contains("data-theme-select", collapsed);
+            Assert.Contains("aria-label=\"Theme\"", collapsed);
             Assert.Contains("href=\"#main-content\"", collapsed);
             Assert.Matches("<a[^>]*href=\"/modules\"[^>]*class=\"active\"", collapsed);
             foreach (var destination in new[] { ("/", "Dashboard"), ("/flows", "Flows"), ("/config-values", "Config values"), ("/modules", "Modules"), ("/module-packages", "Module Packages"), ("/ai-assistance", "Provider settings"), ("/github-copilot", "My GitHub connection"), ("/backup-restore", "Backup &amp; Restore") })

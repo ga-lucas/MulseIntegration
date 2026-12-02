@@ -210,13 +210,16 @@ public sealed class GitHubCopilotAuthoringTests
         });
         var settings = SettingsService(new(), new AiAuthoringOptions
         {
-            Enabled = true, Provider = "GitHubCopilot", Model = "m", ApiKey = "obsolete-shared-token"
+            Enabled = true,
+            Provider = "GitHubCopilot",
+            Model = "m",
+            ApiKey = "obsolete-shared-token"
         });
         var service = new AiAuthoringService(settings, new ReadOnlyCatalog(), new AiAuthoringChatClientFactory(runtime), NullLogger<AiAuthoringService>.Instance);
-        var missing = await Assert.ThrowsAsync<AiAuthoringException>(() => service.TestAsync(default));
+        var missing = await Assert.ThrowsAsync<AiAuthoringException>(() => service.TestAsync(TestContext.Current.CancellationToken));
         Assert.Equal(409, missing.StatusCode);
         Assert.Equal(0, runtime.Calls);
-        await Task.WhenAll(service.TestAsync(default, "gho_alice"), service.TestAsync(default, "gho_bob"));
+        await Task.WhenAll(service.TestAsync(TestContext.Current.CancellationToken, "gho_alice"), service.TestAsync(TestContext.Current.CancellationToken, "gho_bob"));
         Assert.Equal(["gho_alice", "gho_bob"], tokens.Order());
         Assert.Equal(2, runtime.Calls);
         Assert.Null(settings.Resolve().ApiKey);
@@ -237,24 +240,24 @@ public sealed class GitHubCopilotAuthoringTests
         builder.Services.AddSingleton(settings).AddSingleton(service).AddSingleton<ICopilotAuthoringRuntime>(runtime);
         await using var app = builder.Build();
         app.MapAiAuthoringEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         using var http = new HttpClient { BaseAddress = new(app.Urls.Single()) };
-        using var missing = await http.PostAsync("/api/authoring/test", null);
+        using var missing = await http.PostAsync("/api/authoring/test", null, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.Conflict, missing.StatusCode);
         foreach (var values in new[] { new[] { "bad token" }, new[] { "gho_a", "gho_b" }, new[] { new string('x', CopilotUserCredential.MaxTokenLength + 1) } })
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/api/authoring/test");
             request.Headers.Add(CopilotUserCredential.HeaderName, values);
-            using var response = await http.SendAsync(request);
+            using var response = await http.SendAsync(request, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.DoesNotContain(values[0], await response.Content.ReadAsStringAsync());
+            Assert.DoesNotContain(values[0], await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }
         Assert.Equal(0, runtime.Calls);
         using var valid = new HttpRequestMessage(HttpMethod.Post, "/api/authoring/test");
         valid.Headers.Add(CopilotUserCredential.HeaderName, "gho_personal");
-        using var success = await http.SendAsync(valid);
+        using var success = await http.SendAsync(valid, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, success.StatusCode);
-        Assert.DoesNotContain("gho_personal", await success.Content.ReadAsStringAsync());
+        Assert.DoesNotContain("gho_personal", await success.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         Assert.Equal(1, runtime.Calls);
     }
 

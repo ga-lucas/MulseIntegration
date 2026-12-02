@@ -28,7 +28,7 @@ public sealed class XmlPartsRenderTests
     {
         const string first = "<?xml version='1.0'?>\n<Billing xmlns='urn:billing' flag='A&amp;B'><![CDATA[x<y]]><!--inside--><?test yes?><Id>42</Id></Billing>";
         var input = Input(first, "<MessageIndexer xmlns='urn:index'><Count>2</Count></MessageIndexer>");
-        var result = Assert.Single((await new XmlPartsRenderModule().RenderAsync(Context, input, Step(), default)).Payloads);
+        var result = Assert.Single((await new XmlPartsRenderModule().RenderAsync(Context, input, Step(), TestContext.Current.CancellationToken)).Payloads);
         var root = XDocument.Parse(result.GetText(), LoadOptions.PreserveWhitespace).Root!;
         Assert.Equal(XName.Get("Root", "http://schemas.microsoft.com/BizTalk/2003/aggschema"), root.Name);
         Assert.Equal(new[] { XName.Get("InputMessagePart_0"), XName.Get("InputMessagePart_1") }, root.Elements().Select(element => element.Name));
@@ -46,7 +46,7 @@ public sealed class XmlPartsRenderTests
     [InlineData("<!DOCTYPE r SYSTEM 'file:///never-read'><r/>")]
     [InlineData("<r>")]
     public async Task UnsupportedOrUnsafeDocumentsFailRatherThanDiscardingContent(string xml)
-        => await Assert.ThrowsAsync<ArgumentException>(() => new XmlPartsRenderModule().RenderAsync(Context, Input(xml), Step("part"), default));
+        => await Assert.ThrowsAsync<ArgumentException>(() => new XmlPartsRenderModule().RenderAsync(Context, Input(xml), Step("part"), TestContext.Current.CancellationToken));
 
     [Theory]
     [InlineData("rootName", "p:Root")]
@@ -57,7 +57,7 @@ public sealed class XmlPartsRenderTests
     public async Task InvalidNamesNamespacesAndInputArityFailExplicitly(string key, string value)
     {
         var step = Step(); step.Settings[key] = value;
-        await Assert.ThrowsAsync<ArgumentException>(() => new XmlPartsRenderModule().RenderAsync(Context, Input("<r/>", "<s/>"), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => new XmlPartsRenderModule().RenderAsync(Context, Input("<r/>", "<s/>"), step, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -65,22 +65,22 @@ public sealed class XmlPartsRenderTests
     {
         var module = new XmlPartsRenderModule(); var step = Step(string.Join(',', Enumerable.Repeat(new string('p', 256), 32)));
         step.Settings["rootName"] = new string('r', 256);
-        Assert.Single((await module.RenderAsync(Context, Input(Enumerable.Repeat("<r/>", 32).ToArray()), step, default)).Payloads);
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, IntegrationBatch.Empty, step, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(Enumerable.Repeat("<r/>", 33).ToArray()), step, default));
+        Assert.Single((await module.RenderAsync(Context, Input(Enumerable.Repeat("<r/>", 32).ToArray()), step, TestContext.Current.CancellationToken)).Payloads);
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(Enumerable.Repeat("<r/>", 33).ToArray()), step, TestContext.Current.CancellationToken));
         step = Step("part"); step.Settings["rootName"] = new string('r', 257);
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input("<r/>"), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input("<r/>"), step, TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task CombinedOutputSizeDepthAndCancellationAreValidated()
     {
         var module = new XmlPartsRenderModule();
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input("<r>" + new string('x', 500000) + "</r>", "<s>" + new string('y', 500000) + "</s>"), Step(), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input("<r>" + new string('x', 500000) + "</r>", "<s>" + new string('y', 500000) + "</s>"), Step(), TestContext.Current.CancellationToken));
         var nearLimit = "<r>" + new string('x', XmlMappingSchemas.MaximumCharacters - 7) + "</r>";
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(nearLimit), Step("part"), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(nearLimit), Step("part"), TestContext.Current.CancellationToken));
         var deep = string.Concat(Enumerable.Repeat("<r>", 64)) + string.Concat(Enumerable.Repeat("</r>", 64));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(deep), Step("part"), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, Input(deep), Step("part"), TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.RenderAsync(Context, Input("<r/>"), Step("part"), new CancellationToken(true)));
     }
 
@@ -98,7 +98,7 @@ public sealed class XmlPartsRenderTests
             new { module = "xml-parts-render", settings = Step().Settings },
             new { module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json(mapping) } }
         }, JsonSerializerOptions.Web) } };
-        var output = Assert.Single((await module.RenderAsync(Context, Input("<Billing><Id>42</Id></Billing>", "<MessageIndexer><Count>2</Count></MessageIndexer>"), step, default)).Payloads);
+        var output = Assert.Single((await module.RenderAsync(Context, Input("<Billing><Id>42</Id></Billing>", "<MessageIndexer><Count>2</Count></MessageIndexer>"), step, TestContext.Current.CancellationToken)).Payloads);
         var root = XDocument.Parse(output.GetText()).Root!; Assert.Equal("42", root.Element("Id")!.Value); Assert.Equal("2", root.Element("Count")!.Value);
         Assert.False(output.Metadata.ContainsKey("private"));
     }

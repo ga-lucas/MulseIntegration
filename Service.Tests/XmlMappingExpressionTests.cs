@@ -13,12 +13,13 @@ public sealed class XmlMappingExpressionTests
 
     private static XmlMappingDefinition Map(XmlValueExpression expression, IReadOnlyList<XmlStringOperation>? operations = null) => new()
     {
-        Version = 2, TargetRoot = "Output",
+        Version = 2,
+        TargetRoot = "Output",
         Fields = [new() { TargetPath = "Result", Expression = expression, Operations = operations ?? [] }]
     };
 
     private static string Run(XmlValueExpression expression, string input = "<Input/>", TimeProvider? time = null)
-        => XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(Map(expression)), time).Transform(input)).Root!.Element("Result")!.Value;
+        => XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(Map(expression)), time).Transform(input, cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value;
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
@@ -137,8 +138,8 @@ public sealed class XmlMappingExpressionTests
     {
         var map = Map(Fn(XmlMappingFunction.StringUpperCase, Src("/Input/A")), [new() { Kind = XmlStringOperationKind.Prefix, Argument = ">" }]);
         var engine = new XmlMappingEngine(XmlMappingTests.Json(map));
-        Assert.Equal(">", XDocument.Parse(engine.Transform("<Input/>")).Root!.Element("Result")!.Value);
-        Assert.Equal(">X", XDocument.Parse(engine.Transform("<Input><A>x</A></Input>")).Root!.Element("Result")!.Value);
+        Assert.Equal(">", XDocument.Parse(engine.Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
+        Assert.Equal(">X", XDocument.Parse(engine.Transform("<Input><A>x</A></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
     }
 
     [Fact]
@@ -146,7 +147,8 @@ public sealed class XmlMappingExpressionTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Item", TargetPath = "Row" }],
             Fields =
             [
@@ -155,7 +157,7 @@ public sealed class XmlMappingExpressionTests
             ]
         };
         var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map))
-            .Transform("<Input><Prefix>#</Prefix><Item><Id>1</Id><Name>a</Name></Item><Item><Id>2</Id><Name>b</Name></Item></Input>")).Root!;
+            .Transform("<Input><Prefix>#</Prefix><Item><Id>1</Id><Name>a</Name></Item><Item><Id>2</Id><Name>b</Name></Item></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["#A", "#B"], output.Elements("Row").Select(row => row.Element("Label")!.Value));
     }
 
@@ -164,7 +166,8 @@ public sealed class XmlMappingExpressionTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Item", TargetPath = "Row" }],
             Fields =
             [
@@ -177,7 +180,8 @@ public sealed class XmlMappingExpressionTests
 
     private static XmlMappingDefinition PositionMap(params XmlValueExpression[] extra) => new()
     {
-        Version = 2, TargetRoot = "Output",
+        Version = 2,
+        TargetRoot = "Output",
         Repeats = [new() { SourcePath = "/Input/Group", TargetPath = "G" }, new() { SourcePath = "/Input/Group/Item", TargetPath = "G/Row" }],
         Fields =
         [
@@ -191,7 +195,7 @@ public sealed class XmlMappingExpressionTests
     public void RecordPosition_IsOneBasedPerParentAndRestartsInNestedRepeats()
     {
         var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(PositionMap(Fn(XmlMappingFunction.MathAdd, Fn(XmlMappingFunction.RecordPosition, Src("/Input/Group/Item")), Const("10")))))
-            .Transform("<Input><Group><Item/><Item/></Group><Group><Item/></Group></Input>")).Root!;
+            .Transform("<Input><Group><Item/><Item/></Group><Group><Item/></Group></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["1", "2"], output.Elements("G").Select(group => group.Element("Num")!.Value));
         Assert.Equal(["1.1", "1.2", "2.1"], output.Descendants("Row").Select(row => row.Element("Num")!.Value));
         Assert.Equal(["11", "12", "11"], output.Descendants("Row").Select(row => row.Element("Extra0")!.Value));
@@ -222,12 +226,13 @@ public sealed class XmlMappingExpressionTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Group", TargetPath = "G" }],
             Fields = [new() { TargetPath = "G/Items", Expression = Fn(XmlMappingFunction.RecordCount, Src("/Input/Group/Item")) },
                 new() { TargetPath = "Groups", Expression = Fn(XmlMappingFunction.RecordCount, Src("/Input/Group")) }]
         };
-        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform("<Input><Group><Item/><Item/></Group><Group/></Input>")).Root!;
+        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform("<Input><Group><Item/><Item/></Group><Group/></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["2", "0"], output.Elements("G").Select(group => group.Element("Items")!.Value));
         Assert.Equal("2", output.Element("Groups")!.Value);
     }
@@ -238,7 +243,8 @@ public sealed class XmlMappingExpressionTests
         Assert.Contains("source path", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(Fn(XmlMappingFunction.RecordCount, Const("1")))))).Message);
         var self = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Group", TargetPath = "G" }],
             Fields = [new() { TargetPath = "G/Items", Expression = Fn(XmlMappingFunction.RecordCount, Src("/Input/Group")) }]
         };
@@ -293,13 +299,14 @@ public sealed class XmlMappingExpressionTests
         const string input = "<Input><Group><Item><V>1</V></Item><Item><V>2</V></Item></Group><Group><Item><V>5</V></Item></Group></Input>";
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Group", TargetPath = "G" }],
             Fields = [new() { TargetPath = "G/Sum", Expression = Fn(XmlMappingFunction.CumulativeSum, Src("/Input/Group/Item/V")) },
                 new() { TargetPath = "G/Scaled", Expression = Fn(XmlMappingFunction.CumulativeSum, Src("/Input/Group/Item"), Fn(XmlMappingFunction.MathMultiply, Src("/Input/Group/Item/V"), Const("10"))) },
                 new() { TargetPath = "Total", Expression = Fn(XmlMappingFunction.CumulativeSum, Src("/Input/Group/Item/V")) }]
         };
-        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(input)).Root!;
+        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["3", "5"], output.Elements("G").Select(group => group.Element("Sum")!.Value));
         Assert.Equal(["30", "50"], output.Elements("G").Select(group => group.Element("Scaled")!.Value));
         Assert.Equal("8", output.Element("Total")!.Value);
@@ -310,7 +317,8 @@ public sealed class XmlMappingExpressionTests
     {
         var self = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Line", TargetPath = "L" }],
             Fields = [new() { TargetPath = "L/Sum", Expression = Fn(XmlMappingFunction.CumulativeSum, Src("/Input/Line")) }]
         };
@@ -318,7 +326,8 @@ public sealed class XmlMappingExpressionTests
         Assert.Contains("start with a source path", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(Fn(XmlMappingFunction.CumulativeSum, Const("1")))))).Message);
         var inCondition = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Fields = [new() { TargetPath = "A", Expression = Const("x"), Condition = Fn(XmlMappingFunction.LogicalGt, Fn(XmlMappingFunction.CumulativeSum, Src("/Input/Line"), Src("/Input/Line/Qty")), Const("1")) }]
         };
         Assert.Contains("cannot be used in a condition", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(inCondition))).Message);
@@ -356,12 +365,13 @@ public sealed class XmlMappingExpressionTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Case", TargetPath = "C" }],
             Fields = [new() { TargetPath = "C/Second", Expression = Fn(XmlMappingFunction.IndexValue, Src("/Input/Case/Item/Id"), Src("/Input/Case/Item"), Const("2")) },
                 new() { TargetPath = "C/Pick", Expression = Fn(XmlMappingFunction.IndexValue, Src("/Input/Case/Item/Id"), Src("/Input/Case/Item"), Src("/Input/Idx")) }]
         };
-        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(Cases)).Root!;
+        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(Cases, cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["a2", "b2"], output.Elements("C").Select(item => item.Element("Second")!.Value));
         Assert.Equal(["a2", "b2"], output.Elements("C").Select(item => item.Element("Pick")!.Value));
     }
@@ -376,13 +386,15 @@ public sealed class XmlMappingExpressionTests
         Assert.Contains("outermost first", Message(Fn(XmlMappingFunction.IndexValue, Src("/Input/Case/Item/Id"), Src("/Input/Case/Item"), Const("1"), Src("/Input/Case"), Const("1"))), StringComparison.Ordinal);
         var inCondition = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Fields = [new() { TargetPath = "A", Expression = Const("x"), Condition = Fn(XmlMappingFunction.LogicalEq, Fn(XmlMappingFunction.IndexValue, Src("/Input/Case/Item/Id"), Src("/Input/Case/Item"), Src("/Input/Idx")), Const("a1")) }]
         };
         Assert.Contains("cannot be used in a condition", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(inCondition))).Message);
         var self = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Output",
+            Version = 2,
+            TargetRoot = "Output",
             Repeats = [new() { SourcePath = "/Input/Case", TargetPath = "C" }],
             Fields = [new() { TargetPath = "C/X", Expression = Fn(XmlMappingFunction.IndexValue, Src("/Input/Case/Item/Id"), Src("/Input/Case"), Const("1")) }]
         };
@@ -403,7 +415,7 @@ public sealed class XmlMappingExpressionTests
     {
         var json = XmlMappingTests.Json(Map(Fn(XmlMappingFunction.StringLeft, Src("/Input/A"), Const("2"))));
         Assert.Contains("\"StringLeft\"", json);
-        Assert.Equal("ab", XDocument.Parse(new XmlMappingEngine(json).Transform("<Input><A>abc</A></Input>")).Root!.Element("Result")!.Value);
+        Assert.Equal("ab", XDocument.Parse(new XmlMappingEngine(json).Transform("<Input><A>abc</A></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
     }
 
     public static IEnumerable<object[]> InvalidDefinitions()

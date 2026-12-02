@@ -62,7 +62,7 @@ public sealed class NativeMapRecordConditionTests
         Assert.EndsWith(":Header", gate.TargetPath, StringComparison.Ordinal);
         Assert.Equal(XmlMappingFunction.LogicalGt, gate.Condition!.Function);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("written only when a logical functoid", StringComparison.Ordinal));
-        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform($"<Order xmlns='urn:gate'><Qty>{qty}</Qty></Order>")).Root!;
+        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform($"<Order xmlns='urn:gate'><Qty>{qty}</Qty></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(written, output.Element(Ns + "Header") is not null);
     }
 
@@ -73,7 +73,7 @@ public sealed class NativeMapRecordConditionTests
             Direct(1, "Order/Line", "Result/Row") + Direct(2, "Order/Line/Id", "Result/Row/Id") + Wire(3, "Order/Line/Qty", 10) + Out(4, 10, "Result/Row"),
             GreaterThanZero(10, 3)));
         var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(
-            "<Order xmlns='urn:gate'><Qty>1</Qty><Line><Qty>1</Qty><Id>a</Id></Line><Line><Qty>0</Qty><Id>b</Id></Line><Line><Qty>7</Qty><Id>c</Id></Line></Order>")).Root!;
+            "<Order xmlns='urn:gate'><Qty>1</Qty><Line><Qty>1</Qty><Id>a</Id></Line><Line><Qty>0</Qty><Id>b</Id></Line><Line><Qty>7</Qty><Id>c</Id></Line></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["a", "c"], output.Elements(Ns + "Row").Select(row => row.Element(Ns + "Id")!.Value));
     }
 

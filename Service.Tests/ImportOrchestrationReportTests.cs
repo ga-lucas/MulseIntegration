@@ -45,7 +45,7 @@ public sealed class ImportOrchestrationReportTests
                     AdditionalRulePaths = List("ORCH_RULES"), DeriveNativeMapChoices = Environment.GetEnvironmentVariable("ORCH_DERIVE") == "1",
                     NativeConfigurationHelperPaths = List("ORCH_HELPERS"), NativeHostConfigurationPath = List("ORCH_HOSTCONFIG").FirstOrDefault(),
                     NativePolicyVersions = List("ORCH_POLICY").Select(pair => pair.Split('=', 2)).Where(pair => pair.Length == 2).ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal) is { Count: > 0 } targets ? targets : null
-                }, default);
+                }, TestContext.Current.CancellationToken);
                 foreach (var derived in response.DerivedMapChoices) derivedRows.TryAdd(derived.Value, derived);
                 foreach (var candidate in response.FlowCandidates)
                 {

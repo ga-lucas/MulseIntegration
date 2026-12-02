@@ -21,10 +21,10 @@ public sealed class XmlSchemaInspectorRootFilterTests
     public void RootFilter_CountsOnlyTheRequestedGlobalElement()
     {
         var schema = Schema();
-        Assert.Contains("-node inspection limit", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema])).Message, StringComparison.Ordinal);
-        var small = XmlSchemaInspector.Analyze([schema], "Small");
+        Assert.Contains("-node inspection limit", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema], TestContext.Current.CancellationToken)).Message, StringComparison.Ordinal);
+        var small = XmlSchemaInspector.Analyze([schema], "Small", TestContext.Current.CancellationToken);
         Assert.Equal("Small", Assert.Single(small.Roots).Name.Split(':')[^1]);
-        Assert.Contains("-node inspection limit", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema], "Big")).Message, StringComparison.Ordinal);
-        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema], "Missing"));
+        Assert.Contains("-node inspection limit", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema], "Big", TestContext.Current.CancellationToken)).Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema], "Missing", TestContext.Current.CancellationToken));
     }
 }

@@ -38,28 +38,28 @@ public sealed class OdxControlFlowApiTests
                       </om:Element>
                     </om:MetaModel>
                     // generated code must not execute
-                    """);
+                    """, TestContext.Current.CancellationToken);
             var project = Path.Combine(directory, "Example.btproj");
-            await File.WriteAllTextAsync(project, "<Project><ItemGroup><XLang Include='First.odx'/><XLang Include='Second.odx'/></ItemGroup></Project>");
+            await File.WriteAllTextAsync(project, "<Project><ItemGroup><XLang Include='First.odx'/><XLang Include='Second.odx'/></ItemGroup></Project>", TestContext.Current.CancellationToken);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
             builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
             builder.Services.AddProblemDetails(); builder.Services.AddExceptionHandler<ApiExceptionHandler>(); ApiTestValidation.Register(builder.Services);
             builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
             builder.Services.AddSingleton<IBizTalkImportService>(new BizTalkImportService());
             builder.Services.AddSingleton<IFlowDefinitionService>(_ => throw new InvalidOperationException("Source downloads must not create or execute flows."));
-            await using var app = builder.Build(); app.UseExceptionHandler(); app.MapBizTalkMigrationEndpoints(); await app.StartAsync();
+            await using var app = builder.Build(); app.UseExceptionHandler(); app.MapBizTalkMigrationEndpoints(); await app.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
                 using var http = new HttpClient { BaseAddress = new Uri(address) }; var client = new MulseApiClient(http);
-                var analysis = await client.AnalyzeBizTalkSolutionAsync(new(project), default);
+                var analysis = await client.AnalyzeBizTalkSolutionAsync(new(project), TestContext.Current.CancellationToken);
                 Assert.Equal(2, analysis.FlowCandidates.Count);
                 foreach (var candidate in analysis.FlowCandidates)
                 {
                     Assert.False(candidate.DraftFlow.Enabled);
                     Assert.NotNull(candidate.DraftFlow.Migration);
                     var name = candidate.DraftFlow.Migration.SourceOrchestration!;
-                    var file = await client.DownloadBizTalkControlFlowAsync(new(project, candidate.SuggestedFlowId), default);
+                    var file = await client.DownloadBizTalkControlFlowAsync(new(project, candidate.SuggestedFlowId), TestContext.Current.CancellationToken);
                     Assert.EndsWith("-control-flow.json", file.FileName); Assert.StartsWith("application/json", file.ContentType);
                     var program = JsonSerializer.Deserialize<OdxProgram>(file.Content, JsonSerializerOptions.Web)!;
                     var service = Assert.Single(Assert.Single(program.Roots).Children);
@@ -74,21 +74,21 @@ public sealed class OdxControlFlowApiTests
                     var translated = Assert.Single(candidate.ScaffoldedModules, artifact => artifact.ModuleId.StartsWith("odx-translated-", StringComparison.Ordinal) && artifact.FileName.EndsWith(".cs", StringComparison.Ordinal));
                     Assert.Contains("private-expression-" + name, translated.SourceCode);
                     Assert.DoesNotContain("private-expression-" + (name == "First" ? "Second" : "First"), translated.SourceCode);
-                    var sourceFile = await client.DownloadBizTalkScaffoldedModuleAsync(translated.ModuleId, new(project, candidate.SuggestedFlowId), default);
+                    var sourceFile = await client.DownloadBizTalkScaffoldedModuleAsync(translated.ModuleId, new(project, candidate.SuggestedFlowId), TestContext.Current.CancellationToken);
                     Assert.Equal(translated.FileName, sourceFile.FileName);
                     Assert.Equal(translated.SourceCode, System.Text.Encoding.UTF8.GetString(sourceFile.Content));
-                    var zipFile = await client.DownloadBizTalkScaffoldedModulesAsync(new(project, candidate.SuggestedFlowId), default);
+                    var zipFile = await client.DownloadBizTalkScaffoldedModulesAsync(new(project, candidate.SuggestedFlowId), TestContext.Current.CancellationToken);
                     using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(zipFile.Content));
                     Assert.Equal(candidate.ScaffoldedModules.Count, zip.Entries.Count);
                     Assert.Contains(zip.Entries, entry => entry.FullName == translated.FileName);
                     var report = Assert.Single(zip.Entries, entry => entry.FullName.EndsWith(".translation.json", StringComparison.Ordinal));
                     using var reportStream = report.Open();
-                    using var reportJson = await JsonDocument.ParseAsync(reportStream);
+                    using var reportJson = await JsonDocument.ParseAsync(reportStream, cancellationToken: TestContext.Current.CancellationToken);
                     Assert.NotEmpty(reportJson.RootElement.GetProperty("diagnostics").EnumerateArray());
                 }
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.DownloadBizTalkControlFlowAsync(new(project, "not-a-candidate"), default));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.DownloadBizTalkControlFlowAsync(new(project, "not-a-candidate"), TestContext.Current.CancellationToken));
             }
-            finally { await app.StopAsync(); }
+            finally { await app.StopAsync(TestContext.Current.CancellationToken); }
         }
         finally { Directory.Delete(directory, recursive: true); }
     }

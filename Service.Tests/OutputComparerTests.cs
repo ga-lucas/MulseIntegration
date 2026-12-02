@@ -205,7 +205,7 @@ public sealed class NativeFlowCompareRunnerTests
             new("exact", "<a>1</a>", "<a>1</a>"),
             new("format", "<?xml version=\"1.0\"?><a>1</a>", "<a>1</a>"),
             new("wrong", "<a>1</a>", "<a>2</a>")
-        ]), default);
+        ]), TestContext.Current.CancellationToken);
 
         Assert.Equal([OutputVerdicts.Identical, OutputVerdicts.FormattingOnly, OutputVerdicts.Different], response.Results.Select(result => result.Verdict));
         Assert.Equal(new NativeFlowCompareSummary(3, 1, 1, 1, 0, response.Summary.Statement), response.Summary);
@@ -222,7 +222,7 @@ public sealed class NativeFlowCompareRunnerTests
         [
             new("match", "<mapped>7</mapped>", Input: Payload("<in/>"), Mocks: mocks, DeliverModule: "billing-sink"),
             new("differs", "<mapped>8</mapped>", Input: Payload("<in/>"), Mocks: mocks)
-        ]), default);
+        ]), TestContext.Current.CancellationToken);
 
         Assert.Equal(OutputVerdicts.Identical, response.Results[0].Verdict);
         Assert.Equal("Run", response.Results[0].Source);
@@ -241,7 +241,7 @@ public sealed class NativeFlowCompareRunnerTests
             new("badIndex", "<a/>", Input: Payload("<in/>"), Mocks: mocks, PayloadIndex: 5),
             new("tooLarge", new string('a', OutputComparer.MaxChars + 1), "x"),
             new("ok", "<mapped/>", Input: Payload("<in/>"), Mocks: mocks)
-        ]), default);
+        ]), TestContext.Current.CancellationToken);
 
         Assert.Equal(4, response.Summary.NotCompared);
         Assert.Contains("No explicit Augment mock", response.Results[0].Error);
@@ -255,18 +255,18 @@ public sealed class NativeFlowCompareRunnerTests
     [Fact]
     public async Task NothingComparedSaysSo()
     {
-        var response = await NativeFlowCompareRunner.RunAsync(new(DeliverFlow(), [new("a", "<a/>", Input: Payload("<in/>"), Mocks: [])]), default);
+        var response = await NativeFlowCompareRunner.RunAsync(new(DeliverFlow(), [new("a", "<a/>", Input: Payload("<in/>"), Mocks: [])]), TestContext.Current.CancellationToken);
         Assert.Equal("No sample was compared.", response.Summary.Statement);
     }
 
     [Fact]
     public async Task InvalidRequestsAreRefused()
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, []), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x", "x"), new("A", "x", "x")]), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x")]), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x", Input: Payload("<in/>"))]), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, Enumerable.Range(0, NativeFlowCompareRunner.MaxPairs + 1).Select(index => new NativeFlowComparePair("p" + index, "x", "x")).ToList()), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, []), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x", "x"), new("A", "x", "x")]), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x")]), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, [new("a", "x", Input: Payload("<in/>"))]), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowCompareRunner.RunAsync(new(null, Enumerable.Range(0, NativeFlowCompareRunner.MaxPairs + 1).Select(index => new NativeFlowComparePair("p" + index, "x", "x")).ToList()), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -282,19 +282,19 @@ public sealed class NativeFlowCompareRunnerTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapDesignerEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var ok = await client.PostAsJsonAsync("/api/flow-designer/native/compare", new { pairs = new[] { new { name = "s", expected = "<a>1</a>", actual = "<a>2</a>" } } });
-            Assert.True(ok.StatusCode == System.Net.HttpStatusCode.OK, await ok.Content.ReadAsStringAsync());
-            var body = await ok.Content.ReadFromJsonAsync<JsonElement>();
+            using var ok = await client.PostAsJsonAsync("/api/flow-designer/native/compare", new { pairs = new[] { new { name = "s", expected = "<a>1</a>", actual = "<a>2</a>" } } }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(ok.StatusCode == System.Net.HttpStatusCode.OK, await ok.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var body = await ok.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("Different", body.GetProperty("results")[0].GetProperty("verdict").GetString());
             Assert.Equal("Value", body.GetProperty("results")[0].GetProperty("differences")[0].GetProperty("class").GetString());
 
-            using var bad = await client.PostAsJsonAsync("/api/flow-designer/native/compare", new { pairs = Array.Empty<object>() });
+            using var bad = await client.PostAsJsonAsync("/api/flow-designer/native/compare", new { pairs = Array.Empty<object>() }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, bad.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

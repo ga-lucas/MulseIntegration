@@ -39,7 +39,7 @@ public sealed class ParsedDataMappingUiTests
         await (Task)Invoke(editor, "PreviewAsync")!;
         Assert.Contains("sensitive-sample-only", (string)Field(editor, "_preview").GetValue(editor)!);
         Assert.DoesNotContain("sensitive-sample-only", settings["mappingJson"]);
-        Assert.Equal(ParsedDataMapping.Map(settings["mappingJson"], "[{\"Order.Id\":\"sensitive-sample-only\",\"Amount\":12.5}]"), Field(editor, "_preview").GetValue(editor));
+        Assert.Equal(ParsedDataMapping.Map(settings["mappingJson"], "[{\"Order.Id\":\"sensitive-sample-only\",\"Amount\":12.5}]", cancellationToken: TestContext.Current.CancellationToken), Field(editor, "_preview").GetValue(editor));
         var reopened = Editor(new(settings), new MulseApiClient(http));
         var restored = (ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!;
         Assert.Equal("/Order.Id", Assert.Single(restored.Fields).SourcePath);
@@ -312,7 +312,8 @@ public sealed class ParsedDataMappingUiTests
         });
         var pipeline = new PipelineDefinition
         {
-            Id = "sheet-map", Fetches = [new() { Id = "fetch", Fetch = new() { Module = "file-system-fetch" } }],
+            Id = "sheet-map",
+            Fetches = [new() { Id = "fetch", Fetch = new() { Module = "file-system-fetch" } }],
             Parses = [new() { Id = "sheet", FetchNodeIds = ["fetch"], Parse = new() { Module = "excel-parse" } }],
             Deliveries = [new() { Render = new() { Module = "json-render" }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
         };
@@ -348,7 +349,8 @@ public sealed class ParsedDataMappingUiTests
         Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
         Invoke(designer, "BuildFromFlow", View(new PipelineDefinition
         {
-            Id = "edited", Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = "{}" } }]
+            Id = "edited",
+            Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = "{}" } }]
         }));
         var node = Nodes(designer).Single();
         var settings = (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!;

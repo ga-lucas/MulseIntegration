@@ -53,16 +53,16 @@ public sealed class ReplaySafeStageTests
             Assert.Equal("response", Assert.Single(saved.Responses).Restore().GetText());
             Assert.Equal("original", saved.PipelineSnapshot!.Fetches[0].Fetch.Settings["receiptPath"]);
         };
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", TestContext.Current.CancellationToken));
         var retry = Assert.Single(pair.Store.GetState().PendingRetries);
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
-        Assert.False(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, default));
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        Assert.False(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, TestContext.Current.CancellationToken));
         pure.Interrupt = false;
         pure.BeforeInvoke = null;
         var edited = Flow();
         edited.Fetches[0].Fetch.Settings["receiptPath"] = "changed";
-        var result = await Runtime(edited, catalog, restarted).ResumeRetryAsync(retry, default);
+        var result = await Runtime(edited, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
         Assert.Equal("response", Assert.Single(result.ResponsePayloads!).GetText());
         Assert.Equal(1, source.Fetches);
@@ -85,17 +85,17 @@ public sealed class ReplaySafeStageTests
         var effects = 0;
         var catalog = Catalog(new Source()).AddParse(pure).AddRender(new DelegateRenderModule("unsafe-render", (_, _, _, _) =>
         { effects++; throw new FlowDurabilityException("Process interrupted after external render effect."); })).AddDeliver(DelegateModuleFactory.Deliver("deliver"));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", TestContext.Current.CancellationToken));
         var prior = Assert.Single(pair.Store.GetState().PendingRetries);
         pure.Interrupt = false;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(prior, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(prior, TestContext.Current.CancellationToken));
         Assert.Equal(1, effects);
         Assert.Empty(pair.Store.GetState().PendingRetries);
-        await pair.Store.UpsertRetryStateAsync(prior, default); // Simulate a stale persisted continuation supplied to recovery.
+        await pair.Store.UpsertRetryStateAsync(prior, TestContext.Current.CancellationToken); // Simulate a stale persisted continuation supplied to recovery.
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
-        Assert.True(await restarted.Journal.IsDeliveryHeldAsync(prior.ExecutionId, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(prior, default));
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        Assert.True(await restarted.Journal.IsDeliveryHeldAsync(prior.ExecutionId, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(prior, TestContext.Current.CancellationToken));
         Assert.Equal(1, effects);
     }
 
@@ -114,13 +114,13 @@ public sealed class ReplaySafeStageTests
             if (effects == 1) throw new InvalidOperationException("Explicit failure permits configured retry.");
             throw new FlowDurabilityException("Interrupted after effect.");
         })).AddDeliver(DelegateModuleFactory.Deliver("deliver"));
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(flow, catalog, pair).ExecuteAsync("safe", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(flow, catalog, pair).ExecuteAsync("safe", TestContext.Current.CancellationToken)).Outcome);
         var retry = Assert.Single(pair.Store.GetState().PendingRetries);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(retry, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(retry, TestContext.Current.CancellationToken));
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
-        Assert.True(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default));
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        Assert.True(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken));
         Assert.Equal(2, effects);
     }
 
@@ -133,11 +133,11 @@ public sealed class ReplaySafeStageTests
         var flow = Flow();
         flow.Parses[0] = new() { Id = "p", FetchNodeIds = ["f"], Parse = new() { Module = "pure" } };
         var catalog = Catalog(new Source()).AddParse(new Pure("parse")).AddDeliver(DelegateModuleFactory.Deliver("deliver"));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("safe", TestContext.Current.CancellationToken));
         var retry = Assert.Single(pair.Store.GetState().PendingRetries);
         var invoked = false;
         catalog.AddParse(new DelegateParseModule("pure", (_, batch, _, _) => { invoked = true; return Task.FromResult(batch); }));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(retry, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ResumeRetryAsync(retry, TestContext.Current.CancellationToken));
         Assert.False(invoked);
     }
 

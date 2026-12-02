@@ -29,7 +29,7 @@ public sealed class XmlMappingTests
     public void ScalarMap_PreservesExpandedNamesAttributesEmptyValuesAndEscapedConstants()
     {
         var engine = new XmlMappingEngine(Json());
-        var output = XDocument.Parse(engine.Transform(Sample));
+        var output = XDocument.Parse(engine.Transform(Sample, cancellationToken: TestContext.Current.CancellationToken));
         XNamespace target = "urn:target";
         Assert.Equal(target + "Result", output.Root!.Name);
         Assert.Equal("A&B", output.Root.Attribute("id")!.Value);
@@ -48,7 +48,7 @@ public sealed class XmlMappingTests
     [InlineData("<Order xmlns='urn:wrong' id='x'><Id>1</Id><Empty /></Order>")]
     public void MissingRepeatedComplexOrWrongNamespaceSources_AreRejected(string input)
     {
-        var exception = Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(input));
+        var exception = Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(input, TestContext.Current.CancellationToken));
         Assert.Contains("exactly one scalar", exception.Message);
     }
 
@@ -112,7 +112,7 @@ public sealed class XmlMappingTests
             Fields = [new() { SourcePath = "/s:Order/s:Id", TargetPath = "t:Number" }]
         }));
 
-        var output = System.Xml.Linq.XDocument.Parse(engine.Transform("<Order xmlns='Acme.Partner/Orders'><Id>42</Id></Order>"));
+        var output = System.Xml.Linq.XDocument.Parse(engine.Transform("<Order xmlns='Acme.Partner/Orders'><Id>42</Id></Order>", cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal("42", output.Root!.Element(System.Xml.Linq.XName.Get("Number", "Acme.Partner.Result"))!.Value);
     }
@@ -128,23 +128,24 @@ public sealed class XmlMappingTests
     [InlineData("<!DOCTYPE root [<!ENTITY x SYSTEM 'file:///not-read'>]><root>&x;</root>")]
     [InlineData("<broken>")]
     public void UnsafeOrMalformedXml_IsRejected(string xml)
-        => Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(xml));
+        => Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(xml, TestContext.Current.CancellationToken));
 
     [Fact]
     public void LimitsAndCancellation_AreEnforced()
     {
         Assert.Throws<ArgumentException>(() => new XmlMappingEngine(new string(' ', 262_145)));
-        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(new string('x', 1_000_001)));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json()).Transform(new string('x', 1_000_001), TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(Map with { Fields = Enumerable.Repeat(Map.Fields[0], 513).ToArray() })));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         Assert.Throws<OperationCanceledException>(() => new XmlMappingEngine(Json()).Transform(Sample, cancelled.Token));
         var amplifier = new XmlMappingEngine(Json(Map with
         {
-            TargetRoot = "Output", Namespaces = new(),
+            TargetRoot = "Output",
+            Namespaces = new(),
             Fields = Enumerable.Range(0, 10).Select(index => new XmlFieldMappingDefinition { SourcePath = "/Input/Value", TargetPath = "Field" + index }).ToArray()
         }));
-        Assert.Throws<ArgumentException>(() => amplifier.Transform("<Input><Value>" + new string('x', 500_000) + "</Value></Input>"));
+        Assert.Throws<ArgumentException>(() => amplifier.Transform("<Input><Value>" + new string('x', 500_000) + "</Value></Input>", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -163,29 +164,30 @@ public sealed class XmlMappingTests
             RuntimeConfigurationStore Store() => new(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(directory, "state.json") }),
                 new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
             var definitions = new FlowDefinitionService(Store(), catalog);
-            await definitions.CreateAsync(Pipeline(), default);
+            await definitions.CreateAsync(Pipeline(), TestContext.Current.CancellationToken);
             var store = Store();
             definitions = new FlowDefinitionService(store, catalog);
             var restored = definitions.GetById("xml-map");
             Assert.Equal(Json(), restored.Deliveries[0].Render.Settings["mappingJson"]);
-            var copy = await definitions.DuplicateAsync("xml-map", "xml-map-copy", default);
+            var copy = await definitions.DuplicateAsync("xml-map", "xml-map-copy", TestContext.Current.CancellationToken);
             Assert.Equal(Json(), copy.Deliveries[0].Render.Settings["mappingJson"]);
             var runtime = new FlowRuntime(definitions, catalog, new InMemoryFlowOrchestrationStateStore(), new InMemoryFlowRetryStateStore(),
                 new ConfigValueResolver(store), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("xml-map", default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("xml-map", TestContext.Current.CancellationToken)).Outcome);
             var output = Assert.Single(Assert.Single(delivered).Payloads);
             Assert.Equal("order.xml", output.Name);
             Assert.Equal("application/xml", output.ContentType);
             Assert.Equal("source", output.Metadata["trace"]);
             Assert.Equal("xml-mapping-render", output.Metadata["renderedBy"]);
-            Assert.Equal(new XmlMappingEngine(Json()).Transform(Sample), output.GetText());
+            Assert.Equal(new XmlMappingEngine(Json()).Transform(Sample, cancellationToken: TestContext.Current.CancellationToken), output.GetText());
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
 
     internal static PipelineDefinition Pipeline() => new()
     {
-        Id = "xml-map", Enabled = true,
+        Id = "xml-map",
+        Enabled = true,
         Fetches = [new() { Id = "fetch", Fetch = new() { Module = "fetch" } }],
         Parses = [new() { Id = "parsed", FetchNodeIds = ["fetch"], Parse = new() { Module = "xml-xsd-parse" } }],
         Deliveries = [new() { Render = new() { Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = Json() } }, Delivers = [new() { Deliver = new() { Module = "deliver" } }] }]

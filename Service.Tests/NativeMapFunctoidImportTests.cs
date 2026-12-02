@@ -48,7 +48,7 @@ public sealed class NativeMapFunctoidImportTests
 
     private static NativeMapConversion Convert(string map) => BizTalkNativeMapConverter.Convert(map, [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]);
 
-    private static XDocument Run(NativeMapConversion conversion, string xml) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(xml));
+    private static XDocument Run(NativeMapConversion conversion, string xml) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(xml, cancellationToken: TestContext.Current.CancellationToken));
 
     private static string Message(string map) => Assert.Throws<ArgumentException>(() => Convert(map)).Message;
 
@@ -133,7 +133,7 @@ public sealed class NativeMapFunctoidImportTests
             Direct(1, "Order/Line", "Result/Row") + Wire(2, "Order/Line/Qty", 10) + Wire(3, "Order/Id", 10) + Out(4, 10, "Result/Row/Label")
             + Direct(5, "Order/Id", "Result/Number"),
             F(10, 107, Link("2", 0), Const("x", 1), Link("3", 2)), code: false);
-        var conversion = BizTalkNativeMapConverter.Convert(map, [RepeatSource], [RepeatTarget]);
+        var conversion = BizTalkNativeMapConverter.Convert(map, [RepeatSource], [RepeatTarget], TestContext.Current.CancellationToken);
         var rows = Run(conversion, "<Order xmlns='urn:source'><Id>7</Id><Line><Qty>1</Qty></Line><Line><Qty>2</Qty></Line></Order>").Root!.Elements("Row");
         Assert.Equal(["1x7", "2x7"], rows.Select(row => row.Element("Label")!.Value));
     }
@@ -142,7 +142,7 @@ public sealed class NativeMapFunctoidImportTests
     public void FunctoidReadingRepeatingRecordFieldOutsideItsScope_IsRejected()
     {
         var map = Build(Wire(1, "Order/Line/Qty", 10) + Out(2, 10, "Result/Number"), F(10, 105, Link("1", 0)), code: false);
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [RepeatSource], [RepeatTarget]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [RepeatSource], [RepeatTarget], TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -323,7 +323,7 @@ public sealed class NativeMapFunctoidImportTests
         };
         json["customFunctions"]![0]!["body"] = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(body, options));
         var implemented = new XmlMappingEngine(json.ToJsonString());
-        var output = XDocument.Parse(implemented.Transform("<Order xmlns='urn:source' code='x'><Id>abc</Id></Order>")).Root!;
+        var output = XDocument.Parse(implemented.Transform("<Order xmlns='urn:source' code='x'><Id>abc</Id></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("ABC", output.Element("Number")!.Value);
     }
 
@@ -431,7 +431,7 @@ public sealed class NativeMapFunctoidImportTests
         Assert.Contains(conversion.Warnings, warning => warning.Contains("were NOT converted", StringComparison.Ordinal));
         Assert.DoesNotContain(conversion.Warnings, warning => warning.Contains("not connected", StringComparison.Ordinal));
         Assert.Contains("unimplemented stub", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(conversion.MappingJson)).Message, StringComparison.Ordinal);
-        var preview = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson, allowStubs: true).Transform(TwoLines)).Root!;
+        var preview = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson, allowStubs: true).Transform(TwoLines, cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("7", preview.Element("Number")!.Value);
         Assert.Empty(preview.Elements("Row"));
     }

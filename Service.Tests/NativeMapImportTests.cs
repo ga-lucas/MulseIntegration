@@ -55,38 +55,38 @@ public sealed class NativeMapImportTests
                 new XElement("Link", new XAttribute("LinkFrom", Path("Wrapper/Part")), new XAttribute("LinkTo", Path("Result"))),
                 new XElement("Link", new XAttribute("LinkFrom", Path("Wrapper/Part/Id")), new XAttribute("LinkTo", Path("Result/Number"))))))).ToString();
 
-        var conversion = BizTalkNativeMapConverter.Convert(map, [Source("")], [target]);
-        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Wrapper xmlns='urn:source'><Part><Id>42</Id></Part></Wrapper>"));
+        var conversion = BizTalkNativeMapConverter.Convert(map, [Source("")], [target], TestContext.Current.CancellationToken);
+        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Wrapper xmlns='urn:source'><Part><Id>42</Id></Part></Wrapper>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("42", output.Root!.Element("Number")!.Value);
 
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [Source("minOccurs=\"0\"")], [target]));
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [Source("maxOccurs=\"unbounded\"")], [target]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [Source("minOccurs=\"0\"")], [target], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [Source("maxOccurs=\"unbounded\"")], [target], TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public void SchemaTrees_ResolveExpandedNamesAndInheritedCardinality()
     {
-        var tree = XmlSchemaInspector.Analyze([SourceXsd]);
+        var tree = XmlSchemaInspector.Analyze([SourceXsd], TestContext.Current.CancellationToken);
         var root = Assert.Single(tree.Roots);
         Assert.Equal("urn:source:Order", root.Name);
         Assert.Equal("/n1:Order/n1:Id", root.Fields.Single(field => field.LocalPath == "/Order/Id").Path);
         Assert.True(root.Fields.Single(field => field.LocalPath == "/Order/Item").Repeating);
         Assert.False(root.Fields.Single(field => field.LocalPath == "/Order/Optional").Required);
         Assert.True(root.Fields.Single(field => field.LocalPath == "/Order/@code").Required);
-        var target = Assert.Single(XmlSchemaInspector.Analyze([TargetXsd]).Roots);
+        var target = Assert.Single(XmlSchemaInspector.Analyze([TargetXsd], TestContext.Current.CancellationToken).Roots);
         Assert.Equal("/n1:Result/Number", target.Fields.Single(field => field.LocalPath == "/Result/Number").Path);
     }
 
     [Fact]
     public void CompleteScalarMap_ProducesEditableDefinitionAndRealRuntimeOutputInSchemaOrder()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
         var definition = JsonSerializer.Deserialize<XmlMappingDefinition>(conversion.MappingJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal("tn1:Result", definition.TargetRoot);
         Assert.Equal(3, definition.Fields.Count);
         Assert.Equal("/sn1:Order/@code", definition.Fields[0].SourcePath);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("No deployed policy association", StringComparison.Ordinal));
-        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:source' code='A&amp;B'><Id>42</Id><Item>x</Item></Order>"));
+        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:source' code='A&amp;B'><Id>42</Id><Item>x</Item></Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(XName.Get("Result", "urn:target"), output.Root!.Name);
         Assert.Equal("A&B", output.Root.Attribute("code")!.Value);
         Assert.Equal(new[] { "Number", "Text" }, output.Root.Elements().Select(element => element.Name.LocalName));
@@ -102,14 +102,14 @@ public sealed class NativeMapImportTests
         document.Descendants("ConstantValues").Single().Remove();
         document.Descendants("Links").Single().Add(new XElement("Link",
             new XAttribute("LinkFrom", Path("Order/Id")), new XAttribute("LinkTo", Path("Result/Number"))));
-        var conversion = BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
         var map = JsonSerializer.Deserialize<XmlMappingDefinition>(conversion.MappingJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal(2, map.Version);
         Assert.Equal(MissingXmlValueBehavior.Omit, map.Fields.Single(field => field.TargetPath == "Text").MissingValueBehavior);
         var engine = new XmlMappingEngine(conversion.MappingJson);
-        var missing = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id></Order>"));
+        var missing = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id></Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Null(missing.Root!.Element("Text"));
-        var present = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id><Optional/></Order>"));
+        var present = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id><Optional/></Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("", present.Root!.Element("Text")!.Value);
     }
 
@@ -118,7 +118,7 @@ public sealed class NativeMapImportTests
     [InlineData("Order")]
     [InlineData("Missing/Id")]
     public void UnsupportedSourceCardinalityOrStructure_RejectsWholeProposal(string source)
-        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(source), [SourceXsd], [TargetXsd]));
+        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(source), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
 
     private static string WithPartWrapper(string map, string inputPart, string outputPart)
     {
@@ -133,33 +133,33 @@ public sealed class NativeMapImportTests
     [Fact]
     public void SinglePartWrapperPaths_ResolveLikePlainPaths()
     {
-        var plain = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd]);
-        var wrapped = BizTalkNativeMapConverter.Convert(WithPartWrapper(Map(), "InputMessagePart_0", "OutputMessagePart_0"), [SourceXsd], [TargetXsd]);
+        var plain = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
+        var wrapped = BizTalkNativeMapConverter.Convert(WithPartWrapper(Map(), "InputMessagePart_0", "OutputMessagePart_0"), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
         Assert.Equal(plain.MappingJson, wrapped.MappingJson);
     }
 
     [Fact]
     public void WrapperPathsForOtherParts_AreStillRefused()
-        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(WithPartWrapper(Map(), "InputMessagePart_1", "OutputMessagePart_0"), [SourceXsd], [TargetXsd]));
+        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(WithPartWrapper(Map(), "InputMessagePart_1", "OutputMessagePart_0"), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
 
     [Fact]
     public void OptionalSourceToRequiredTarget_OmitsLikeBizTalkAndWarns()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map("Order/Optional"), [SourceXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(Map("Order/Optional"), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("optional source", StringComparison.Ordinal));
         var engine = new XmlMappingEngine(conversion.MappingJson);
-        Assert.Null(XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id></Order>")).Root!.Element("Number"));
+        Assert.Null(XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'><Id>1</Id></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Number"));
     }
 
     [Fact]
     public void RequiredSourceMissingAtRuntime_EmitsEmptyTargetLikeBizTalk_AndMapIsNotXsdValidated()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken);
         var map = JsonSerializer.Deserialize<XmlMappingDefinition>(conversion.MappingJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.False(map.ValidateSource);
         Assert.False(map.ValidateTarget);
         var engine = new XmlMappingEngine(conversion.MappingJson);
-        var output = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'/>"));
+        var output = XDocument.Parse(engine.Transform("<Order xmlns='urn:source' code='x'/>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("", output.Root!.Element("Number")!.Value);
     }
 
@@ -168,7 +168,7 @@ public sealed class NativeMapImportTests
     [InlineData("<Script>not executed</Script>")]
     [InlineData("<FutureConstruct />")]
     public void UnknownOrExecutableConstructs_AreNotSilentlyDropped(string extra)
-        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(extra: extra), [SourceXsd], [TargetXsd]));
+        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(extra: extra), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
 
     [Theory]
     [InlineData("CopyPIs", "Yes")]
@@ -179,19 +179,19 @@ public sealed class NativeMapImportTests
     {
         var document = XDocument.Parse(Map());
         document.Root!.SetAttributeValue(name, value);
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public void DuplicateMissingAndStructuredTargets_AreNotAccepted()
     {
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(target: "Result"), [SourceXsd], [TargetXsd]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(target: "Result"), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
         var document = XDocument.Parse(Map());
         document.Descendants("Links").Single().Add(new XElement(document.Descendants("Link").Last()));
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
         document = XDocument.Parse(Map());
         document.Descendants("Link").Last().Remove();
-        Assert.Contains(BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd]).Warnings, warning => warning.Contains("required target element(s) have no link", StringComparison.Ordinal));
+        Assert.Contains(BizTalkNativeMapConverter.Convert(document.ToString(), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken).Warnings, warning => warning.Contains("required target element(s) have no link", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -203,9 +203,9 @@ public sealed class NativeMapImportTests
               <xs:element name="Wrapper"><xs:complexType><xs:sequence><xs:element ref="s:Order" /></xs:sequence></xs:complexType></xs:element>
             </xs:schema>
             """;
-        var tree = XmlSchemaInspector.Analyze([wrapper, SourceXsd]);
+        var tree = XmlSchemaInspector.Analyze([wrapper, SourceXsd], TestContext.Current.CancellationToken);
         Assert.Contains(tree.Roots, root => root.Fields.Any(field => field.LocalPath == "/Wrapper/Order/Id"));
-        Assert.Contains("Supply the imported XSD", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([wrapper])).Message);
+        Assert.Contains("Supply the imported XSD", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([wrapper], TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
@@ -217,11 +217,11 @@ public sealed class NativeMapImportTests
               <xs:element name="Result"><xs:complexType><xs:choice><xs:element name="Child" type="Node" /><xs:any namespace="##other" /></xs:choice></xs:complexType></xs:element>
             </xs:schema>
             """;
-        var tree = XmlSchemaInspector.Analyze([schema]);
+        var tree = XmlSchemaInspector.Analyze([schema], TestContext.Current.CancellationToken);
         Assert.Contains(tree.Roots.Single().Fields, field => field.UnsupportedReason?.Contains("Recursive", StringComparison.Ordinal) == true);
         Assert.Contains(tree.Roots.Single().Fields, field => field.UnsupportedReason?.Contains("Choice", StringComparison.Ordinal) == true);
         Assert.Contains(tree.Roots.Single().Fields, field => field.UnsupportedReason?.Contains("Wildcard", StringComparison.Ordinal) == true);
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [schema]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(), [SourceXsd], [schema], TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -229,7 +229,7 @@ public sealed class NativeMapImportTests
     [InlineData("<broken>")]
     [InlineData("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:include schemaLocation='file:///not-read'/></xs:schema>")]
     public void InvalidOrExternalSchemaInput_IsRejected(string text)
-        => Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([text]));
+        => Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([text], TestContext.Current.CancellationToken));
 
     [Theory]
     [InlineData(32)]
@@ -242,18 +242,18 @@ public sealed class NativeMapImportTests
         for (var index = 0; index < depth - 1; index++)
             schema.Add(new XElement(xs + "complexType", new XAttribute("name", "T" + index), new XElement(xs + "sequence",
                 new XElement(xs + "element", new XAttribute("name", "Child"), new XAttribute("type", index == depth - 2 ? "xs:string" : "T" + (index + 1))))));
-        if (depth == 32) Assert.Equal(32, XmlSchemaInspector.Analyze([schema.ToString()]).Roots.Single().Fields.Count);
-        else Assert.Contains("32-level", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema.ToString()])).Message);
+        if (depth == 32) Assert.Equal(32, XmlSchemaInspector.Analyze([schema.ToString()], TestContext.Current.CancellationToken).Roots.Single().Fields.Count);
+        else Assert.Contains("32-level", Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([schema.ToString()], TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
     public void SchemaAndMapLimitsAndCancellation_AreEnforced()
     {
-        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([]));
-        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze(Enumerable.Repeat(SourceXsd, 17).ToArray()));
-        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([new string('x', 1_000_001)]));
-        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([string.Concat(Enumerable.Repeat("<x>", 70)) + string.Concat(Enumerable.Repeat("</x>", 70))]));
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(new string('x', 1_000_001), [SourceXsd], [TargetXsd]));
+        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze(Enumerable.Repeat(SourceXsd, 17).ToArray(), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([new string('x', 1_000_001)], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XmlSchemaInspector.Analyze([string.Concat(Enumerable.Repeat("<x>", 70)) + string.Concat(Enumerable.Repeat("</x>", 70))], TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(new string('x', 1_000_001), [SourceXsd], [TargetXsd], TestContext.Current.CancellationToken));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         Assert.Throws<OperationCanceledException>(() => XmlSchemaInspector.Analyze([SourceXsd], cancelled.Token));

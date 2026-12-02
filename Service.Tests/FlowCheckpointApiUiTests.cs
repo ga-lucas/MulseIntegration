@@ -44,22 +44,22 @@ public sealed class FlowCheckpointApiUiTests
         builder.Services.AddSingleton<IFlowRuntime>(_ => throw new NotSupportedException("Inspection must not execute a flow."));
         await using var app = builder.Build();
         app.UseExceptionHandler(); app.MapFlowEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var client = new MulseApiClient(http);
-            using var response = await http.GetAsync("/api/flows/BATCHES/checkpoints");
+            using var response = await http.GetAsync("/api/flows/BATCHES/checkpoints", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.DoesNotContain("PRIVATE", json); Assert.DoesNotContain("OTHER-INSTANCE", json);
-            var checkpoint = Assert.Single(await client.GetFlowCheckpointsAsync("batches", default));
+            var checkpoint = Assert.Single(await client.GetFlowCheckpointsAsync("batches", TestContext.Current.CancellationToken));
             Assert.Equal(1, checkpoint.PayloadCount); Assert.Equal(1, checkpoint.PendingSourceCount);
             Assert.Equal(3, checkpoint.TargetCount); Assert.False(checkpoint.BatchReady);
             Assert.Equal(new DateTimeOffset(2026, 4, 1, 10, 15, 0, TimeSpan.Zero), checkpoint.DeadlineUtc);
-            Assert.Empty(await client.GetFlowCheckpointsAsync("empty", default));
-            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetFlowCheckpointsAsync("missing", default));
+            Assert.Empty(await client.GetFlowCheckpointsAsync("empty", TestContext.Current.CancellationToken));
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetFlowCheckpointsAsync("missing", TestContext.Current.CancellationToken));
             Assert.Contains("No configured flow", missing.Message);
             await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(client).BuildServiceProvider();
             await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -76,11 +76,11 @@ public sealed class FlowCheckpointApiUiTests
             {
                 FlowId = ready.FlowId, CorrelationKey = ready.CorrelationKey, InstanceId = ready.InstanceId, Bookmark = ready.Bookmark,
                 Payloads = ready.Payloads, SourceReceipts = ready.SourceReceipts, Batch = new() { TargetCount = 3, Ready = true }
-            }, default);
+            }, TestContext.Current.CancellationToken);
             var released = await Render("batches");
             Assert.Contains("awaiting completion or recovery", released); Assert.Contains("New runs are blocked", released);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     public sealed class LoadedCheckpoints : FlowCheckpoints

@@ -45,26 +45,26 @@ public sealed class WorkerSupervisorTests
             NullLogger<WorkerSupervisor>.Instance, (_, _) => ++attempts != 2
                 ? Task.FromException<IWorkerProcess>(new IOException("startup failed"))
                 : Task.FromResult<IWorkerProcess>(new FakeWorker(attempts)));
-        await Assert.ThrowsAsync<IOException>(() => backoff.EnsureStartedAsync("orders", default));
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("other", default));
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("ORDERS", default));
+        await Assert.ThrowsAsync<IOException>(() => backoff.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("ORDERS", TestContext.Current.CancellationToken));
         clock.Advance(TimeSpan.FromSeconds(10));
-        await backoff.EnsureStartedAsync("orders", default);
-        await backoff.StopAsync("orders", default);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("other", default));
+        await backoff.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        await backoff.StopAsync("orders", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => backoff.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
         Assert.Equal(1, Assert.Single(backoff.GetStatuses()).ConsecutiveFailures);
-        await Assert.ThrowsAsync<IOException>(() => backoff.EnsureStartedAsync("orders", default));
+        await Assert.ThrowsAsync<IOException>(() => backoff.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal(clock.GetUtcNow().AddSeconds(20), Assert.Single(backoff.GetStatuses()).RetryAfter);
 
         var worker = new FakeWorker(1) { FailDispose = true };
         var held = new WorkerSupervisor(Options(capacity: 1) with { MaxTrackedFlows = 1 }, TimeProvider.System,
             NullLogger<WorkerSupervisor>.Instance, (_, _) => Task.FromResult<IWorkerProcess>(worker));
-        await held.EnsureStartedAsync("orders", default);
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => held.StopAsync("orders", default));
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => held.EnsureStartedAsync("other", default));
+        await held.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => held.StopAsync("orders", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => held.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
         Assert.Equal("Held", Assert.Single(held.GetStatuses()).State);
         worker.FailDispose = false;
-        await held.StopAsync("orders", default);
+        await held.StopAsync("orders", TestContext.Current.CancellationToken);
         await held.DisposeAsync();
     }
 
@@ -80,15 +80,15 @@ public sealed class WorkerSupervisorTests
                 await finish.Task.WaitAsync(token);
                 return new FakeWorker(1);
             });
-        var first = supervisor.EnsureStartedAsync("orders", default);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         var queued = supervisor.EnsureStartedAsync("ORDERS", cancellation.Token);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
         finish.TrySetResult();
         await first;
-        await supervisor.StopAsync("orders", default);
+        await supervisor.StopAsync("orders", TestContext.Current.CancellationToken);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (true)
         {
@@ -106,19 +106,19 @@ public sealed class WorkerSupervisorTests
         await using var supervisor = new WorkerSupervisor(Options(capacity: 1) with { MaxTrackedFlows = 1 }, TimeProvider.System,
             NullLogger<WorkerSupervisor>.Instance, (_, _) => Task.FromResult<IWorkerProcess>(
                 Interlocked.Increment(ref starts) == 1 ? firstWorker : new FakeWorker(starts)));
-        var first = await supervisor.EnsureStartedAsync("orders", default);
-        var stop = supervisor.StopAsync("orders", default);
+        var first = await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        var stop = supervisor.StopAsync("orders", TestContext.Current.CancellationToken);
         try
         {
-            await firstWorker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var restart = supervisor.EnsureStartedAsync("ORDERS", default);
-            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", default));
+            await firstWorker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var restart = supervisor.EnsureStartedAsync("ORDERS", TestContext.Current.CancellationToken);
+            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
             Assert.False(restart.IsCompleted);
             firstWorker.AllowStop.TrySetResult();
-            await stop.WaitAsync(TimeSpan.FromSeconds(5));
-            var second = await restart.WaitAsync(TimeSpan.FromSeconds(5));
+            await stop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var second = await restart.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.NotEqual(first.Generation, second.Generation);
-            Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("orders", default)).Generation);
+            Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken)).Generation);
             Assert.Equal(2, starts);
             Assert.Single(supervisor.GetStatuses());
         }
@@ -145,10 +145,10 @@ public sealed class WorkerSupervisorTests
         Assert.Equal(1, starts);
         Assert.Single(results.Select(result => result.Generation).Distinct());
         Assert.Equal("Ready", results[0].State);
-        await supervisor.EnsureStartedAsync("invoices", default);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", default));
-        await supervisor.StopAsync("orders", default);
-        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("other", default)).State);
+        await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
+        await supervisor.StopAsync("orders", TestContext.Current.CancellationToken);
+        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken)).State);
         Assert.Equal(3, starts);
     }
 
@@ -161,20 +161,20 @@ public sealed class WorkerSupervisorTests
             (flow, token) => flow == "orders" && Interlocked.Increment(ref attempts) <= 2
                 ? Task.FromException<IWorkerProcess>(new InvalidOperationException("startup failed"))
                 : Task.FromResult<IWorkerProcess>(new FakeWorker(42)));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         var failed = Assert.Single(supervisor.GetStatuses());
         Assert.Equal("Backoff", failed.State);
         Assert.Equal(clock.GetUtcNow().AddSeconds(10), failed.RetryAfter);
-        await supervisor.StopAsync("orders", default);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("orders", default));
+        await supervisor.StopAsync("orders", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal(1, attempts);
-        await supervisor.EnsureStartedAsync("other", default);
-        await supervisor.StopAsync("other", default);
+        await supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken);
+        await supervisor.StopAsync("other", TestContext.Current.CancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal(clock.GetUtcNow().AddSeconds(20), supervisor.GetStatuses().Single(s => s.FlowId == "orders").RetryAfter);
         clock.Advance(TimeSpan.FromSeconds(20));
-        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("orders", default)).State);
+        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken)).State);
         Assert.Equal(3, attempts);
     }
 
@@ -194,12 +194,12 @@ public sealed class WorkerSupervisorTests
             });
         using var cancellation = new CancellationTokenSource();
         var stalled = supervisor.EnsureStartedAsync("orders", cancellation.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var other = await supervisor.EnsureStartedAsync("invoices", default).WaitAsync(TimeSpan.FromSeconds(5));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var other = await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal("Ready", other.State);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stalled);
-        Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
+        Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public sealed class WorkerSupervisorTests
             });
         using var cancellation = new CancellationTokenSource();
         var attempt = supervisor.EnsureStartedAsync("orders", cancellation.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attempt);
         var status = Assert.Single(supervisor.GetStatuses());
@@ -233,12 +233,12 @@ public sealed class WorkerSupervisorTests
                 if (flow == "orders") await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 return new FakeWorker(1);
             });
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.EnsureStartedAsync("orders", default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         var failed = Assert.Single(supervisor.GetStatuses());
         Assert.Equal("Backoff", failed.State);
         Assert.Equal(1, failed.ConsecutiveFailures);
         Assert.NotNull(failed.RetryAfter);
-        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("invoices", default)).State);
+        Assert.Equal("Ready", (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).State);
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public sealed class WorkerSupervisorTests
         var worker = new FakeWorker(1) { BlockPing = true };
         await using var supervisor = new WorkerSupervisor(Options() with { HeartbeatTimeout = TimeSpan.FromMilliseconds(100) },
             TimeProvider.System, NullLogger<WorkerSupervisor>.Instance, (flow, token) => Task.FromResult<IWorkerProcess>(worker));
-        await supervisor.EnsureStartedAsync("orders", default);
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (supervisor.GetStatuses().Single().State == "Ready") await Task.Delay(20, timeout.Token);
         var status = Assert.Single(supervisor.GetStatuses());
@@ -263,13 +263,13 @@ public sealed class WorkerSupervisorTests
         var worker = new FakeWorker(1) { FailDispose = true };
         var supervisor = new WorkerSupervisor(Options(capacity: 1), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (flow, token) => Task.FromResult<IWorkerProcess>(worker));
-        await supervisor.EnsureStartedAsync("orders", default);
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync("orders", default));
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", default));
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
         worker.FailDispose = false;
-        await supervisor.StopAsync("orders", default);
+        await supervisor.StopAsync("orders", TestContext.Current.CancellationToken);
         await supervisor.DisposeAsync();
         Assert.True(worker.Disposed);
     }
@@ -290,8 +290,8 @@ public sealed class WorkerSupervisorTests
             TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => await WorkerProcess.StartAsync(flow, dotnet, flow == flowId ? testAssembly : assembly,
                 TimeSpan.FromSeconds(10), token, TimeSpan.FromSeconds(5), flow == flowId ? terminator : null));
-        var first = await supervisor.EnsureStartedAsync(flowId, default);
-        var independent = await supervisor.EnsureStartedAsync("invoices", default);
+        var first = await supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken);
+        var independent = await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
@@ -304,17 +304,17 @@ public sealed class WorkerSupervisorTests
             cancellation.Cancel();
             await Assert.ThrowsAsync<WorkerCleanupException>(() => stop.WaitAsync(timeout.Token));
             Assert.Equal("Held", supervisor.GetStatuses().Single(s => s.FlowId == flowId).State);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(flowId, default));
-            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("third", default));
-            Assert.Equal(independent.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("third", TestContext.Current.CancellationToken));
+            Assert.Equal(independent.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
         }
         finally { terminator.AllowConfirmation = true; }
-        await supervisor.StopAsync(flowId, default);
+        await supervisor.StopAsync(flowId, TestContext.Current.CancellationToken);
         Assert.Equal("Stopped", supervisor.GetStatuses().Single(s => s.FlowId == flowId).State);
-        var replacement = await supervisor.EnsureStartedAsync(flowId, default);
+        var replacement = await supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken);
         Assert.NotEqual(first.Generation, replacement.Generation);
-        Assert.Equal(independent.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.StopAsync(flowId, default));
+        Assert.Equal(independent.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.StopAsync(flowId, TestContext.Current.CancellationToken));
         Assert.Equal("Stopped", supervisor.GetStatuses().Single(s => s.FlowId == flowId).State);
     }
 
@@ -339,7 +339,7 @@ public sealed class WorkerSupervisorTests
                 return await WorkerProcess.StartAsync(flow, dotnet, isFirst ? testAssembly : workerAssembly,
                     TimeSpan.FromSeconds(15), token, TimeSpan.FromSeconds(5), isFirst ? terminator : null);
             });
-        var other = await supervisor.EnsureStartedAsync("invoices", default);
+        var other = await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var startup = supervisor.EnsureStartedAsync(flowId, cancellation.Token);
@@ -356,25 +356,25 @@ public sealed class WorkerSupervisorTests
             Assert.Equal("Held", held.State);
             Assert.Equal(retained.ProcessId, held.ProcessId);
             Assert.Equal(retained.Generation, held.Generation);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(flowId, default));
-            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("third", default));
-            await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(flowId, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("third", TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(flowId, TestContext.Current.CancellationToken));
             Assert.Equal("Held", supervisor.GetStatuses().Single(s => s.FlowId == flowId).State);
-            Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
+            Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
         }
         finally { terminator.AllowConfirmation = true; }
-        await supervisor.StopAsync(flowId, default);
+        await supervisor.StopAsync(flowId, TestContext.Current.CancellationToken);
         var backoff = supervisor.GetStatuses().Single(s => s.FlowId == flowId);
         Assert.Equal("Backoff", backoff.State);
         Assert.Equal(1, backoff.ConsecutiveFailures);
         Assert.Equal(clock.GetUtcNow().AddSeconds(10), backoff.RetryAfter);
         Assert.Null(backoff.ProcessId);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync(flowId, default));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken));
         clock.Advance(TimeSpan.FromSeconds(10));
-        var replacement = await supervisor.EnsureStartedAsync(flowId, default);
+        var replacement = await supervisor.EnsureStartedAsync(flowId, TestContext.Current.CancellationToken);
         Assert.Equal("Ready", replacement.State);
         Assert.Equal(2, attempts);
-        Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
+        Assert.Equal(other.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
     }
 
     [Fact]
@@ -382,10 +382,10 @@ public sealed class WorkerSupervisorTests
     {
         var supervisor = new WorkerSupervisor(Options(capacity: 1), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (flow, token) => Task.FromException<IWorkerProcess>(new WorkerCleanupException("unknown termination", new IOException())));
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.EnsureStartedAsync("orders", default));
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", default));
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("other", TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.DisposeAsync().AsTask());
     }
 
@@ -398,8 +398,8 @@ public sealed class WorkerSupervisorTests
         var clock = new AdjustableClock();
         await using var supervisor = new WorkerSupervisor(Options(), clock, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => await WorkerProcess.StartAsync(flow, dotnet, assembly, TimeSpan.FromSeconds(10), token));
-        var first = await supervisor.EnsureStartedAsync("orders", default);
-        var second = await supervisor.EnsureStartedAsync("invoices", default);
+        var first = await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        var second = await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken);
         using var process = Process.GetProcessById(first.ProcessId!.Value);
         process.Kill(entireProcessTree: true);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -409,13 +409,13 @@ public sealed class WorkerSupervisorTests
         var statuses = supervisor.GetStatuses();
         Assert.Equal("Backoff", statuses.Single(status => status.FlowId == "orders").State);
         Assert.Equal("Ready", statuses.Single(status => status.FlowId == "invoices").State);
-        Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("orders", default));
+        Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
         clock.Advance(TimeSpan.FromSeconds(10));
-        var replacement = await supervisor.EnsureStartedAsync("orders", default);
+        var replacement = await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
         Assert.NotEqual(first.Generation, replacement.Generation);
         Assert.Equal("Ready", replacement.State);
-        Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("invoices", default)).Generation);
+        Assert.Equal(second.Generation, (await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken)).Generation);
     }
 
     private sealed class AdjustableClock : TimeProvider

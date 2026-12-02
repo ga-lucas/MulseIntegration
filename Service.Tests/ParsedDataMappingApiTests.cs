@@ -35,61 +35,65 @@ public sealed class ParsedDataMappingApiTests
         builder.Services.AddSingleton<IFlowDesignService>(_ => throw new InvalidOperationException("Sample mapping must not create flows or run source fetching."));
         await using var app = builder.Build();
         app.UseExceptionHandler(); app.MapDesignerEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var client = new MulseApiClient(http);
-            var data = await client.InspectParsedDataAsync(new("[{\"id\":\"001\"},{\"id\":\"002\",\"extra\":true}]"), default);
+            var data = await client.InspectParsedDataAsync(new("[{\"id\":\"001\"},{\"id\":\"002\",\"extra\":true}]"), TestContext.Current.CancellationToken);
             Assert.Contains("/extra", data.Fields);
             Assert.Equal(0, catalog.ParserCalls);
             var json = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/identifier" });
-            var preview = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData), default);
-            Assert.Equal(ParsedDataMapping.Map(json, data.ParsedData), preview.OutputJson);
+            var preview = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData), TestContext.Current.CancellationToken);
+            Assert.Equal(ParsedDataMapping.Map(json, data.ParsedData, cancellationToken: TestContext.Current.CancellationToken), preview.OutputJson);
             Assert.Equal(0, catalog.ParserCalls);
-            var parsed = await client.InspectParsedDataAsync(new("[{\"id\":1}]", ParserModule: "json-parse"), default);
+            var parsed = await client.InspectParsedDataAsync(new("[{\"id\":1}]", ParserModule: "json-parse"), TestContext.Current.CancellationToken);
             Assert.Equal(1, parsed.RecordCount);
             Assert.Equal(1, catalog.Releases);
-            var workbook = await new ExcelRenderModule().RenderAsync(ParsedDataMappingTests.Context,
-                new([ParsedDataMappingTests.Payload("[{\"OrderId\":\"001\",\"Amount\":12.5}]")]),
-                new ModuleStepDefinition { Settings = new() { ["sheetName"] = "Orders" } }, default);
+            var workbook = await new ExcelRenderModule().RenderAsync(ParsedDataMappingTests.Context, new([ParsedDataMappingTests.Payload("[{\"OrderId\":\"001\",\"Amount\":12.5}]")]), new ModuleStepDefinition { Settings = new() { ["sheetName"] = "Orders" } }, TestContext.Current.CancellationToken);
             var sheet = await client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", ParserSettings: new() { ["sheetName"] = "Orders" },
-                BinaryContent: Convert.ToBase64String(workbook.Payloads[0].Content.ToArray()), FileName: "orders.xlsx"), default);
+                BinaryContent: Convert.ToBase64String(workbook.Payloads[0].Content.ToArray()), FileName: "orders.xlsx"), TestContext.Current.CancellationToken);
             Assert.Contains("/OrderId", sheet.Fields);
             Assert.Contains("001", sheet.ParsedData);
             Assert.Equal(2, catalog.Releases);
             Assert.Equal("Orders", catalog.LastSettings!["sheetName"]);
-            var multi = await client.InspectParsedDataAsync(new("supplied sample", ParserModule: "multiple"), default);
+            var multi = await client.InspectParsedDataAsync(new("supplied sample", ParserModule: "multiple"), TestContext.Current.CancellationToken);
             Assert.Equal(2, multi.Samples!.Count);
             Assert.Contains("/later", multi.Fields);
             Assert.Equal(2, multi.RecordCount);
-            Assert.Equal("[{\"identifier\":2}]", (await client.PreviewParsedDataMappingAsync(new(json, multi.Samples[1]), default)).OutputJson);
-            using var invalid = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(json, "{}"));
+            Assert.Equal("[{\"identifier\":2}]", (await client.PreviewParsedDataMappingAsync(new(json, multi.Samples[1]), TestContext.Current.CancellationToken)).OutputJson);
+            using var invalid = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(json, "{}"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
-            Assert.Contains("missing", await invalid.Content.ReadAsStringAsync());
-            using var dtd = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", new ParsedDataSampleRequestViewModel("<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"));
+            Assert.Contains("missing", await invalid.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            using var dtd = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", new ParsedDataSampleRequestViewModel("<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, dtd.StatusCode);
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", BinaryContent: "not base64"), default));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", BinaryContent: "not base64"), TestContext.Current.CancellationToken));
             Assert.Contains("base64", error.Message);
             var transformMap = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
             {
-                Kind = "Transform", TargetPath = "/value", TransformModule = "concat-transform", TransformSettings = new() { ["separator"] = "-" },
+                Kind = "Transform",
+                TargetPath = "/value",
+                TransformModule = "concat-transform",
+                TransformSettings = new() { ["separator"] = "-" },
                 TransformInputs = [new() { SourcePath = "/id" }, new() { Kind = "Constant", ConstantJson = "\"mapped\"" }]
             });
             var parserCalls = catalog.ParserCalls;
             var releases = catalog.Releases;
-            var transformed = await client.PreviewParsedDataMappingAsync(new(transformMap, data.ParsedData), default);
+            var transformed = await client.PreviewParsedDataMappingAsync(new(transformMap, data.ParsedData), TestContext.Current.CancellationToken);
             Assert.Equal("[{\"value\":\"001-mapped\"},{\"value\":\"002-mapped\"}]", transformed.OutputJson);
             Assert.Equal(2, catalog.TransformCalls);
             Assert.Equal(releases + 2, catalog.Releases);
             Assert.Equal(parserCalls, catalog.ParserCalls);
-            using var invalidTransform = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(transformMap, "{}"));
+            using var invalidTransform = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(transformMap, "{}"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalidTransform.StatusCode);
             Assert.Equal(2, catalog.TransformCalls);
             var nested = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
             {
-                Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [new()
+                Kind = "Array",
+                SourcePath = "/items",
+                TargetPath = "/rows",
+                Fields = [new()
                 {
                     SourcePath = "/name", TargetPath = "/label", Conditions = [new() { SourcePath = "/active", Operator = "Equals", ValueJson = "true" }],
                     Otherwise = "Constant", OtherwiseJson = "\"skipped\"",
@@ -101,16 +105,16 @@ public sealed class ParsedDataMappingApiTests
                 }]
             });
             const string nestedInput = """{"id":"001","items":[{"name":"Ada","active":true},{"active":false}]}""";
-            var nestedPreview = await client.PreviewParsedDataMappingAsync(new(nested, nestedInput), default);
+            var nestedPreview = await client.PreviewParsedDataMappingAsync(new(nested, nestedInput), TestContext.Current.CancellationToken);
             Assert.Equal("""[{"rows":[{"label":"Ada-001"},{"label":"skipped"}]}]""", nestedPreview.OutputJson);
             Assert.Equal(4, catalog.TransformCalls);
             Assert.Equal(releases + 4, catalog.Releases);
             Assert.Equal(parserCalls, catalog.ParserCalls);
-            using var invalidArray = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "{\"items\":1}"));
+            using var invalidArray = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "{\"items\":1}"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalidArray.StatusCode);
-            Assert.Contains("must be an array", await invalidArray.Content.ReadAsStringAsync());
+            Assert.Contains("must be an array", await invalidArray.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private sealed class SampleCatalog : IModuleCatalog

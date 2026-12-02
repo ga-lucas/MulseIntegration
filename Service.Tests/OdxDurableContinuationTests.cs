@@ -218,7 +218,7 @@ public sealed class OdxDurableContinuationTests
             var clock = new Clock(); var store = new DiskStore(path) { FailAcknowledgement = 2 };
             await Assert.ThrowsAsync<OdxPersistenceException>(() => Run(store, clock, program, bindings, Frame(program)));
             Assert.Equal(1, calls);
-            var saved = await new DiskStore(path).GetAsync("odx", "A", default);
+            var saved = await new DiskStore(path).GetAsync("odx", "A", TestContext.Current.CancellationToken);
             Assert.False(saved!.Odx!.RecoveryPending); Assert.Equal(clock.Now, saved.Odx.DeadlineUtc);
             Assert.Equal(OdxDurableOutcome.Completed, (await Run(new DiskStore(path), clock, program, bindings, Frame(program))).Outcome);
             Assert.Equal(1, calls);
@@ -252,7 +252,7 @@ public sealed class OdxDurableContinuationTests
             case "timer-operation": data["waits"]![0]!["operationName"] = "InvalidTimerOperation"; break;
         }
         saved.StateValues[value.Key] = data.ToJsonString();
-        await store.UpsertAsync(saved, default);
+        await store.UpsertAsync(saved, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Run(store, clock, program, bindings, Frame(program)));
         Assert.Equal(0, calls);
     }

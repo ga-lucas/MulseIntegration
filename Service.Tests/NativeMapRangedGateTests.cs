@@ -59,7 +59,7 @@ public sealed class NativeMapRangedGateTests
             + Wire(4, "Order/Setting/Qty", 10) + Out(5, 10, "Result/Flag"), GreaterThanZero(10, 4));
 
     private static XElement Run(NativeMapConversion conversion, string settings, string wrap = "<Wrap><Item><Id>a</Id></Item></Wrap>")
-        => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform($"<Order xmlns='urn:gate'><Id>1</Id>{settings}{wrap}</Order>")).Root!;
+        => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform($"<Order xmlns='urn:gate'><Id>1</Id>{settings}{wrap}</Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
 
     [Fact]
     public void GateFedByARepeatingList_BecomesAnEditableAnyOfCondition()
@@ -124,7 +124,8 @@ public sealed class NativeMapRangedGateTests
         // What a person (or the UI's formula box) writes for the original script: both inputs are compared with the switch's name/value.
         var body = new XmlValueExpression
         {
-            Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.Conditional,
+            Kind = XmlValueExpressionKind.Function,
+            Function = XmlMappingFunction.Conditional,
             Arguments =
             [
                 new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.LogicalAnd, Arguments =

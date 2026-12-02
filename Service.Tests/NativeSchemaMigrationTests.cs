@@ -113,8 +113,8 @@ public sealed class NativeSchemaMigrationTests : IDisposable
         var store = new InMemoryFlowOrchestrationStateStore();
         var module = new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store);
         await module.AugmentAsync(new("schema", "run", DateTimeOffset.UtcNow), Input("<r:Request xmlns:r='urn:request'><Config><Target>file.xml</Target><Count>42</Count><Enabled>1</Enabled></Config></r:Request>"), new()
-            { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = json } }, default);
-        var checkpoint = Assert.Single(await store.GetAllAsync("schema", default));
+            { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = json } }, TestContext.Current.CancellationToken);
+        var checkpoint = Assert.Single(await store.GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal("file.xml", checkpoint.Native!.State.Variables["chosen"].Value);
         Assert.Equal("42", checkpoint.Native.State.Variables["count"].Value);
         Assert.Equal("true", checkpoint.Native.State.Variables["flag"].Value);
@@ -169,19 +169,19 @@ public sealed class NativeSchemaMigrationTests : IDisposable
         var clock = new Clock();
         var original = Input("<r:Request xmlns:r='urn:request'><Config><Target>file.xml</Target><Count>42</Count><Enabled>1</Enabled></Config></r:Request>");
         var first = new FlowExecutionContext("schema", "first", clock.Now);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(first, original, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(first, original, step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
-        var checkpoint = Assert.Single(await Store().GetAllAsync("schema", default));
+        var checkpoint = Assert.Single(await Store().GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal("initial", XDocument.Parse(checkpoint.Native!.State.Messages["output"].Single().Restore().GetText()).Root!.Element("Config")!.Element("Target")!.Value);
         clock.Now = clock.Now.AddSeconds(5);
         var resumed = new FlowExecutionContext("schema", "second", clock.Now);
         resumed.SetOrchestrationInstance(checkpoint.InstanceId, checkpoint.CorrelationKey, checkpoint.Bookmark, true);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var reply = XDocument.Parse(Assert.Single(resumed.CapturedResponses).GetText());
         Assert.Equal("file.xml & <escaped>", reply.Root!.Element("Config")!.Element("Target")!.Value);
         Assert.Equal("43", reply.Root.Element("Config")!.Element("Count")!.Value);
         Assert.Equal("false", reply.Root.Element("Config")!.Element("Enabled")!.Value);
-        checkpoint = Assert.Single(await Store().GetAllAsync("schema", default));
+        checkpoint = Assert.Single(await Store().GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal(original.Payloads[0].GetText(), checkpoint.Native!.State.Messages["request"].Single().Restore().GetText());
         Assert.Equal("initial", XDocument.Parse(checkpoint.Native.State.Messages["xml"].Single().Restore().GetText()).Root!.Element("Config")!.Element("Target")!.Value);
         Assert.Empty(checkpoint.Native.State.Messages["output"].Single().Metadata);
@@ -216,9 +216,8 @@ public sealed class NativeSchemaMigrationTests : IDisposable
             new() { Kind = NativeFlowNodeKind.Receive, Channel = "expected", MessageName = "request" }
         ] };
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input("<r/>"),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, default));
-        Assert.Empty(await store.GetAllAsync("schema", default));
+        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input("<r/>"), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("schema", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -286,9 +285,8 @@ public sealed class NativeSchemaMigrationTests : IDisposable
             new() { Kind = NativeFlowNodeKind.SetMessageValue, Target = target, Expression = new() { Literal = new(valueType, valueType == NativeScalarType.Null ? "" : "new") } }
         ] };
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input(xml),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, default));
-        var checkpoint = Assert.Single(await store.GetAllAsync("schema", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input(xml), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, TestContext.Current.CancellationToken));
+        var checkpoint = Assert.Single(await store.GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal("Faulted", checkpoint.Native!.State.Status);
         Assert.Equal(xml, checkpoint.Native.State.Messages["request"].Single().Restore().GetText());
         Assert.Equal(xml, checkpoint.Payloads.Single().Restore().GetText());
@@ -305,9 +303,8 @@ public sealed class NativeSchemaMigrationTests : IDisposable
             new() { Kind = NativeFlowNodeKind.CreateXmlMessage, MessageName = "output", Expression = new() { Literal = NativeScalar.From(xml) } }
         ] };
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<ArgumentException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input("<r/>"),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, default));
-        var checkpoint = Assert.Single(await store.GetAllAsync("schema", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("schema", "first", DateTimeOffset.UtcNow), Input("<r/>"), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, TestContext.Current.CancellationToken));
+        var checkpoint = Assert.Single(await store.GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal("Faulted", checkpoint.Native!.State.Status);
         Assert.False(checkpoint.Native.State.Messages.ContainsKey("output"));
         Assert.Null(checkpoint.Native.State.EffectNodeId);
@@ -328,20 +325,20 @@ public sealed class NativeSchemaMigrationTests : IDisposable
         var original = Input("<r/>"); var clock = new Clock();
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } };
         var first = new FlowExecutionContext("schema", "first", clock.Now);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(first, original, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(first, original, step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
-        var saved = Assert.Single(await Store().GetAllAsync("schema", default));
+        var saved = Assert.Single(await Store().GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.Equal("separate", saved.Native!.State.Messages["request"].Single().Restore().Metadata["Group"]);
         clock.Now = clock.Now.AddSeconds(5);
         var context = new FlowExecutionContext("schema", "resumed", clock.Now);
         context.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        var working = await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, IntegrationBatch.Empty, step, default);
+        var working = await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var response = Assert.Single(context.CapturedResponses);
         Assert.Equal("A", response.Metadata["group"]); Assert.Equal("separate", response.Metadata["Group"]);
         Assert.Equal(original.Payloads[0].Name, response.Name); Assert.Equal(original.Payloads[0].ContentType, response.ContentType);
         Assert.Equal(original.Payloads[0].GetText(), response.GetText());
         Assert.False(original.Payloads[0].Metadata.ContainsKey("Group")); Assert.False(working.Payloads[0].Metadata.ContainsKey("Group"));
-        var checkpoint = Assert.Single(await Store().GetAllAsync("schema", default));
+        var checkpoint = Assert.Single(await Store().GetAllAsync("schema", TestContext.Current.CancellationToken));
         Assert.False(checkpoint.Native!.State.Messages["copy"].Single().Metadata.ContainsKey("Group"));
     }
 

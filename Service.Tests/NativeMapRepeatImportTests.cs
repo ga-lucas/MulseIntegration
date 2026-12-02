@@ -77,7 +77,7 @@ public sealed class NativeMapRepeatImportTests
               <Line><Sku>A</Sku><Qty>2</Qty><Tag>x</Tag><Tag>y</Tag><Parts><Part>p1</Part><Part>p2</Part></Parts></Line>
               <Line><Sku>B</Sku></Line>
             </Lines></s:Order>
-            """));
+            """, cancellationToken: TestContext.Current.CancellationToken));
         var rows = output.Root!.Element("Rows")!.Elements("Row").ToArray();
         Assert.Equal(2, rows.Length);
         Assert.Equal(["A", "B"], rows.Select(row => row.Element("Sku")!.Value));
@@ -91,7 +91,7 @@ public sealed class NativeMapRepeatImportTests
     [Fact]
     public void ZeroSourceRecords_ProduceNoTargetRecordsButKeepRequiredContainers()
     {
-        var output = XDocument.Parse(new XmlMappingEngine(Convert(Standard).MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>1</Id><Lines/></s:Order>"));
+        var output = XDocument.Parse(new XmlMappingEngine(Convert(Standard).MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>1</Id><Lines/></s:Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Empty(output.Root!.Element("Rows")!.Elements());
     }
 
@@ -99,8 +99,7 @@ public sealed class NativeMapRepeatImportTests
     public void NilSourceRecord_FailsClosed()
     {
         var engine = new XmlMappingEngine(Convert(Standard).MappingJson);
-        Assert.Contains("xsi:nil", Assert.Throws<ArgumentException>(() => engine.Transform(
-            "<s:Order xmlns:s='urn:s' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Id>1</Id><Lines><Line xsi:nil='true'/></Lines></s:Order>")).Message);
+        Assert.Contains("xsi:nil", Assert.Throws<ArgumentException>(() => engine.Transform("<s:Order xmlns:s='urn:s' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Id>1</Id><Lines><Line xsi:nil='true'/></Lines></s:Order>", TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
@@ -134,7 +133,7 @@ public sealed class NativeMapRepeatImportTests
     {
         var conversion = Convert(Standard.Where(link => link != "Order/Lines/Line/Sku>Result/Rows/Row/Sku"));
         Assert.Contains(conversion.Warnings, warning => warning.Contains("required target element(s) have no link", StringComparison.Ordinal) && warning.Contains("Sku", StringComparison.Ordinal));
-        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>7</Id><Lines><Line><Sku>A</Sku><Qty>2</Qty></Line></Lines></s:Order>"));
+        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>7</Id><Lines><Line><Sku>A</Sku><Qty>2</Qty></Line></Lines></s:Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Single(output.Descendants("Row"));
         Assert.Empty(output.Descendants("Sku"));
     }
@@ -148,7 +147,7 @@ public sealed class NativeMapRepeatImportTests
     {
         var conversion = Convert(Standard.Where(link => link != "Order/Lines/Line/Parts>Result/Rows/Row/Parts"));
         Assert.Contains(conversion.Warnings, warning => warning.Contains("always created", StringComparison.Ordinal) && warning.Contains("Parts", StringComparison.Ordinal));
-        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>7</Id><Lines><Line><Sku>A</Sku></Line></Lines></s:Order>"));
+        var output = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<s:Order xmlns:s=\"urn:s\"><Id>7</Id><Lines><Line><Sku>A</Sku></Line></Lines></s:Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.NotNull(output.Descendants("Parts").SingleOrDefault());
     }
 

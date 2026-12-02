@@ -17,7 +17,7 @@ public sealed class TextBatchRenderTests
         var result = Assert.Single((await module.RenderAsync(Context, new([first, second]), new() { Settings = new()
         {
             ["header"] = "HEADER\r\n", ["separator"] = "|", ["trailer"] = "\r\nTRAILER", ["outputFileName"] = "client.txt"
-        } }, default)).Payloads);
+        } }, TestContext.Current.CancellationToken)).Payloads);
         Assert.Equal("HEADER\r\none|two\r\nTRAILER", result.GetText());
         Assert.Equal("client.txt", result.Name);
         Assert.Equal("text/plain; charset=utf-8", result.ContentType);
@@ -26,10 +26,10 @@ public sealed class TextBatchRenderTests
         Assert.False(result.Metadata.ContainsKey("requestId"));
         Assert.Equal("one", first.GetText()); Assert.Equal("1", first.Metadata["requestId"]);
         Assert.False(first.Metadata.ContainsKey("batch.count"));
-        var repeated = Assert.Single((await module.RenderAsync(Context, new([first, first]), new(), default)).Payloads);
+        var repeated = Assert.Single((await module.RenderAsync(Context, new([first, first]), new(), TestContext.Current.CancellationToken)).Payloads);
         Assert.Equal("one\none", repeated.GetText());
         Assert.Equal("input.batch.txt", repeated.Name);
-        Assert.Empty((await module.RenderAsync(Context, IntegrationBatch.Empty, new(), default)).Payloads);
+        Assert.Empty((await module.RenderAsync(Context, IntegrationBatch.Empty, new(), TestContext.Current.CancellationToken)).Payloads);
     }
 
     [Fact]
@@ -38,13 +38,13 @@ public sealed class TextBatchRenderTests
         var module = new TextBatchRenderModule();
         var step = new ModuleStepDefinition { Settings = new() { ["header"] = "H", ["separator"] = "|", ["trailer"] = "T" } };
         var text = new string('a', 3999996);
-        var output = Assert.Single((await module.RenderAsync(Context, new([Payload(text), Payload("b")]), step, default)).Payloads);
+        var output = Assert.Single((await module.RenderAsync(Context, new([Payload(text), Payload("b")]), step, TestContext.Current.CancellationToken)).Payloads);
         Assert.Equal(4000000, output.GetText().Length);
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, new([Payload(text), Payload("bb")]), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, new([Payload(text), Payload("bb")]), step, TestContext.Current.CancellationToken));
         step.Settings["header"] = new string('h', 65536);
         step.Settings["trailer"] = new string('t', 65536);
         step.Settings["separator"] = new string('s', 65536);
-        Assert.Equal(196610, Assert.Single((await module.RenderAsync(Context, new([Payload("a"), Payload("b")]), step, default)).Payloads).GetText().Length);
+        Assert.Equal(196610, Assert.Single((await module.RenderAsync(Context, new([Payload("a"), Payload("b")]), step, TestContext.Current.CancellationToken)).Payloads).GetText().Length);
     }
 
     [Theory]
@@ -55,7 +55,7 @@ public sealed class TextBatchRenderTests
         => await Assert.ThrowsAsync<ArgumentException>(() => new TextBatchRenderModule().RenderAsync(Context, new([Payload("a")]), new()
         {
             Settings = new() { [key] = new string('x', 65537) }
-        }, default));
+        }, TestContext.Current.CancellationToken));
 
     [Theory]
     [InlineData("../outside.txt")]
@@ -65,13 +65,13 @@ public sealed class TextBatchRenderTests
         => await Assert.ThrowsAsync<ArgumentException>(() => new TextBatchRenderModule().RenderAsync(Context, new([Payload("a")]), new()
         {
             Settings = new() { ["outputFileName"] = name }
-        }, default));
+        }, TestContext.Current.CancellationToken));
 
     [Fact]
     public async Task InvalidUtf8AndCancellationAreNotSilentlyReplaced()
     {
         var invalid = Payload("") with { Content = BinaryData.FromBytes(new byte[] { 0xc3, 0x28 }) };
-        await Assert.ThrowsAsync<DecoderFallbackException>(() => new TextBatchRenderModule().RenderAsync(Context, new([invalid]), new(), default));
+        await Assert.ThrowsAsync<DecoderFallbackException>(() => new TextBatchRenderModule().RenderAsync(Context, new([invalid]), new(), TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new TextBatchRenderModule().RenderAsync(Context, new([Payload("a")]), new(), new CancellationToken(true)));
     }
 }

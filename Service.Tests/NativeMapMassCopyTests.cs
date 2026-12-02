@@ -54,7 +54,7 @@ public sealed class NativeMapMassCopyTests
     private static string Message(string map, string? targetHeader = null, string? targetLines = null, string targetNamespace = "urn:copy", string? sourceHeader = null)
         => Assert.Throws<ArgumentException>(() => Convert(map, targetHeader, targetLines, targetNamespace, sourceHeader)).Message;
 
-    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input)).Root!;
+    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
 
     private static readonly XNamespace Ns = "urn:copy";
 

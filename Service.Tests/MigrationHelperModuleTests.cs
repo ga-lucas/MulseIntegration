@@ -20,7 +20,7 @@ public sealed class MigrationHelperModuleTests
     public async Task Hl7MessageTypePromotesRootWithDefaultNamespaceAndKey()
     {
         var module = new Hl7MessageTypeAugmentModule();
-        var result = await module.AugmentAsync(Ctx, Batch("<ns0:ADT_A01 xmlns:ns0=\"urn:x\"/>"), Step(module.Descriptor.Id, []), default);
+        var result = await module.AugmentAsync(Ctx, Batch("<ns0:ADT_A01 xmlns:ns0=\"urn:x\"/>"), Step(module.Descriptor.Id, []), TestContext.Current.CancellationToken);
         var payload = Assert.Single(result.Payloads);
         Assert.Equal("http://microsoft.com/HealthCare/HL7/2X#ADT_A01", payload.Metadata[Key]);
         Assert.Equal("1", payload.Metadata["keep"]);
@@ -30,7 +30,7 @@ public sealed class MigrationHelperModuleTests
     public async Task Hl7MessageTypeRejectsNonXml()
     {
         var module = new Hl7MessageTypeAugmentModule();
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(Ctx, Batch("MSH|^~"), Step(module.Descriptor.Id, []), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(Ctx, Batch("MSH|^~"), Step(module.Descriptor.Id, []), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -38,11 +38,11 @@ public sealed class MigrationHelperModuleTests
     {
         var module = new SetContextPropertyAugmentModule();
         var full = await module.AugmentAsync(Ctx, Batch("<r/>"), Step(module.Descriptor.Id,
-            new() { ["propertyName"] = "FileName", ["propertyNamespace"] = "urn:mime", ["propertyValue"] = "x.xml" }), default);
+            new() { ["propertyName"] = "FileName", ["propertyNamespace"] = "urn:mime", ["propertyValue"] = "x.xml" }), TestContext.Current.CancellationToken);
         Assert.Equal("x.xml", full.Payloads[0].Metadata["{urn:mime}FileName"]);
 
         var partial = await module.AugmentAsync(Ctx, Batch("<r/>"), Step(module.Descriptor.Id,
-            new() { ["propertyName"] = "FileName", ["propertyNamespace"] = "", ["propertyValue"] = "x.xml" }), default);
+            new() { ["propertyName"] = "FileName", ["propertyNamespace"] = "", ["propertyValue"] = "x.xml" }), TestContext.Current.CancellationToken);
         Assert.Single(partial.Payloads[0].Metadata);
     }
 

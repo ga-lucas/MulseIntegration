@@ -8,7 +8,8 @@ public sealed class XmlMappingRepeatTests
 {
     private static XmlMappingDefinition Map(params XmlRepeatMappingDefinition[] repeats) => new()
     {
-        Version = 2, TargetRoot = "Out",
+        Version = 2,
+        TargetRoot = "Out",
         Fields =
         [
             new() { SourcePath = "/In/Id", TargetPath = "Id" },
@@ -31,7 +32,7 @@ public sealed class XmlMappingRepeatTests
         var engine = Engine(Map(Lines, Parts));
         var output = XDocument.Parse(engine.Transform(
             "<In><Id>7</Id><Items><Item no='1'><Name>a</Name><Parts><Part>p1</Part><Part>p2</Part></Parts></Item>"
-            + "<Item no='2'><Parts><Part>p3</Part></Parts></Item></Items></In>")).Root!;
+            + "<Item no='2'><Parts><Part>p3</Part></Parts></Item></Items></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         var lines = output.Element("Lines")!.Elements("Line").ToList();
         Assert.Equal("7", output.Element("Id")!.Value);
         Assert.Equal(2, lines.Count);
@@ -46,7 +47,7 @@ public sealed class XmlMappingRepeatTests
     [Fact]
     public void ZeroRepeats_EmitNoRecords()
     {
-        var output = XDocument.Parse(Engine(Map(Lines, Parts)).Transform("<In><Id>7</Id><Items/></In>")).Root!;
+        var output = XDocument.Parse(Engine(Map(Lines, Parts)).Transform("<In><Id>7</Id><Items/></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Empty(output.Descendants("Line"));
     }
 
@@ -54,10 +55,8 @@ public sealed class XmlMappingRepeatTests
     public void InsideARepeat_ScalarCardinalityIsStillEnforcedPerRecord()
     {
         var engine = Engine(Map(Lines, Parts));
-        Assert.Throws<ArgumentException>(() => engine.Transform(
-            "<In><Id>7</Id><Items><Item no='1'><Name>a</Name><Name>b</Name></Item></Items></In>"));
-        Assert.Throws<ArgumentException>(() => engine.Transform(
-            "<In><Id>7</Id><Items><Item><Name>a</Name></Item></Items></In>"));
+        Assert.Throws<ArgumentException>(() => engine.Transform("<In><Id>7</Id><Items><Item no='1'><Name>a</Name><Name>b</Name></Item></Items></In>", TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => engine.Transform("<In><Id>7</Id><Items><Item><Name>a</Name></Item></Items></In>", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -65,11 +64,12 @@ public sealed class XmlMappingRepeatTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Out",
+            Version = 2,
+            TargetRoot = "Out",
             Fields = [new() { SourcePath = "/In/V", TargetPath = "Vs/V" }],
             Repeats = [new() { SourcePath = "/In/V", TargetPath = "Vs/V" }]
         };
-        var output = XDocument.Parse(Engine(map).Transform("<In><V>a</V><V>b</V></In>")).Root!;
+        var output = XDocument.Parse(Engine(map).Transform("<In><V>a</V><V>b</V></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["a", "b"], output.Element("Vs")!.Elements("V").Select(item => item.Value));
     }
 
@@ -88,7 +88,8 @@ public sealed class XmlMappingRepeatTests
     {
         var map = new XmlMappingDefinition
         {
-            Version = 2, TargetRoot = "Out",
+            Version = 2,
+            TargetRoot = "Out",
             Fields =
             [
                 new() { SourcePath = "/In/Items/Item/Parts/Part", TargetPath = "Lines/Line/Parts/Part/V" },
@@ -98,10 +99,9 @@ public sealed class XmlMappingRepeatTests
         };
         var engine = Engine(map);
         var output = XDocument.Parse(engine.Transform(
-            "<In><Items><Item no='1'><Parts><Part>a</Part></Parts></Item><Item no='2'><Parts><Part>b</Part></Parts></Item></Items></In>")).Root!;
+            "<In><Items><Item no='1'><Parts><Part>a</Part></Parts></Item><Item no='2'><Parts><Part>b</Part></Parts></Item></Items></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["1", "2"], output.Descendants("Owner").Select(owner => owner.Value));
-        Assert.Contains("xsi:nil", Assert.Throws<ArgumentException>(() => engine.Transform(
-            "<In xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Id>1</Id><Items><Item xsi:nil='true' no='1'/></Items></In>")).Message);
+        Assert.Contains("xsi:nil", Assert.Throws<ArgumentException>(() => engine.Transform("<In xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Id>1</Id><Items><Item xsi:nil='true' no='1'/></Items></In>", TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]

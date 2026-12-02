@@ -126,8 +126,8 @@ public sealed class OperationalDigestTests
         foreach (var (id, state, detail) in new[] { ("r1", "Completed", (string?)null), ("r2", "Failed", "connect to sftp.partner.example failed for user bob") })
         {
             var context = new FlowExecutionContext("orders", id, DateTimeOffset.UtcNow);
-            await pair.Journal.BeginAsync(flow, context, default);
-            await pair.Journal.FinishAsync(context, state, detail, default);
+            await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
+            await pair.Journal.FinishAsync(context, state, detail, TestContext.Current.CancellationToken);
         }
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -142,12 +142,12 @@ public sealed class OperationalDigestTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/digest?hours=48");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/digest?hours=48", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
             Assert.DoesNotContain("sftp.partner.example", text);
@@ -155,11 +155,11 @@ public sealed class OperationalDigestTests
             Assert.Equal(48, document.RootElement.GetProperty("hours").GetInt32());
             Assert.Equal(2, document.RootElement.GetProperty("runs").GetInt32());
             Assert.Equal(0.5, document.RootElement.GetProperty("successRate").GetDouble());
-            using var clamped = await client.GetAsync("/api/assist/digest?hours=100000");
-            using var clampedDocument = JsonDocument.Parse(await clamped.Content.ReadAsStringAsync());
+            using var clamped = await client.GetAsync("/api/assist/digest?hours=100000", TestContext.Current.CancellationToken);
+            using var clampedDocument = JsonDocument.Parse(await clamped.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             Assert.Equal(168, clampedDocument.RootElement.GetProperty("hours").GetInt32());
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -176,13 +176,13 @@ public sealed class OperationalDigestTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/digest");
+            using var response = await client.GetAsync("/api/assist/digest", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.Conflict, response.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

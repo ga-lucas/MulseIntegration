@@ -116,7 +116,7 @@ public sealed class JsonRenderModuleTests
                 .DeliverAsync(Context, rendered, new() { Settings = new() { ["path"] = directory, ["namingMode"] = "Fixed", ["fileName"] = "enriched.json" } }, CancellationToken.None);
             var file = Assert.Single(Directory.GetFiles(directory));
             Assert.Equal("enriched.json", Path.GetFileName(file));
-            using var output = JsonDocument.Parse(await File.ReadAllTextAsync(file));
+            using var output = JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
             var rows = output.RootElement;
             Assert.Equal(3, rows.GetArrayLength());
             Assert.Equal("Alpha", rows[0].GetProperty("OrgName").GetString());

@@ -53,7 +53,7 @@ public sealed class FlowManagementApiTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapFlowEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -85,11 +85,11 @@ public sealed class FlowManagementApiTests
             Assert.Equal("Named creation", named.Name);
             await client.DeleteFlowAsync("named", CancellationToken.None);
 
-            using var conflict = await http.PostAsJsonAsync("/api/flows/original/duplicate", new { Id = "COPY" });
+            using var conflict = await http.PostAsJsonAsync("/api/flows/original/duplicate", new { Id = "COPY" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
-            using var invalid = await http.PostAsJsonAsync("/api/flows/original/duplicate", new { Id = " " });
+            using var invalid = await http.PostAsJsonAsync("/api/flows/original/duplicate", new { Id = " " }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
-            using var missing = await http.PostAsJsonAsync("/api/flows/missing/duplicate", new { Id = "new" });
+            using var missing = await http.PostAsJsonAsync("/api/flows/missing/duplicate", new { Id = "new" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.DuplicateFlowAsync("original", "copy", CancellationToken.None));
             Assert.Contains("already exists", error.Message);
@@ -100,7 +100,7 @@ public sealed class FlowManagementApiTests
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 }

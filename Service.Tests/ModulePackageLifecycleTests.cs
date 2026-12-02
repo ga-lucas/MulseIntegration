@@ -80,20 +80,20 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         var store = Store();
         var brokenPath = Path.Combine(_directory, "broken", "plugin.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(brokenPath)!);
-        if (corrupt) await File.WriteAllTextAsync(brokenPath, "not an assembly");
-        await store.UpsertManagedPackageAsync(new() { Id = "broken", AssemblyPath = brokenPath, Enabled = true }, default);
+        if (corrupt) await File.WriteAllTextAsync(brokenPath, "not an assembly", TestContext.Current.CancellationToken);
+        await store.UpsertManagedPackageAsync(new() { Id = "broken", AssemblyPath = brokenPath, Enabled = true }, TestContext.Current.CancellationToken);
         var healthyPath = Path.Combine(_directory, "healthy", "plugin.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(healthyPath)!);
         File.Copy(typeof(LifecycleTestInstaller).Assembly.Location, healthyPath);
-        await store.UpsertManagedPackageAsync(new() { Id = "healthy", AssemblyPath = healthyPath, Enabled = true }, default);
-        await store.UpsertFlowAsync(Flow("affected", "sample-text-batch-render", render: true), default);
-        await store.UpsertFlowAsync(Flow("healthy-flow", "lifecycle-test-fetch"), default);
-        await store.UpsertFlowAsync(Flow("built-in-flow", "file-system-fetch"), default);
-        await store.UpsertRetryStateAsync(new() { FlowId = "affected", ExecutionId = "pending", StageId = "render:0" }, default);
+        await store.UpsertManagedPackageAsync(new() { Id = "healthy", AssemblyPath = healthyPath, Enabled = true }, TestContext.Current.CancellationToken);
+        await store.UpsertFlowAsync(Flow("affected", "sample-text-batch-render", render: true), TestContext.Current.CancellationToken);
+        await store.UpsertFlowAsync(Flow("healthy-flow", "lifecycle-test-fetch"), TestContext.Current.CancellationToken);
+        await store.UpsertFlowAsync(Flow("built-in-flow", "file-system-fetch"), TestContext.Current.CancellationToken);
+        await store.UpsertRetryStateAsync(new() { FlowId = "affected", ExecutionId = "pending", StageId = "render:0" }, TestContext.Current.CancellationToken);
 
         var catalog = Catalog(store);
         using var worker = new ModuleSynchronizationService(catalog, NullLogger<ModuleSynchronizationService>.Instance);
-        await worker.StartingAsync(default);
+        await worker.StartingAsync(TestContext.Current.CancellationToken);
 
         var persisted = Store().GetState();
         var affected = Assert.Single(persisted.Pipelines, flow => flow.Id == "affected");
@@ -107,7 +107,7 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         Assert.True(Assert.Single(catalog.GetPackages(), package => package.Id == "healthy").IsLoaded);
 
         File.Copy(typeof(Mulse.SamplePlugin.SamplePluginInstaller).Assembly.Location, brokenPath, overwrite: true);
-        await catalog.SynchronizeAsync(default);
+        await catalog.SynchronizeAsync(TestContext.Current.CancellationToken);
         var repaired = Assert.Single(catalog.GetPackages(), package => package.Id == "broken");
         Assert.True(repaired.IsLoaded);
         Assert.Null(repaired.LoadFailure);
@@ -115,10 +115,10 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         Assert.False(Assert.Single(Store().GetState().Pipelines, flow => flow.Id == affected.Id).Enabled);
 
         // Unload the fixture assemblies before deleting their shadow copies on Windows.
-        await store.DeleteFlowAsync(affected.Id, default);
-        await store.DeleteFlowAsync("healthy-flow", default);
-        await catalog.RemoveManagedPackageAsync("broken", default);
-        await catalog.RemoveManagedPackageAsync("healthy", default);
+        await store.DeleteFlowAsync(affected.Id, TestContext.Current.CancellationToken);
+        await store.DeleteFlowAsync("healthy-flow", TestContext.Current.CancellationToken);
+        await catalog.RemoveManagedPackageAsync("broken", TestContext.Current.CancellationToken);
+        await catalog.RemoveManagedPackageAsync("healthy", TestContext.Current.CancellationToken);
 
         static PipelineDefinition Flow(string id, string module, bool render = false) => new()
         {
@@ -141,7 +141,7 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         var packageDirectory = subdirectory ? Path.Combine(pluginDirectory, "fixture") : pluginDirectory;
         Directory.CreateDirectory(packageDirectory);
         var assemblyPath = Path.Combine(packageDirectory, "fixture.dll");
-        await File.WriteAllTextAsync(assemblyPath, "incomplete upload");
+        await File.WriteAllTextAsync(assemblyPath, "incomplete upload", TestContext.Current.CancellationToken);
         File.Copy(typeof(NullLogger).Assembly.Location, Path.Combine(pluginDirectory, "ordinary-library.dll"));
         await catalog.SynchronizeAsync(CancellationToken.None);
         Assert.DoesNotContain(catalog.GetPackages(), package => package.Id is "fixture" or "ordinary-library");
@@ -226,12 +226,12 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         var catalog = Catalog(Store());
         foreach (var framework in new[] { "net11.0", "net10.0", "net9.0", "net8.0" })
         {
-            await catalog.SynchronizeAsync(default);
+            await catalog.SynchronizeAsync(TestContext.Current.CancellationToken);
             var expected = Path.Combine(packageDirectory, framework, "fixture.dll");
             Assert.Equal(expected, catalog.GetPackages().Single(package => package.Id == "fixture").AssemblyPath);
             File.Delete(expected);
         }
-        await catalog.SynchronizeAsync(default);
+        await catalog.SynchronizeAsync(TestContext.Current.CancellationToken);
         Assert.Equal(legacy, catalog.GetPackages().Single(package => package.Id == "fixture").AssemblyPath);
     }
 
@@ -254,15 +254,15 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         var offset = bytes.AsSpan().IndexOf(original);
         Assert.True(offset >= 0, "The fixture must contain its generated target framework metadata.");
         replacement.CopyTo(bytes, offset);
-        await File.WriteAllBytesAsync(assemblyPath, bytes);
+        await File.WriteAllBytesAsync(assemblyPath, bytes, TestContext.Current.CancellationToken);
         var store = Store();
         var catalog = Catalog(store);
-        await catalog.SynchronizeAsync(default);
+        await catalog.SynchronizeAsync(TestContext.Current.CancellationToken);
         Assert.DoesNotContain(catalog.GetPackages(), package => package.Id == "fixture");
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.UpsertManagedPackageAsync(new()
         {
             Id = "fixture", AssemblyPath = assemblyPath, Enabled = true
-        }, default));
+        }, TestContext.Current.CancellationToken));
         var expected = target == ".NETCoreApp,Version=v12.0"
             ? "Module requires .NET 12.0"
             : $"Module target '{new System.Runtime.Versioning.FrameworkName(target).FullName}' is unsupported";
@@ -579,7 +579,7 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         await catalog.UpsertManagedPackageAsync(new()
         {
             Id = "fixture", AssemblyPath = assemblyPath, Enabled = true
-        }, default);
+        }, TestContext.Current.CancellationToken);
         await store.UpsertRetryStateAsync(new()
         {
             FlowId = "pending", ExecutionId = "execution", StageId = "fetch:f",
@@ -587,12 +587,12 @@ public sealed class ModulePackageLifecycleTests : IDisposable
             {
                 Id = "pending", Fetches = [new() { Id = "f", Fetch = new() { Module = "lifecycle-test-fetch" } }]
             }
-        }, default);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.RemoveManagedPackageAsync("fixture", default));
+        }, TestContext.Current.CancellationToken);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.RemoveManagedPackageAsync("fixture", TestContext.Current.CancellationToken));
         Assert.Contains("pending processing retry definitions", error.Message);
         Assert.True(catalog.GetPackages().Single(package => package.Id == "fixture").IsLoaded);
-        await store.DeleteAllRetryStateForExecutionAsync("pending", "execution", default);
-        await catalog.UpsertManagedPackageAsync(new() { Id = "fixture", AssemblyPath = assemblyPath, Enabled = false }, default);
+        await store.DeleteAllRetryStateForExecutionAsync("pending", "execution", TestContext.Current.CancellationToken);
+        await catalog.UpsertManagedPackageAsync(new() { Id = "fixture", AssemblyPath = assemblyPath, Enabled = false }, TestContext.Current.CancellationToken);
         Assert.False(catalog.GetPackages().Single(package => package.Id == "fixture").IsLoaded);
     }
 

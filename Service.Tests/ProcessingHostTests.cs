@@ -32,17 +32,17 @@ public sealed class ProcessingHostTests
             var inner = new WaitingRuntime();
             builder.Services.AddSingleton<IFlowRuntime>(services => new CoordinatedFlowRuntime(inner, services.GetRequiredService<ProcessingCoordinator>()));
             await using var app = builder.Build();
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
             var run = app.Services.GetRequiredService<IFlowRuntime>().ExecuteAsync("test", lifetime.ApplicationStopping);
-            await inner.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var shutdown = app.StopAsync();
+            await inner.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var shutdown = app.StopAsync(TestContext.Current.CancellationToken);
             Assert.False(shutdown.IsCompleted);
             Assert.False(inner.Token.IsCancellationRequested);
             Assert.False(app.Services.GetRequiredService<ProcessingCoordinator>().IsAccepting);
             inner.Finish.SetResult();
             await run;
-            await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.False(app.Services.GetRequiredService<IRuntimeConfigurationStore>().GetState().MaintenanceRequested);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
@@ -71,11 +71,11 @@ public sealed class ProcessingHostTests
             byte[]? acceptedPayload = null;
             using (var seed = registrations.BuildServiceProvider())
             {
-                await seed.GetRequiredService<IRuntimeConfigurationStore>().SetMaintenanceAsync(true, default);
+                await seed.GetRequiredService<IRuntimeConfigurationStore>().SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
                 if (provider == "Sqlite")
                 {
                     var batch = new IntegrationBatch([new("pending-input", BinaryData.FromString("crash-retained-payload"), "text/plain", new Dictionary<string, string>())]);
-                    await seed.GetRequiredService<FlowJournal>().EnqueueAsync("http:orders", "orders", messageId, batch, default);
+                    await seed.GetRequiredService<FlowJournal>().EnqueueAsync("http:orders", "orders", messageId, batch, TestContext.Current.CancellationToken);
                     using var db = seed.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Mulse.Persistence.MulseDbContext>>().CreateDbContext();
                     acceptedPayload = Assert.Single(db.Messages).Payload;
                 }
@@ -101,7 +101,7 @@ public sealed class ProcessingHostTests
                 process.StartInfo.Environment["Logging__LogLevel__Default"] = "Information";
                 process.StartInfo.Environment["DOTNET_ENVIRONMENT"] = "Production";
                 Assert.True(process.Start());
-                var errors = process.StandardError.ReadToEndAsync();
+                var errors = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
                 var output = new System.Text.StringBuilder();
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 try
@@ -131,7 +131,7 @@ public sealed class ProcessingHostTests
                 }
                 finally
                 {
-                    if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+                    if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
                 }
             }
         }

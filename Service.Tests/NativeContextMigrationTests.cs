@@ -123,9 +123,9 @@ public sealed class NativeContextMigrationTests : IDisposable
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } };
         var input = Input(); var context = new FlowExecutionContext("context", "first", clock.Now);
         var module = new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock);
-        await module.AugmentAsync(context, input, step, default);
+        await module.AugmentAsync(context, input, step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, context.Disposition);
-        var saved = Assert.Single(await Store().GetAllAsync("context", default));
+        var saved = Assert.Single(await Store().GetAllAsync("context", TestContext.Current.CancellationToken));
         var state = saved.Native!.State;
         Assert.Equal("1", state.Messages["request"].Single().Restore().Metadata[Prefix + "Flag"]);
         Assert.Equal("true", state.Messages["output"].Single().Restore().Metadata[Prefix + "Flag"]);
@@ -133,7 +133,7 @@ public sealed class NativeContextMigrationTests : IDisposable
         clock.Now = clock.Now.AddSeconds(5);
         var resumed = new FlowExecutionContext("context", "resumed", clock.Now);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         var response = Assert.Single(resumed.CapturedResponses);
         Assert.Equal("42", XDocument.Parse(response.GetText()).Root!.Element("Value")!.Value);
         Assert.Equal("  exact  ", response.Metadata[Prefix + "Text"]);
@@ -186,9 +186,8 @@ public sealed class NativeContextMigrationTests : IDisposable
         var (_, definition) = await Import();
         var input = Input(); var payload = input.Payloads[0] with { Metadata = input.Payloads[0].Metadata.Where(pair => pair.Key != Prefix + "Flag").ToDictionary(pair => pair.Key, pair => pair.Value), Content = BinaryData.FromString("<Request><Value>0</Value><Flag>true</Flag></Request>") };
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("context", "first", DateTimeOffset.UtcNow), new([payload]),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, default));
-        Assert.Equal("Faulted", Assert.Single(await store.GetAllAsync("context", default)).Native!.State.Status);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("context", "first", DateTimeOffset.UtcNow), new([payload]), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, TestContext.Current.CancellationToken));
+        Assert.Equal("Faulted", Assert.Single(await store.GetAllAsync("context", TestContext.Current.CancellationToken)).Native!.State.Status);
     }
 
     [Theory]
@@ -201,9 +200,8 @@ public sealed class NativeContextMigrationTests : IDisposable
         var target = Fact(kind, Prefix + "Flag"); target.MessageName = "request";
         var definition = new NativeFlowDefinition { Durable = true, Nodes = [new() { Kind = NativeFlowNodeKind.Receive, Channel = "input", MessageName = "request" }, new() { Kind = NativeFlowNodeKind.SetMessageValue, Target = target, Expression = new() { Literal = new(type, text) } }] };
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("context", "first", DateTimeOffset.UtcNow), Input(),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, default));
-        Assert.Equal("1", Assert.Single(await store.GetAllAsync("context", default)).Native!.State.Messages["request"].Single().Restore().Metadata[Prefix + "Flag"]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store).AugmentAsync(new("context", "first", DateTimeOffset.UtcNow), Input(), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, TestContext.Current.CancellationToken));
+        Assert.Equal("1", Assert.Single(await store.GetAllAsync("context", TestContext.Current.CancellationToken)).Native!.State.Messages["request"].Single().Restore().Metadata[Prefix + "Flag"]);
     }
 
     [Fact]
@@ -246,7 +244,7 @@ public sealed class NativeContextMigrationTests : IDisposable
             new XElement(ns + "Element", new XAttribute("Type", "Scope"),
                 new XElement(ns + "Element", new XAttribute("Type", kind), new XElement(ns + "Property", new XAttribute("Name", "Name"), new XAttribute("Value", "request")),
                     new XElement(ns + "Property", new XAttribute("Name", "Type"), new XAttribute("Value", "Fixture.Message")))));
-        await File.WriteAllTextAsync(path, "<?xml version='1.0'?>" + source);
+        await File.WriteAllTextAsync(path, "<?xml version='1.0'?>" + source, TestContext.Current.CancellationToken);
         var definition = await AnalyzeAgain();
         var block = definition.AllNodes().Single(node => node.Name == "fields");
         Assert.Equal(NativeFlowNodeKind.Blocked, block.Kind); Assert.Contains("unshadowed", block.BlockReason); Assert.Empty(block.Children);
@@ -267,7 +265,7 @@ public sealed class NativeContextMigrationTests : IDisposable
         }
         var xml = properties.ToString(SaveOptions.DisableFormatting);
         Assert.True(xml.Length <= 1_000_000);
-        await File.WriteAllTextAsync(path, xml);
+        await File.WriteAllTextAsync(path, xml, TestContext.Current.CancellationToken);
         var definition = await AnalyzeAgain();
         var node = definition.AllNodes().Single(node => node.Name == "fields");
         Assert.Equal(blocked ? NativeFlowNodeKind.Blocked : NativeFlowNodeKind.Sequence, node.Kind);

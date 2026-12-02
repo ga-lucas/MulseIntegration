@@ -83,18 +83,18 @@ public sealed class RunExplanationTests
         var pair = fixture.Journal();
         var flow = new PipelineDefinition { Id = "orders", Name = "Orders", Category = "Invoices", Enabled = false };
         var context = new FlowExecutionContext("orders", "run-42", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(flow, context, default);
+        await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
         var batch = new IntegrationBatch([new("message", BinaryData.FromString("payload-sentinel"), "text/plain", new Dictionary<string, string>())]);
-        await pair.Journal.StageAsync(context, "parse:p", "Failed", batch, ErrorSentinel, default);
-        Assert.True(await pair.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", new() { Module = "external" }, batch, default));
-        await pair.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "Unknown", default);
+        await pair.Journal.StageAsync(context, "parse:p", "Failed", batch, ErrorSentinel, TestContext.Current.CancellationToken);
+        Assert.True(await pair.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", new() { Module = "external" }, batch, TestContext.Current.CancellationToken));
+        await pair.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "Unknown", TestContext.Current.CancellationToken);
 
-        var source = await pair.Journal.RunForAssistAsync("run-42", default);
+        var source = await pair.Journal.RunForAssistAsync("run-42", TestContext.Current.CancellationToken);
         Assert.Equal("orders", source.FlowId);
         Assert.Contains(source.Run.Events!, item => item.Stage == "parse:p" && item.Detail == ErrorSentinel);
         Assert.Contains(source.Run.Deliveries!, item => item.State == "Unknown");
         Assert.DoesNotContain("payload-sentinel", JsonSerializer.Serialize(source));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => pair.Journal.RunForAssistAsync("nope", default));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => pair.Journal.RunForAssistAsync("nope", TestContext.Current.CancellationToken));
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -108,21 +108,21 @@ public sealed class RunExplanationTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/explain/run/run-42");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/explain/run/run-42", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
             Assert.DoesNotContain("sftp.partner.example", text);
             Assert.DoesNotContain("payload-sentinel", text);
             Assert.Contains("will not resend it by itself", text);
-            using var missing = await client.GetAsync("/api/assist/explain/run/nope");
+            using var missing = await client.GetAsync("/api/assist/explain/run/nope", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.NotFound, missing.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -139,13 +139,13 @@ public sealed class RunExplanationTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/explain/run/anything");
+            using var response = await client.GetAsync("/api/assist/explain/run/anything", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.Conflict, response.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

@@ -175,12 +175,12 @@ public sealed class BlockerTriageTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/triage");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/triage", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -189,6 +189,6 @@ public sealed class BlockerTriageTests
             Assert.Equal(2, document.RootElement.GetProperty("importedFlows").GetInt32());
             Assert.Equal("BT-CUSTOM-CODE", document.RootElement.GetProperty("groups")[0].GetProperty("code").GetString());
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

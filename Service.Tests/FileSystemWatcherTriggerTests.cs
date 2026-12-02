@@ -15,7 +15,7 @@ public sealed class FileSystemWatcherTriggerTests
         try
         {
             var path = Path.Combine(directory, "input.json");
-            if (existingFile) await File.WriteAllTextAsync(path, "[{\"id\":1}]");
+            if (existingFile) await File.WriteAllTextAsync(path, "[{\"id\":1}]", TestContext.Current.CancellationToken);
             var module = new FileSystemWatcherFetchModule(NullLogger<FileSystemWatcherFetchModule>.Instance, TimeProvider.System);
             var flowId = Guid.NewGuid().ToString("N");
             var signal = new TaskCompletionSource<PushFlowTriggerSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,9 +33,9 @@ public sealed class FileSystemWatcherTriggerTests
             };
             await using var subscription = await module.RegisterTriggerAsync(
                 new PushFlowTriggerContext(flowId, step.Module, value => signal.TrySetResult(value)), step, CancellationToken.None);
-            if (!existingFile) await File.WriteAllTextAsync(path, "[{\"id\":1}]");
+            if (!existingFile) await File.WriteAllTextAsync(path, "[{\"id\":1}]", TestContext.Current.CancellationToken);
 
-            var received = await signal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var received = await signal.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.Equal(flowId, received.FlowId);
             Assert.Equal(step.Module, received.ModuleId);
             var batch = await module.FetchAsync(new FlowExecutionContext(flowId, "execution", DateTimeOffset.UtcNow),

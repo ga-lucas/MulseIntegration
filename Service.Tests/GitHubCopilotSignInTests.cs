@@ -84,16 +84,16 @@ public sealed class GitHubCopilotSignInTests
         fixture.Connect(bob, "bob-gh", "gho_bob");
         var authentication = new TestAuthentication(User("alice"));
         using var credential = new UserCopilotCredential(authentication, fixture.Store);
-        Assert.Equal("gho_alice", await credential.GetTokenAsync(default));
+        Assert.Equal("gho_alice", await credential.GetTokenAsync(TestContext.Current.CancellationToken));
         authentication.Change(User("bob"));
-        Assert.Equal("gho_bob", await credential.GetTokenAsync(default));
+        Assert.Equal("gho_bob", await credential.GetTokenAsync(TestContext.Current.CancellationToken));
         fixture.Store.Disconnect(bob);
-        Assert.Null(await credential.GetTokenAsync(default));
+        Assert.Null(await credential.GetTokenAsync(TestContext.Current.CancellationToken));
         fixture.Store.Complete(bob, fixture.Store.Begin(bob), Connection("expired", "gho_expired") with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) });
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => credential.GetTokenAsync(default));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => credential.GetTokenAsync(TestContext.Current.CancellationToken));
         Assert.Contains("expired", error.Message);
         authentication.Change(new ClaimsPrincipal());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => credential.GetTokenAsync(default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => credential.GetTokenAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -107,15 +107,15 @@ public sealed class GitHubCopilotSignInTests
         var transport = new ApiTransport();
         using var http = new HttpClient(transport) { BaseAddress = new("https://mulse.example") };
         var api = new MulseApiClient(http, copilotCredential: credential);
-        await api.ChatAuthoringAsync(new("hi", "{}", []), default);
+        await api.ChatAuthoringAsync(new("hi", "{}", []), TestContext.Current.CancellationToken);
         Assert.Equal(["gho_alice"], transport.Tokens);
         Assert.DoesNotContain("gho_alice", Assert.Single(transport.Bodies));
         Assert.False(http.DefaultRequestHeaders.Contains(CopilotUserCredential.HeaderName));
         fixture.Store.Disconnect(owner);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.TestAiAuthoringAsync(default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.TestAiAuthoringAsync(TestContext.Current.CancellationToken));
         Assert.Single(transport.Tokens);
         authentication.Change(User("bob"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.ChatAuthoringAsync(new("hi", "{}", []), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.ChatAuthoringAsync(new("hi", "{}", []), TestContext.Current.CancellationToken));
         Assert.Single(transport.Tokens);
     }
 
@@ -128,12 +128,12 @@ public sealed class GitHubCopilotSignInTests
         using var credential = new UserCopilotCredential(new TestAuthentication(User("alice")), fixture.Store);
         var transport = new ApiTransport { Provider = "OpenAI" };
         using var http = new HttpClient(transport) { BaseAddress = new("https://mulse.example") };
-        await new MulseApiClient(http, copilotCredential: credential).TestAiAuthoringAsync(default);
+        await new MulseApiClient(http, copilotCredential: credential).TestAiAuthoringAsync(TestContext.Current.CancellationToken);
         Assert.Null(Assert.Single(transport.Tokens));
         fixture.Connect(owner, "alice", "gho_active");
         transport.Provider = "GitHubCopilot";
         using var plaintext = new HttpClient(transport, disposeHandler: false) { BaseAddress = new("http://remote-mulse.example") };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new MulseApiClient(plaintext, copilotCredential: credential).TestAiAuthoringAsync(default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new MulseApiClient(plaintext, copilotCredential: credential).TestAiAuthoringAsync(TestContext.Current.CancellationToken));
         Assert.Single(transport.Tokens);
     }
 
@@ -149,17 +149,17 @@ public sealed class GitHubCopilotSignInTests
         var transport = new ApiTransport { Provider = "OpenAI" };
         using var http = new HttpClient(transport) { BaseAddress = new("https://mulse.example") };
         var api = new MulseApiClient(http, copilotCredential: credential);
-        Assert.Equal("test-model", Assert.Single(await api.GetCopilotModelsAsync(default)).Id);
+        Assert.Equal("test-model", Assert.Single(await api.GetCopilotModelsAsync(TestContext.Current.CancellationToken)).Id);
         authentication.Change(User("bob"));
-        await api.GetCopilotModelsAsync(default);
+        await api.GetCopilotModelsAsync(TestContext.Current.CancellationToken);
         Assert.Equal(["gho_alice", "gho_bob"], transport.Tokens);
         Assert.Equal(0, transport.SettingsReads);
         Assert.Empty(transport.Bodies);
         Assert.False(http.DefaultRequestHeaders.Contains(CopilotUserCredential.HeaderName));
         fixture.Store.Disconnect(alice);
         authentication.Change(User("alice"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.GetCopilotModelsAsync(default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new MulseApiClient(http).GetCopilotModelsAsync(default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.GetCopilotModelsAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new MulseApiClient(http).GetCopilotModelsAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, transport.Tokens.Count);
     }
 
@@ -172,8 +172,8 @@ public sealed class GitHubCopilotSignInTests
         var transport = new ApiTransport();
         using var settings = new HttpClient(transport) { BaseAddress = new("https://mulse.example") };
         var api = new MulseApiClient(settings, new NamedClientFactory(transport), credential);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.TestAiAuthoringAsync(default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.GetCopilotModelsAsync(default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.TestAiAuthoringAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.GetCopilotModelsAsync(TestContext.Current.CancellationToken));
         Assert.Empty(transport.Tokens);
     }
 

@@ -50,7 +50,7 @@ public sealed class WorkerBatchProtocolTests
         var tooManyMetadata = Enumerable.Range(0, WorkerBatchProtocol.MaxMetadataEntries + 1)
             .ToDictionary(index => $"key-{index}", _ => "value");
         var invalid = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "text/plain", 0, tooManyMetadata)]);
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.WriteEnvelopeAsync(output, invalid, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.WriteEnvelopeAsync(output, invalid, TestContext.Current.CancellationToken));
         Assert.Equal(0, output.Length);
 
         var oversizeBatch = new WorkerBatchEnvelope(
@@ -58,7 +58,7 @@ public sealed class WorkerBatchProtocolTests
             new WorkerPayloadDescriptor("first", "application/octet-stream", WorkerPayloadTransfer.MaxPayloadBytes, new Dictionary<string, string>()),
             new WorkerPayloadDescriptor("second", "application/octet-stream", 1, new Dictionary<string, string>())
         ]);
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.WriteEnvelopeAsync(output, oversizeBatch, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.WriteEnvelopeAsync(output, oversizeBatch, TestContext.Current.CancellationToken));
         Assert.Equal(0, output.Length);
     }
 
@@ -69,10 +69,10 @@ public sealed class WorkerBatchProtocolTests
             [new WorkerPayloadDescriptor("input", "text/plain", 5, new Dictionary<string, string>())]);
         await using var encoded = new MemoryStream();
         await using var shortPayload = new MemoryStream([1, 2, 3]);
-        await WorkerPayloadTransfer.WriteAsync(encoded, shortPayload, shortPayload.Length, default);
+        await WorkerPayloadTransfer.WriteAsync(encoded, shortPayload, shortPayload.Length, TestContext.Current.CancellationToken);
         encoded.Position = 0;
         await using var destination = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.ReadPayloadsAsync(encoded, [destination], envelope, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.ReadPayloadsAsync(encoded, [destination], envelope, TestContext.Current.CancellationToken));
         Assert.Equal(0, destination.Length);
     }
 }

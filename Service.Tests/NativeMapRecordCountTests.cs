@@ -47,7 +47,7 @@ public sealed class NativeMapRecordCountTests
 
     private static NativeMapConversion Convert(string map) => BizTalkNativeMapConverter.Convert(map, [SourceXsd], [TargetXsd]);
     private static string Message(string map) => Assert.Throws<ArgumentException>(() => Convert(map)).Message;
-    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input)).Root!;
+    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
 
     private static string CountToTotal(string countedPath) => Wire(1, countedPath, 10) + Out(2, 10, "Result/Total");
 

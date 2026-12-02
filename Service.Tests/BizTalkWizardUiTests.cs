@@ -201,7 +201,7 @@ public sealed class BizTalkWizardUiTests
         var original = new BizTalkImportSession { Name = "billing", SourcePath = "C:\\x.sln" };
         original.AddText(BizTalkEvidenceKinds.Bindings, "prod bindings", "<BindingInfo/>", TimeProvider.System);
         original.Answer("rule-policies", BizTalkRequestAnswers.Skipped, "later");
-        await store.SaveAsync(original, default);
+        await store.SaveAsync(original, TestContext.Current.CancellationToken);
 
         await using var fixture = new Fixture(store);
         await fixture.RunAsync(async wizard =>
@@ -272,7 +272,7 @@ public sealed class BizTalkWizardUiTests
     public async Task StartingOrResumingASessionForgetsTheDontAskAgainChoice()
     {
         var store = new MemoryStore();
-        await store.SaveAsync(new BizTalkImportSession { Name = "billing" }, default);
+        await store.SaveAsync(new BizTalkImportSession { Name = "billing" }, TestContext.Current.CancellationToken);
         await using var fixture = new Fixture(store);
         await fixture.RunAsync(async wizard =>
         {
@@ -554,11 +554,11 @@ public sealed class BizTalkWizardUiTests
         session.AddText(BizTalkEvidenceKinds.Bindings, "large", large, TimeProvider.System);
         session.AddUpload(BizTalkEvidenceKinds.RulePolicy, "rules.zip", [1, 2, 3, 250], TimeProvider.System);
         session.AddPath(BizTalkEvidenceKinds.HostConfig, "C:\\host.config", null, TimeProvider.System);
-        await store.SaveAsync(session, default);
+        await store.SaveAsync(session, TestContext.Current.CancellationToken);
 
-        var listing = Assert.Single(await store.ListAsync(default));
+        var listing = Assert.Single(await store.ListAsync(TestContext.Current.CancellationToken));
         Assert.Equal("big", listing.Name);
-        var loaded = await store.LoadAsync("big", default);
+        var loaded = await store.LoadAsync("big", TestContext.Current.CancellationToken);
         Assert.NotNull(loaded);
         Assert.Equal(large, loaded!.Content[loaded.Evidence[0].Id].Text);
         Assert.Equal(Convert.ToBase64String([1, 2, 3, 250]), loaded.Content[loaded.Evidence[1].Id].ContentBase64);
@@ -567,14 +567,14 @@ public sealed class BizTalkWizardUiTests
         Assert.True(js.LargestSlice <= 16 * 1024, $"A slice of {js.LargestSlice} characters would exceed the circuit's receive limit.");
         Assert.Equal(0, js.OpenReads);
 
-        Assert.Null(await store.LoadAsync("missing", default));
+        Assert.Null(await store.LoadAsync("missing", TestContext.Current.CancellationToken));
 
         session.RemoveEvidence(session.Evidence[0].Id);
-        await store.SaveAsync(session, default);
+        await store.SaveAsync(session, TestContext.Current.CancellationToken);
         Assert.Single(js.ContentKeys);
-        await store.DeleteAsync("big", default);
+        await store.DeleteAsync("big", TestContext.Current.CancellationToken);
         Assert.Empty(js.ContentKeys);
-        Assert.Empty(await store.ListAsync(default));
+        Assert.Empty(await store.ListAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -582,9 +582,9 @@ public sealed class BizTalkWizardUiTests
     {
         var js = new FakeBrowser { Throw = new JSException("QuotaExceededError") };
         await using var store = new BizTalkSessionStore(js);
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => store.ListAsync(default));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => store.ListAsync(TestContext.Current.CancellationToken));
         Assert.Contains("QuotaExceededError", exception.Message);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(new BizTalkImportSession { Name = "a/b" }, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(new BizTalkImportSession { Name = "a/b" }, TestContext.Current.CancellationToken));
     }
 
     private sealed class Fixture : IAsyncDisposable

@@ -25,12 +25,12 @@ public sealed class OdxDeclarationTranslationTests
             var bindings = new OdxDurableBindings();
             foreach (var binding in automatic.Bindings.Activities) { bindings.Execution.Activities.Add(binding.Key, binding.Value); bindings.FrameLocalActivities.Add(binding.Key); }
             var executor = new OdxDurableExecutor(new InMemoryFlowOrchestrationStateStore(), TimeProvider.System);
-            Assert.Equal(OdxDurableOutcome.Completed, (await executor.ExecuteAsync(program, program.Roots[0], bindings, frame, "instance", "v1", null, default)).Outcome);
+            Assert.Equal(OdxDurableOutcome.Completed, (await executor.ExecuteAsync(program, program.Roots[0], bindings, frame, "instance", "v1", null, TestContext.Current.CancellationToken)).Outcome);
             var restored = Frame(program);
-            await executor.ExecuteAsync(program, program.Roots[0], bindings, restored, "instance", "v1", null, default);
+            await executor.ExecuteAsync(program, program.Roots[0], bindings, restored, "instance", "v1", null, TestContext.Current.CancellationToken);
             Assert.Equal(1, restored.Variables["value"]!.GetValue<int>());
         }
-        else await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], automatic.Bindings, frame, default);
+        else await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], automatic.Bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(1, frame.Variables["value"]!.GetValue<int>());
     }
 
@@ -43,7 +43,7 @@ public sealed class OdxDeclarationTranslationTests
     {
         var program = Program(Declaration(type, initial), Node("ServiceBody", "Body"));
         var automatic = OdxAutomaticBindings.Compile(program); automatic.EnsureComplete(); var frame = Frame(program);
-        await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], automatic.Bindings, frame, default);
+        await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], automatic.Bindings, frame, TestContext.Current.CancellationToken);
         Assert.True(frame.Variables.ContainsKey("value"));
         if (type == "System.Int32") Assert.Equal(3, frame.Variables["value"]!.GetValue<int>());
         else if (type == "System.Boolean") Assert.True(frame.Variables["value"]!.GetValue<bool>());
@@ -72,7 +72,7 @@ public sealed class OdxDeclarationTranslationTests
     {
         var program = Program(Declaration("System.Int32", "\"wrong type\""), Node("ServiceBody", "Body"));
         var frame = Frame(program); frame.Variables["value"] = 5;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], OdxAutomaticBindings.Compile(program).Bindings, frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0], OdxAutomaticBindings.Compile(program).Bindings, frame, TestContext.Current.CancellationToken));
         Assert.Equal(5, frame.Variables["value"]!.GetValue<int>());
         var duplicates = Program(Declaration("System.Int32", "0"), Declaration("System.Int32", "1"), Node("ServiceBody", "Body"));
         Assert.Throws<ArgumentException>(() => OdxAutomaticBindings.Compile(duplicates));

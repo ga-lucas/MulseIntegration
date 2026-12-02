@@ -24,18 +24,18 @@ public sealed class StorageMigrationTests
         var database = Open(source);
         using var guard = new TestGuard();
         var id = Guid.NewGuid();
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         Assert.False(preview.Completed);
         Assert.Equal(11, preview.Tables.Count);
         Assert.All(preview.Tables, table => Assert.True(table.Rows > 0, table.Table));
         using (var context = target.Factory.CreateDbContext()) Assert.Empty(context.Workspaces);
-        var migrated = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default);
+        var migrated = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken);
         Assert.True(migrated.Completed);
         Assert.Equal(preview.Tables, migrated.Tables);
         Assert.True(database.IsMigrationSourceSealed);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => database.OperationsAsync(_ => Task.FromResult(true), true, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => source.Store().SetConfigValueAsync("blocked", "cannot-write", default));
-        var again = await Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, true, migrated.SourceVersion, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.OperationsAsync(_ => Task.FromResult(true), true, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => source.Store().SetConfigValueAsync("blocked", "cannot-write", TestContext.Current.CancellationToken));
+        var again = await Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, true, migrated.SourceVersion, TestContext.Current.CancellationToken);
         Assert.Equal(migrated.Tables, again.Tables);
         var loaded = new WorkspaceDatabase(target.Factory, Codec(source), false).Load()!;
         Assert.True(loaded.State.MaintenanceRequested);
@@ -62,16 +62,16 @@ public sealed class StorageMigrationTests
         var database = Open(source);
         using var guard = new TestGuard();
         var id = Guid.NewGuid();
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         source.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
+        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
         Assert.Throws<InvalidOperationException>(() => database.EnsureAvailable());
         Assert.Throws<InvalidOperationException>(() => new WorkspaceDatabase(target.Factory, Codec(source), false).Load());
         source.CommitFailure.Fail = false;
         var restarted = Open(source);
         Assert.True(restarted.IsMigrationSourceSealed);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.TransferAsync(target.Factory, guard, Guid.NewGuid(), Fingerprint, false, true, preview.SourceVersion, default));
-        Assert.True((await restarted.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default)).Completed);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.TransferAsync(target.Factory, guard, Guid.NewGuid(), Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
+        Assert.True((await restarted.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken)).Completed);
         Assert.NotNull(new WorkspaceDatabase(target.Factory, Codec(source), false).Load());
     }
 
@@ -86,13 +86,13 @@ public sealed class StorageMigrationTests
         var database = Open(source);
         using var guard = new TestGuard();
         var id = Guid.NewGuid();
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         target.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
+        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
         Assert.False(database.IsMigrationSourceSealed);
         Assert.Throws<InvalidOperationException>(() => new WorkspaceDatabase(target.Factory, Codec(source), false).Load());
         target.CommitFailure.Fail = false;
-        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default)).Completed);
+        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken)).Completed);
     }
 
     [Fact]
@@ -105,20 +105,20 @@ public sealed class StorageMigrationTests
         var database = Open(source);
         using var guard = new TestGuard();
         var id = Guid.NewGuid();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken));
         Assert.False(database.IsMigrationSourceSealed);
         await EmptyTargetAsync(target);
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         target.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
+        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
         target.CommitFailure.Fail = false;
         using (var db = target.Factory.CreateDbContext())
         {
             var flow = Assert.Single(db.Flows);
             flow.Name = "tampered-after-interruption";
-            await db.SaveChangesAsync();
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
         Assert.False(database.IsMigrationSourceSealed);
         Assert.Equal("Edited", source.Store().GetState().Pipelines.Single().Name);
     }
@@ -133,22 +133,22 @@ public sealed class StorageMigrationTests
         using var guard = new TestGuard();
         var id = Guid.NewGuid();
         var first = Open(source);
-        var preview = await first.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
-        await source.Store().SetConfigValueAsync("other", "change", default);
+        var preview = await first.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
+        await source.Store().SetConfigValueAsync("other", "change", TestContext.Current.CancellationToken);
         var updated = Open(source);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => updated.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
-        await source.Store().SetMaintenanceAsync(false, default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default));
-        await source.Store().SetMaintenanceAsync(true, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => updated.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
+        await source.Store().SetMaintenanceAsync(false, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken));
+        await source.Store().SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         using (var context = source.Factory.CreateDbContext())
         {
             var message = Assert.Single(context.Messages);
             var damaged = message.Payload.ToArray();
             damaged[^1] ^= 0x7f;
             message.Payload = damaged;
-            await context.SaveChangesAsync();
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
-        await Assert.ThrowsAnyAsync<System.Security.Cryptography.CryptographicException>(() => Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default));
+        await Assert.ThrowsAnyAsync<System.Security.Cryptography.CryptographicException>(() => Open(source).TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken));
         using var destination = target.Factory.CreateDbContext();
         Assert.Empty(destination.Workspaces);
     }

@@ -21,8 +21,8 @@ public sealed class WorkerJournalChannelIntegrationTests
         var pair = fixture.Journal();
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
+        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
         var workers = new Dictionary<string, WorkerProcess>();
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => workers[flow] = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
@@ -42,13 +42,13 @@ public sealed class WorkerJournalChannelIntegrationTests
         await supervisor.StopAsync(orders.FlowId, timeout.Token);
         await workers[invoices.FlowId].ProbeJournalAsync("fetch:still-running", timeout.Token);
         using var db = fixture.Factory.CreateDbContext();
-        var order = await db.Executions.SingleAsync(row => row.ExecutionId == orders.ExecutionId);
-        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == invoices.ExecutionId);
+        var order = await db.Executions.SingleAsync(row => row.ExecutionId == orders.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
+        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == invoices.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Held", order.State);
         Assert.Null(order.WorkerAssignment);
         Assert.Equal("Running", invoice.State);
         Assert.NotNull(invoice.WorkerAssignment);
-        var events = await db.ExecutionEvents.ToArrayAsync();
+        var events = await db.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Contains(events, row => row.Stage == "fetch:orders");
         Assert.Contains(events, row => row.Stage == "fetch:invoices");
         Assert.Contains(events, row => row.Stage == "fetch:still-running");
@@ -62,7 +62,7 @@ public sealed class WorkerJournalChannelIntegrationTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         WorkerProcess? worker = null;
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
@@ -81,13 +81,13 @@ public sealed class WorkerJournalChannelIntegrationTests
         await worker.FinishJournalAsync("Completed", "done", timeout.Token);
         await supervisor.StopAsync(context.FlowId, timeout.Token);
         using var db = fixture.Factory.CreateDbContext();
-        var execution = await db.Executions.SingleAsync();
+        var execution = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Completed", execution.State);
         Assert.Null(execution.WorkerAssignment);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(new[] { "Started", "Succeeded" }, (await db.ExecutionEvents
-            .Where(row => row.Stage == "parse:records").OrderBy(row => row.CreatedUtcTicks).ToArrayAsync()).Select(row => row.State));
-        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+            .Where(row => row.Stage == "parse:records").OrderBy(row => row.CreatedUtcTicks).ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken)).Select(row => row.State));
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -98,8 +98,8 @@ public sealed class WorkerJournalChannelIntegrationTests
         var pair = fixture.Journal();
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
+        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
         var workers = new Dictionary<string, WorkerProcess>();
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => workers[flow] = await WorkerProcess.StartAsync(flow, DotnetHost,
@@ -139,13 +139,13 @@ public sealed class WorkerJournalChannelIntegrationTests
         await supervisor.StopAsync(invoices.FlowId, timeout.Token);
 
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal("Failed", (await db.Executions.SingleAsync(row => row.ExecutionId == orders.ExecutionId)).State);
-        Assert.Equal("Completed", (await db.Executions.SingleAsync(row => row.ExecutionId == invoices.ExecutionId)).State);
+        Assert.Equal("Failed", (await db.Executions.SingleAsync(row => row.ExecutionId == orders.ExecutionId, cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Equal("Completed", (await db.Executions.SingleAsync(row => row.ExecutionId == invoices.ExecutionId, cancellationToken: TestContext.Current.CancellationToken)).State);
         Assert.Equal(new[] { "Started", "Failed" }, (await db.ExecutionEvents.Where(row => row.Stage == "parse:orders")
-            .OrderBy(row => row.CreatedUtcTicks).ToArrayAsync()).Select(row => row.State));
+            .OrderBy(row => row.CreatedUtcTicks).ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken)).Select(row => row.State));
         Assert.Equal(new[] { "Started", "Succeeded" }, (await db.ExecutionEvents.Where(row => row.Stage == "parse:invoices")
-            .OrderBy(row => row.CreatedUtcTicks).ToArrayAsync()).Select(row => row.State));
-        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+            .OrderBy(row => row.CreatedUtcTicks).ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken)).Select(row => row.State));
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -156,8 +156,8 @@ public sealed class WorkerJournalChannelIntegrationTests
         var pair = fixture.Journal();
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
+        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
         var workers = new Dictionary<string, WorkerProcess>();
         var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => workers[flow] = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
@@ -179,8 +179,8 @@ public sealed class WorkerJournalChannelIntegrationTests
             var state = supervisor.GetStatuses().Single(row => row.FlowId == orders.FlowId).State;
             Assert.Contains(state, new[] { "Held", "Backoff" });
             using var db = fixture.Factory.CreateDbContext();
-            Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "fetch:rejected").ToArrayAsync());
-            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:independent").ToArrayAsync());
+            Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "fetch:rejected").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:independent").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal("Running", supervisor.GetStatuses().Single(row => row.FlowId == invoices.FlowId).State);
             if (state == "Held")
             {
@@ -200,7 +200,7 @@ public sealed class WorkerJournalChannelIntegrationTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         WorkerProcess? worker = null;
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
@@ -220,9 +220,9 @@ public sealed class WorkerJournalChannelIntegrationTests
         while (supervisor.GetStatuses().Single().State is "Running" or "Draining") await Task.Delay(20, timeout.Token);
         Assert.Contains(Assert.Single(supervisor.GetStatuses()).State, new[] { "Backoff", "Held" });
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:lost-reply").ToArrayAsync());
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
-        var execution = await db.Executions.SingleAsync();
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:lost-reply").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        var execution = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Held", execution.State);
         Assert.Null(execution.WorkerAssignment);
     }

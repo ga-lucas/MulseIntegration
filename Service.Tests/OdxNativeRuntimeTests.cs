@@ -21,19 +21,31 @@ public sealed class OdxNativeRuntimeTests
             N("Delay", "Wait", P("Timeout", "Source expression requires explicit native timer binding")),
             N("MessageAssignment", "Map", P("Expression", "mapType = System.Type.GetType(policy.MapName); transform (output) = mapType(input);")),
             N("Send", "Reply", P("PortName", "request"), P("MessageName", "output"), P("OperationMessageName", "Response"))))));
-    private static ModuleStepDefinition Step(OdxProgram program, string map) => new() { Module = OdxProgramAugmentModule.ModuleId, Settings = new()
+    private static ModuleStepDefinition Step(OdxProgram program, string map) => new()
     {
-        ["programJson"] = JsonSerializer.Serialize(program, JsonSerializerOptions.Web), ["initialFactsJson"] = "{\"policy\":{\"MapName\":\"Example.Map\"}}",
-        ["correlationMetadataKey"] = "group", ["messageIdMetadataKey"] = "messageId", ["inputPort"] = "request", ["receiveCorrelationKeysJson"] = "[\"group\"]",
-        ["delaysJson"] = JsonSerializer.Serialize(new[] { new { nodeId = program.Roots[0].Children[0].Children[1].Id, seconds = 60 } }),
-        ["casesJson"] = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "Example.Map", Module = "xslt-render", Settings = new() { ["xsltPath"] = map } } }, JsonSerializerOptions.Web),
-        ["outputMessage"] = "output", ["replyPort"] = "request"
-    } };
+        Module = OdxProgramAugmentModule.ModuleId,
+        Settings = new()
+        {
+            ["programJson"] = JsonSerializer.Serialize(program, JsonSerializerOptions.Web),
+            ["initialFactsJson"] = "{\"policy\":{\"MapName\":\"Example.Map\"}}",
+            ["correlationMetadataKey"] = "group",
+            ["messageIdMetadataKey"] = "messageId",
+            ["inputPort"] = "request",
+            ["receiveCorrelationKeysJson"] = "[\"group\"]",
+            ["delaysJson"] = JsonSerializer.Serialize(new[] { new { nodeId = program.Roots[0].Children[0].Children[1].Id, seconds = 60 } }),
+            ["casesJson"] = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "Example.Map", Module = "xslt-render", Settings = new() { ["xsltPath"] = map } } }, JsonSerializerOptions.Web),
+            ["outputMessage"] = "output",
+            ["replyPort"] = "request"
+        }
+    };
     private static PipelineDefinition Flow(ModuleStepDefinition step, bool retryDelivery = false, RetryPolicyDefinition? defaultRetry = null) => new()
     {
-        Id = "native-odx", Enabled = true, Retry = defaultRetry,
+        Id = "native-odx",
+        Enabled = true,
+        Retry = defaultRetry,
         Fetches = [new() { Id = "f", Fetch = new() { Module = "source" } }],
-        Parses = [new() { Id = "p", FetchNodeIds = ["f"], Parse = new() { Module = "parse" } }], Augments = [step],
+        Parses = [new() { Id = "p", FetchNodeIds = ["f"], Parse = new() { Module = "parse" } }],
+        Augments = [step],
         Deliveries = [new() { Render = new() { Module = "render" }, Delivers = [new() { Deliver = new() { Module = "destination",
             Retry = retryDelivery ? new() { MaxAttempts = 2, Delay = TimeSpan.Zero } : null } }] }]
     };
@@ -55,7 +67,8 @@ public sealed class OdxNativeRuntimeTests
         {
             Fetches++;
             return Task.FromResult(new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Value>42</Value></Input>"), "application/xml",
-                new Dictionary<string, string> { ["group"] = Group, ["messageId"] = MessageId })]) { SourceReceipt = new Dictionary<string, string> { ["id"] = MessageId } });
+                new Dictionary<string, string> { ["group"] = Group, ["messageId"] = MessageId })])
+            { SourceReceipt = new Dictionary<string, string> { ["id"] = MessageId } });
         }
         public Task OnProcessingCompletedAsync(FlowExecutionContext context, FetchProcessingReceipt receipt, FetchProcessingOutcome outcome, CancellationToken token)
         {
@@ -82,7 +95,7 @@ public sealed class OdxNativeRuntimeTests
             await File.WriteAllTextAsync(map, """
                 <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="xml" omit-xml-declaration="yes"/>
                 <xsl:template match="/"><Result><xsl:value-of select="/Input/Value"/></Result></xsl:template></xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var retryNotification = releaseMode == 3;
             var flow = Flow(Step(Program(), map), retryDelivery, retryNotification ? new() { MaxAttempts = 2, Delay = TimeSpan.Zero } : null);
             var source = new Source { CallbackFailures = retryNotification ? 1 : 0 }; var clock = new Clock(); var delivered = new List<IntegrationBatch>();
@@ -103,37 +116,37 @@ public sealed class OdxNativeRuntimeTests
                 return new(new FakeFlowDefinitionService(enabled ? flow : FlowMappings.WithEnabled(flow, false)), catalog, checkpoints, new FlowRetryStateStore(disk),
                     new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), clock, NullLogger<FlowRuntime>.Instance);
             }
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             var waiting = Assert.Single(Disk().GetState().OrchestrationCheckpoints);
             Assert.Equal(clock.Now.AddMinutes(1), waiting.Odx!.DeadlineUtc); Assert.False(waiting.Odx.RecoveryPending);
             Assert.Single(waiting.SourceReceipts); Assert.Empty(source.Outcomes); Assert.Empty(delivered);
-            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default));
+            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
             clock.Now = clock.Now.AddMinutes(1);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => Restart(enabled: false).ReleaseDueBatchAsync(flow.Id, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Restart(enabled: false).ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
             Assert.Empty(delivered); Assert.Single(Disk().GetState().OrchestrationCheckpoints);
             FlowExecutionResult? result;
             if (releaseMode == 1)
             {
                 var runtime = Restart();
-                result = Assert.Single(await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, default), runtime.ReleaseDueBatchAsync(flow.Id, default)), item => item is not null);
+                result = Assert.Single(await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken), runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken)), item => item is not null);
             }
             else if (releaseMode == 2)
             {
                 var observed = new ObservedRuntime(Restart());
                 using var driver = new Service.Triggers.BatchDeadlineFlowService(observed, NullLogger<Service.Triggers.BatchDeadlineFlowService>.Instance);
-                await driver.StartAsync(default);
-                try { result = await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
-                finally { await driver.StopAsync(default); }
+                await driver.StartAsync(TestContext.Current.CancellationToken);
+                try { result = await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); }
+                finally { await driver.StopAsync(TestContext.Current.CancellationToken); }
             }
-            else result = await Restart().ReleaseDueBatchAsync(flow.Id, default);
+            else result = await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken);
             if (retryDelivery || retryNotification)
             {
                 Assert.Equal(FlowExecutionOutcome.Retrying, result!.Outcome); Assert.Empty(source.Outcomes);
-                Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default));
-                await File.WriteAllTextAsync(map, "Map must not execute again during downstream recovery.");
+                Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+                await File.WriteAllTextAsync(map, "Map must not execute again during downstream recovery.", TestContext.Current.CancellationToken);
                 var pendingRetry = Assert.Single(Disk().GetState().PendingRetries);
                 if (retryNotification) Assert.Equal("source-outcome", pendingRetry.StageId);
-                result = await Restart().ResumeRetryAsync(pendingRetry, default);
+                result = await Restart().ResumeRetryAsync(pendingRetry, TestContext.Current.CancellationToken);
                 Assert.Equal(retryDelivery ? 2 : 1, deliveryCalls);
             }
             Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome); Assert.Equal(1, source.Fetches);
@@ -143,14 +156,14 @@ public sealed class OdxNativeRuntimeTests
             if (failDelivery)
             {
                 Assert.True(Assert.Single(Disk().GetState().OrchestrationCheckpoints).Odx!.RecoveryPending);
-                Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => Restart().ExecuteAsync(flow.Id, default));
+                Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
                 Assert.Equal(1, source.Fetches);
             }
             else
             {
                 Assert.Equal("42", XDocument.Parse(Assert.Single(Assert.Single(delivered).Payloads).GetText()).Root!.Value);
-                Assert.Empty(Disk().GetState().OrchestrationCheckpoints); Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default));
+                Assert.Empty(Disk().GetState().OrchestrationCheckpoints); Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
             }
         }
         finally { foreach (var provider in providers) await provider.DisposeAsync(); Directory.Delete(directory, recursive: true); }
@@ -165,7 +178,7 @@ public sealed class OdxNativeRuntimeTests
             await File.WriteAllTextAsync(path, """
                 <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>
                 <xsl:template match="/"><Mapped><xsl:value-of select="/Trailer/Count"/></Mapped></xsl:template></xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var program = OdxProgramReader.Read("<?xml version='1.0'?>" + new XElement(Ns + "MetaModel", N("ServiceDeclaration", "Service", N("ServiceBody", "Body",
                 N("Receive", "Input", P("PortName", "request"), P("MessageName", "input")),
                 N("MessageAssignment", "Trailer", P("Expression", """
@@ -188,11 +201,11 @@ public sealed class OdxNativeRuntimeTests
             catalog.AddAugment(new OdxProgramAugmentModule(checkpoints, TimeProvider.System, new Service.Modules.RenderModuleInvoker(services)));
             var flow = Flow(step); var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, checkpoints, retries,
                 new ConfigValueResolver(configuration), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-            var result = await runtime.ExecuteAsync(flow.Id, default);
+            var result = await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken);
             Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
             Assert.Equal("3", XDocument.Parse(Assert.Single(result.ResponsePayloads!).GetText()).Root!.Value);
             Assert.Equal("3", XDocument.Parse(Assert.Single(Assert.Single(delivered).Payloads).GetText()).Root!.Value);
-            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, default)); Assert.Empty(retries.States);
+            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken)); Assert.Empty(retries.States);
         }
         finally { File.Delete(path); }
     }
@@ -212,14 +225,14 @@ public sealed class OdxNativeRuntimeTests
         var flow = Flow(Step(Program(), "explicit-adapter"), defaultRetry: new() { MaxAttempts = 3, Delay = TimeSpan.Zero });
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, checkpoints, retries,
             new ConfigValueResolver(configuration), clock, NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         clock.Now = clock.Now.AddMinutes(1);
-        await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => runtime.ReleaseDueBatchAsync(flow.Id, default));
-        var held = Assert.Single(await checkpoints.GetAllAsync(flow.Id, default));
+        await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+        var held = Assert.Single(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.True(held.Odx!.RecoveryPending); Assert.Single(held.SourceReceipts);
         Assert.Empty(source.Outcomes); Assert.Empty(retries.States); Assert.Equal(1, maps);
-        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, default));
+        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Equal(1, source.Fetches); Assert.Equal(1, maps); Assert.Empty(source.Outcomes);
     }
 
@@ -248,11 +261,11 @@ public sealed class OdxNativeRuntimeTests
             new ConfigValueResolver(configuration), clock, NullLogger<FlowRuntime>.Instance);
         if (existingInstance)
         {
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             source.MessageId = "source-2";
         }
-        await Assert.ThrowsAsync<OdxUnmatchedMessageException>(() => runtime.ExecuteAsync(flow.Id, default));
-        var retained = await checkpoints.GetAllAsync(flow.Id, default);
+        await Assert.ThrowsAsync<OdxUnmatchedMessageException>(() => runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
+        var retained = await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken);
         if (existingInstance) Assert.Single(Assert.Single(retained).SourceReceipts); else Assert.Empty(retained);
         Assert.Empty(source.Outcomes); Assert.Equal(0, source.NotificationAttempts); Assert.Empty(retries.States); Assert.Empty(delivered);
     }
@@ -270,10 +283,10 @@ public sealed class OdxNativeRuntimeTests
         var flow = Flow(Step(Program(), "not-invoked-before-deadline.xslt"));
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, checkpoints, new InMemoryFlowRetryStateStore(),
             new ConfigValueResolver(configuration), clock, NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         source.Group = "a";
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
-        var held = await checkpoints.GetAllAsync(flow.Id, default);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
+        var held = await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken);
         Assert.Equal(2, held.Count); Assert.Equal(2, held.Select(checkpoint => checkpoint.CorrelationKey).Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.Contains(held, checkpoint => checkpoint.Payloads.Single().Metadata["group"] == "A");
         Assert.Contains(held, checkpoint => checkpoint.Payloads.Single().Metadata["group"] == "a");
@@ -305,6 +318,6 @@ public sealed class OdxNativeRuntimeTests
         var mixed = Flow(step); mixed.Augments.Add(new() { Module = "stateful-orchestration-augment" });
         Assert.Throws<ArgumentException>(() => DurableBatchSafety.Validate(mixed));
         var changed = Flow(Step(Program(), "different.xslt"));
-        Assert.Throws<InvalidOperationException>(() => DurableBatchSafety.EnsureUnchanged(flow, changed, [new() { FlowId = flow.Id, Odx = new() } ]));
+        Assert.Throws<InvalidOperationException>(() => DurableBatchSafety.EnsureUnchanged(flow, changed, [new() { FlowId = flow.Id, Odx = new() }]));
     }
 }

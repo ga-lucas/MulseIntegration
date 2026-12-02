@@ -18,8 +18,8 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task SeparateWorkersRespondAndStopIndependently()
     {
-        await using var first = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
-        await using var second = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var first = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
+        await using var second = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         Assert.NotEqual(first.ProcessId, second.ProcessId);
         Assert.NotEqual(first.Generation, second.Generation);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -36,7 +36,7 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task RealWorkerEchoesBatchPayloadAndMetadata()
     {
-        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         var payloadBytes = new byte[10 * 1024 * 1024];
         RandomNumberGenerator.Fill(payloadBytes);
         var metadata = new Dictionary<string, string> { ["sourceId"] = "feed-a", ["correlation"] = "batch-1" };
@@ -57,7 +57,7 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task RealWorkerExecutesJsonParseModuleWithExecutionIdentity()
     {
-        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         var inputBytes = System.Text.Encoding.UTF8.GetBytes("{\"status\":\"ready\"}");
         var inputEnvelope = new WorkerBatchEnvelope(
             [new WorkerPayloadDescriptor("record.txt", "text/plain", inputBytes.Length,
@@ -83,8 +83,8 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task FailedModuleStageDoesNotAffectIndependentWorker()
     {
-        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
-        await using var independent = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
+        await using var independent = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         var invalidJson = System.Text.Encoding.UTF8.GetBytes("not-json");
         var envelope = new WorkerBatchEnvelope(
             [new WorkerPayloadDescriptor("invalid.json", "application/json", invalidJson.Length, new Dictionary<string, string>())]);
@@ -105,8 +105,8 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task FailedBatchTransferTerminatesOnlyItsWorker()
     {
-        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
-        await using var independent = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
+        await using var independent = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         var envelope = new WorkerBatchEnvelope(
             [new WorkerPayloadDescriptor("short.bin", "application/octet-stream", 5, new Dictionary<string, string>())]);
         await using var shortInput = new MemoryStream([1, 2, 3], writable: false);
@@ -123,8 +123,8 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task CrashedWorkerDoesNotStopAnotherWorker()
     {
-        await using var first = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
-        await using var second = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var first = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
+        await using var second = await WorkerProcess.StartAsync("invoices", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         using var process = Process.GetProcessById(first.ProcessId);
         process.Kill(entireProcessTree: true);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -138,7 +138,7 @@ public sealed class WorkerProcessTests
     [Fact]
     public async Task CancelledShutdownTerminatesTheWorkerAndReportsCancellation()
     {
-        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var worker = await WorkerProcess.StartAsync("orders", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.StopAsync(TimeSpan.FromSeconds(5), cancellation.Token));
@@ -156,10 +156,10 @@ public sealed class WorkerProcessTests
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
             finally { cancelled.TrySetResult(); }
         }, TimeSpan.FromMilliseconds(100));
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var error = await Assert.ThrowsAsync<WorkerCleanupException>(() => result.WaitAsync(TimeSpan.FromSeconds(5)));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var error = await Assert.ThrowsAsync<WorkerCleanupException>(() => result.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         await WorkerProcessTerminator.ConfirmExitAsync(_ => Task.CompletedTask, TimeSpan.FromSeconds(1));
     }
 
@@ -172,8 +172,8 @@ public sealed class WorkerProcessTests
         await using var signal = new NamedPipeServerStream(signalName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var testWorker = typeof(Service.WorkerTestHost.Program).Assembly.Location;
-        await using var stalled = await WorkerProcess.StartAsync(flow + ":" + signalName, DotnetHost, testWorker, StartupTimeout, default);
-        await using var independent = await WorkerProcess.StartAsync("independent", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var stalled = await WorkerProcess.StartAsync(flow + ":" + signalName, DotnetHost, testWorker, StartupTimeout, TestContext.Current.CancellationToken);
+        await using var independent = await WorkerProcess.StartAsync("independent", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await stalled.PingAsync(timeout.Token);
         var stop = stalled.StopAsync(TimeSpan.FromSeconds(5), timeout.Token);
@@ -223,14 +223,14 @@ public sealed class WorkerProcessTests
         }
         finally
         {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
         }
     }
 
     [Fact]
     public async Task WorkerExitsAfterParentProcessIsKilledWithoutKillingItsTree()
     {
-        await using var independent = await WorkerProcess.StartAsync("independent", DotnetHost, WorkerAssembly, StartupTimeout, default);
+        await using var independent = await WorkerProcess.StartAsync("independent", DotnetHost, WorkerAssembly, StartupTimeout, TestContext.Current.CancellationToken);
         using var parent = new Process
         {
             StartInfo = new ProcessStartInfo(DotnetHost)
@@ -267,7 +267,7 @@ public sealed class WorkerProcessTests
             {
                 try { parent.Kill(entireProcessTree: worker is null); }
                 catch (InvalidOperationException) when (parent.HasExited) { }
-                await parent.WaitForExitAsync();
+                await parent.WaitForExitAsync(TestContext.Current.CancellationToken);
             }
             if (worker is not null)
             {
@@ -277,7 +277,7 @@ public sealed class WorkerProcessTests
                     {
                         try { worker.Kill(entireProcessTree: true); }
                         catch (InvalidOperationException) when (worker.HasExited) { }
-                        await worker.WaitForExitAsync();
+                        await worker.WaitForExitAsync(TestContext.Current.CancellationToken);
                     }
                 }
                 finally { worker.Dispose(); }
@@ -311,7 +311,7 @@ public sealed class WorkerProcessTests
         }
         finally
         {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
         }
     }
 
@@ -332,12 +332,11 @@ public sealed class WorkerProcessTests
         var header = new byte[4];
         BinaryPrimitives.WriteInt32BigEndian(header, Wire.MaxFrameBytes + 1);
         await using var oversized = new MemoryStream(header);
-        await Assert.ThrowsAsync<InvalidDataException>(() => Wire.ReadAsync(oversized, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Wire.ReadAsync(oversized, TestContext.Current.CancellationToken));
         await using var truncated = new MemoryStream([0, 0, 0, 5, 1, 2]);
-        await Assert.ThrowsAsync<EndOfStreamException>(() => Wire.ReadAsync(truncated, default));
+        await Assert.ThrowsAsync<EndOfStreamException>(() => Wire.ReadAsync(truncated, TestContext.Current.CancellationToken));
         await using var output = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => Wire.WriteAsync(output,
-            new WorkerMessage("ping", Wire.Version, FlowId: new string('a', Wire.MaxFrameBytes)), default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Wire.WriteAsync(output, new WorkerMessage("ping", Wire.Version, FlowId: new string('a', Wire.MaxFrameBytes)), TestContext.Current.CancellationToken));
         Assert.Equal(0, output.Length);
     }
 }

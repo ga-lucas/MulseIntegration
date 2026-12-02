@@ -37,7 +37,7 @@ public sealed class OdxMessageBindingTests
                   <xsl:output method="xml" omit-xml-declaration="yes"/>
                   <xsl:template match="/"><Mapped><xsl:value-of select="/Input/Value"/></Mapped></xsl:template>
                 </xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var catalog = new FakeExecutableModuleCatalog().AddRender(new XsltRenderModule());
             using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
             var invoker = new Service.Modules.RenderModuleInvoker(services);
@@ -47,11 +47,11 @@ public sealed class OdxMessageBindingTests
             var frame = Frame(); frame.Messages["input"] = Message("input.xml", "<Input><Value>42</Value></Input>");
             frame.Variables["policy"] = JsonNode.Parse("{\"MapName\":\"Example.Map, Example\"}");
             frame.Variables["output"] = JsonNode.Parse("{\"stale\":true}");
-            await binding.Activity(node, frame, default);
+            await binding.Activity(node, frame, TestContext.Current.CancellationToken);
             Assert.Equal("42", XDocument.Parse(Assert.Single(frame.Messages["output"].Payloads).GetText()).Root!.Value);
             Assert.False(frame.Variables.ContainsKey("output")); Assert.Equal(new[] { "xslt-render" }, binding.RendererDependencies);
             frame.Variables["policy"]!["MapName"] = "Unreviewed.Map";
-            await Assert.ThrowsAsync<InvalidOperationException>(() => binding.Activity(node, frame, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => binding.Activity(node, frame, TestContext.Current.CancellationToken));
             Assert.Equal("42", XDocument.Parse(Assert.Single(frame.Messages["output"].Payloads).GetText()).Root!.Value);
         }
         finally { Directory.Delete(directory, recursive: true); }
@@ -68,12 +68,12 @@ public sealed class OdxMessageBindingTests
         frame.Variables["input"] = JsonNode.Parse("{\"Configuration\":{\"User\":\"synthetic-user\",\"Token\":\"synthetic-token\"}}");
         var node = Shape("MessageAssignment", "t = System.Type.GetType(policy.MapName); transform (output) = t(input); // transport context\n output(FTP.UserName) = input.Configuration.User; output(FILE.Password) = input.Configuration.Token;");
         var bound = OdxMessageBindings.BindDynamicTransform(node, [new() { Value = "Example.Map", Module = "map" }], new Service.Modules.RenderModuleInvoker(services));
-        await bound.Activity(node, frame, default);
+        await bound.Activity(node, frame, TestContext.Current.CancellationToken);
         Assert.Equal(1, calls); Assert.Equal("synthetic-user", frame.Messages["output"].Payloads[0].Metadata["FTP.UserName"]);
         Assert.Equal("synthetic-token", frame.Messages["output"].Payloads[0].Metadata["FILE.Password"]);
         Assert.False(frame.Messages["input"].Payloads[0].Metadata.ContainsKey("FTP.UserName"));
         frame.Variables["input"]!["Configuration"]!["Token"] = null;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => bound.Activity(node, frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bound.Activity(node, frame, TestContext.Current.CancellationToken));
         Assert.Equal(1, calls); Assert.Equal("synthetic-token", frame.Messages["output"].Payloads[0].Metadata["FILE.Password"]);
     }
 
@@ -98,7 +98,7 @@ public sealed class OdxMessageBindingTests
             await File.WriteAllTextAsync(path, """
                 <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>
                 <xsl:template match="/"><Mapped><xsl:value-of select="/Trailer/Count"/></Mapped></xsl:template></xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var catalog = new FakeExecutableModuleCatalog().AddRender(new XsltRenderModule());
             using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
             var node = Shape("MessageAssignment", """
@@ -113,11 +113,11 @@ public sealed class OdxMessageBindingTests
             frame.Messages["trailer"] = Message("stale", "<Trailer><Count>999</Count></Trailer>");
             var bound = OdxMessageBindings.BindDynamicTransform(node, [new() { Value = "Example.Trailer", Module = "xslt-render", Settings = new() { ["xsltPath"] = path } }],
                 new Service.Modules.RenderModuleInvoker(services));
-            await bound.Activity(node, frame, default);
+            await bound.Activity(node, frame, TestContext.Current.CancellationToken);
             Assert.Equal("7", XDocument.Parse(frame.Messages["trailer"].Payloads.Single().GetText()).Root!.Value);
             Assert.Equal("Trailer", XDocument.Parse(frame.Messages["msgXml"].Payloads.Single().GetText()).Root!.Name.LocalName);
             frame.Variables["count"] = null;
-            await Assert.ThrowsAsync<InvalidOperationException>(() => bound.Activity(node, frame, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bound.Activity(node, frame, TestContext.Current.CancellationToken));
             Assert.Equal("7", XDocument.Parse(frame.Messages["trailer"].Payloads.Single().GetText()).Root!.Value);
         }
         finally { File.Delete(path); }
@@ -133,7 +133,7 @@ public sealed class OdxMessageBindingTests
         frame.Variables["facts"] = new JsonObject { ["Xml"] = xml, ["Map"] = "map" };
         var previous = Message("previous", "<Old/>"); frame.Messages["trailer"] = previous;
         var bound = OdxMessageBindings.BindDynamicTransform(node, [new() { Value = "map", Module = "map" }], new NoInvoke());
-        await Assert.ThrowsAsync<ArgumentException>(() => bound.Activity(node, frame, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => bound.Activity(node, frame, TestContext.Current.CancellationToken));
         Assert.Same(previous, frame.Messages["trailer"]); Assert.False(frame.Messages.ContainsKey("doc"));
     }
 
@@ -161,9 +161,9 @@ public sealed class OdxMessageBindingTests
         frame.Messages["first"] = Message("one", "<A/>"); frame.Messages["second"] = Message("two", "<B/>");
         var node = Shape("MessageAssignment", "tMap = System.Type.GetType(policy.HeaderMapName); transform (combined) = tMap(first, second);");
         var binding = OdxMessageBindings.BindDynamicTransform(node, [new RenderDispatchCase { Value = "combine", Module = "combine" }], invoker);
-        await binding.Activity(node, frame, default); Assert.Equal(new[] { "one,two" }, calls);
+        await binding.Activity(node, frame, TestContext.Current.CancellationToken); Assert.Equal(new[] { "one,two" }, calls);
         var pipeline = OdxMessageBindings.BindPipeline("combined", "final", [new("combine", new Dictionary<string, string>()), new("fail", new Dictionary<string, string>())], invoker);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.Activity(node, frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.Activity(node, frame, TestContext.Current.CancellationToken));
         Assert.False(frame.Messages.ContainsKey("final")); Assert.Equal(new[] { "combine", "fail" }, pipeline.RendererDependencies);
     }
 
@@ -172,12 +172,12 @@ public sealed class OdxMessageBindingTests
     {
         var frame = Frame(); frame.Messages["input"] = Message("source", "<Input/>"); frame.Variables["input"] = JsonNode.Parse("{\"Count\":1}");
         var copyNode = Shape("VariableAssignment", "output = input;");
-        await OdxMessageBindings.BindMessageCopy(copyNode)(copyNode, frame, default);
+        await OdxMessageBindings.BindMessageCopy(copyNode)(copyNode, frame, TestContext.Current.CancellationToken);
         frame.Variables["output"]!["Count"] = 2;
         Assert.Equal(1, frame.Variables["input"]!["Count"]!.GetValue<int>());
         Assert.NotSame(frame.Messages["input"].Payloads[0].Metadata, frame.Messages["output"].Payloads[0].Metadata);
         var replyNode = Shape("Send", "", new Dictionary<string, string> { ["PortName"] = "request", ["MessageName"] = "output", ["OperationMessageName"] = "Response" });
-        await OdxMessageBindings.BindReply(replyNode, "request")(replyNode, frame, default);
+        await OdxMessageBindings.BindReply(replyNode, "request")(replyNode, frame, TestContext.Current.CancellationToken);
         Assert.Equal("<Input/>", Assert.Single(frame.Context.CapturedResponses).GetText());
         Assert.Throws<NotSupportedException>(() => OdxMessageBindings.BindReply(replyNode, "wrong"));
         Assert.Throws<NotSupportedException>(() => OdxMessageBindings.BindSend(replyNode, new Dictionary<string, OdxPortSender> { ["request"] = (_, _, _) => Task.FromResult(IntegrationBatch.Empty) }));

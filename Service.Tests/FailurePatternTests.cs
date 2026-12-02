@@ -107,21 +107,21 @@ public sealed class FailurePatternTests
         foreach (var (id, detail) in new[] { ("run-1", "401 Unauthorized " + Secret), ("run-2", "403 Forbidden"), ("run-3", "timed out") })
         {
             var context = new FlowExecutionContext("orders", id, DateTimeOffset.UtcNow);
-            await pair.Journal.BeginAsync(flow, context, default);
-            await pair.Journal.StageAsync(context, "deliver:0", "Started", batch, null, default);
-            await pair.Journal.StageAsync(context, "deliver:0", "Failed", null, detail, default);
-            await pair.Journal.FinishAsync(context, "Failed", detail, default);
+            await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
+            await pair.Journal.StageAsync(context, "deliver:0", "Started", batch, null, TestContext.Current.CancellationToken);
+            await pair.Journal.StageAsync(context, "deliver:0", "Failed", null, detail, TestContext.Current.CancellationToken);
+            await pair.Journal.FinishAsync(context, "Failed", detail, TestContext.Current.CancellationToken);
         }
         var okContext = new FlowExecutionContext("orders", "run-ok", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(flow, okContext, default);
-        await pair.Journal.FinishAsync(okContext, "Completed", null, default);
+        await pair.Journal.BeginAsync(flow, okContext, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(okContext, "Completed", null, TestContext.Current.CancellationToken);
 
-        var (runs, total) = await pair.Journal.FailuresForAssistAsync(10, default);
+        var (runs, total) = await pair.Journal.FailuresForAssistAsync(10, TestContext.Current.CancellationToken);
         Assert.Equal(3, total);
         Assert.Equal(3, runs.Count);
         Assert.DoesNotContain(runs, run => run.Source.ExecutionId == "run-ok");
         Assert.DoesNotContain("payload-sentinel", JsonSerializer.Serialize(runs));
-        var (limited, limitedTotal) = await pair.Journal.FailuresForAssistAsync(2, default);
+        var (limited, limitedTotal) = await pair.Journal.FailuresForAssistAsync(2, TestContext.Current.CancellationToken);
         Assert.Equal((2, 3), (limited.Count, limitedTotal));
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -136,12 +136,12 @@ public sealed class FailurePatternTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/explain/failures?take=50");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/explain/failures?take=50", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
             Assert.DoesNotContain("sftp.partner.example", text);
@@ -153,7 +153,7 @@ public sealed class FailurePatternTests
             Assert.Equal(2, top.GetProperty("runs").GetInt32());
             Assert.Equal(3, document.RootElement.GetProperty("runsConsidered").GetInt32());
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -170,13 +170,13 @@ public sealed class FailurePatternTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/explain/failures");
+            using var response = await client.GetAsync("/api/assist/explain/failures", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.Conflict, response.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

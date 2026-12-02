@@ -53,23 +53,23 @@ public sealed class HttpInboundAuthorizationTests
         app.MapProcessingEndpoints();
         app.MapHttpInboundEndpoints();
         app.MapAiAuthoringEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
 
             using var anonymousManagementRequest = new HttpRequestMessage(HttpMethod.Get, "/api/management");
-            using var anonymousManagementResponse = await http.SendAsync(anonymousManagementRequest);
+            using var anonymousManagementResponse = await http.SendAsync(anonymousManagementRequest, TestContext.Current.CancellationToken);
 
             using var missingRoleRequest = CreateManagementRequest("other-role", "mulse-service");
-            using var missingRoleResponse = await http.SendAsync(missingRoleRequest);
+            using var missingRoleResponse = await http.SendAsync(missingRoleRequest, TestContext.Current.CancellationToken);
 
             using var wrongClientRequest = CreateManagementRequest("mulse-api-access", "another-client");
-            using var wrongClientResponse = await http.SendAsync(wrongClientRequest);
+            using var wrongClientResponse = await http.SendAsync(wrongClientRequest, TestContext.Current.CancellationToken);
 
             using var allowedRequest = CreateManagementRequest("mulse-api-access", "mulse-service");
-            using var allowedResponse = await http.SendAsync(allowedRequest);
+            using var allowedResponse = await http.SendAsync(allowedRequest, TestContext.Current.CancellationToken);
 
             foreach (var (method, path) in new[]
             {
@@ -80,52 +80,52 @@ public sealed class HttpInboundAuthorizationTests
             })
             {
                 using var anonymousRequest = new HttpRequestMessage(method, path);
-                using var anonymousResponse = await http.SendAsync(anonymousRequest);
+                using var anonymousResponse = await http.SendAsync(anonymousRequest, TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousResponse.StatusCode);
                 using var forbiddenRequest = CreateManagementRequest("other-role", "mulse-service");
                 forbiddenRequest.Method = method;
                 forbiddenRequest.RequestUri = new Uri(path, UriKind.Relative);
-                using var forbiddenResponse = await http.SendAsync(forbiddenRequest);
+                using var forbiddenResponse = await http.SendAsync(forbiddenRequest, TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Forbidden, forbiddenResponse.StatusCode);
             }
             using var authoringRequest = CreateManagementRequest("mulse-api-access", "mulse-service");
             authoringRequest.RequestUri = new Uri("/api/authoring/settings", UriKind.Relative);
-            using var authoringResponse = await http.SendAsync(authoringRequest);
+            using var authoringResponse = await http.SendAsync(authoringRequest, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, authoringResponse.StatusCode);
             Assert.Contains("no-store", authoringResponse.Headers.CacheControl!.ToString());
 
-            using var inboundResponse = await http.PostAsync("/api/inbound/existing-source", new StringContent("payload"));
-            using var anonymousStorage = await http.GetAsync("/api/workspace/storage");
+            using var inboundResponse = await http.PostAsync("/api/inbound/existing-source", new StringContent("payload"), TestContext.Current.CancellationToken);
+            using var anonymousStorage = await http.GetAsync("/api/workspace/storage", TestContext.Current.CancellationToken);
             using var allowedStorageRequest = CreateManagementRequest("mulse-api-access", "mulse-service");
             allowedStorageRequest.RequestUri = new Uri("/api/workspace/storage", UriKind.Relative);
-            using var allowedStorage = await http.SendAsync(allowedStorageRequest);
+            using var allowedStorage = await http.SendAsync(allowedStorageRequest, TestContext.Current.CancellationToken);
             using var forbiddenStorageRequest = CreateManagementRequest("other-role", "mulse-service");
             forbiddenStorageRequest.RequestUri = new Uri("/api/workspace/storage", UriKind.Relative);
-            using var forbiddenStorage = await http.SendAsync(forbiddenStorageRequest);
+            using var forbiddenStorage = await http.SendAsync(forbiddenStorageRequest, TestContext.Current.CancellationToken);
 
-            using var anonymousHistory = await http.GetAsync("/api/history/executions");
-            using var anonymousPayload = await http.GetAsync("/api/history/messages/" + Guid.NewGuid());
+            using var anonymousHistory = await http.GetAsync("/api/history/executions", TestContext.Current.CancellationToken);
+            using var anonymousPayload = await http.GetAsync("/api/history/messages/" + Guid.NewGuid(), TestContext.Current.CancellationToken);
             using var forbiddenHistoryRequest = CreateManagementRequest("other-role", "mulse-service");
             forbiddenHistoryRequest.RequestUri = new Uri("/api/history/messages", UriKind.Relative);
-            using var forbiddenHistory = await http.SendAsync(forbiddenHistoryRequest);
-            using var anonymousMigration = await http.GetAsync("/api/workspace/storage/migration");
-            using var anonymousCopy = await http.PostAsync("/api/workspace/storage/migration/execute", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+            using var forbiddenHistory = await http.SendAsync(forbiddenHistoryRequest, TestContext.Current.CancellationToken);
+            using var anonymousMigration = await http.GetAsync("/api/workspace/storage/migration", TestContext.Current.CancellationToken);
+            using var anonymousCopy = await http.PostAsync("/api/workspace/storage/migration/execute", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
             using var forbiddenMigrationRequest = CreateManagementRequest("other-role", "mulse-service");
             forbiddenMigrationRequest.Method = HttpMethod.Post;
             forbiddenMigrationRequest.RequestUri = new Uri("/api/workspace/storage/migration/preview", UriKind.Relative);
             forbiddenMigrationRequest.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
-            using var forbiddenMigration = await http.SendAsync(forbiddenMigrationRequest);
+            using var forbiddenMigration = await http.SendAsync(forbiddenMigrationRequest, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousMigration.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousCopy.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, forbiddenMigration.StatusCode);
-            using var anonymousProcessing = await http.GetAsync("/api/workspace/processing");
-            using var anonymousBacklog = await http.GetAsync("/api/workspace/processing/backlog");
-            using var anonymousPause = await http.PutAsync("/api/workspace/processing/maintenance", new StringContent("{\"requested\":true}", System.Text.Encoding.UTF8, "application/json"));
+            using var anonymousProcessing = await http.GetAsync("/api/workspace/processing", TestContext.Current.CancellationToken);
+            using var anonymousBacklog = await http.GetAsync("/api/workspace/processing/backlog", TestContext.Current.CancellationToken);
+            using var anonymousPause = await http.PutAsync("/api/workspace/processing/maintenance", new StringContent("{\"requested\":true}", System.Text.Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
             using var forbiddenPauseRequest = CreateManagementRequest("other-role", "mulse-service");
             forbiddenPauseRequest.Method = HttpMethod.Put;
             forbiddenPauseRequest.RequestUri = new Uri("/api/workspace/processing/maintenance", UriKind.Relative);
             forbiddenPauseRequest.Content = new StringContent("{\"requested\":true}", System.Text.Encoding.UTF8, "application/json");
-            using var forbiddenPause = await http.SendAsync(forbiddenPauseRequest);
+            using var forbiddenPause = await http.SendAsync(forbiddenPauseRequest, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousProcessing.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousBacklog.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousPause.StatusCode);
@@ -145,7 +145,7 @@ public sealed class HttpInboundAuthorizationTests
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 

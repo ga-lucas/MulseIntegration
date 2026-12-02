@@ -141,7 +141,7 @@ public sealed class MetadataDurableBatchTests
                     <xsl:text>|T</xsl:text><xsl:value-of select="/b:Batch/b:MessageCount"/>
                   </xsl:template>
                 </xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var clock = new Clock(Date("2026-04-01T09:10:00Z"));
             var source = new Source(new([Payload("<Billing>a1</Billing>")]), new([Payload("<Billing>b1</Billing>", group: "B")]), new([Payload("<Billing>a2</Billing>", "11:00")]));
             var delivered = new List<IntegrationBatch>(); var policy = new XmlRulePolicy
@@ -175,21 +175,21 @@ public sealed class MetadataDurableBatchTests
                 return new(new FakeFlowDefinitionService(flow), catalog, checkpoints, new FlowRetryStateStore(disk),
                     new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), clock, NullLogger<FlowRuntime>.Instance);
             }
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
-            clock.Now = clock.Now.AddMinutes(5); Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
+            clock.Now = clock.Now.AddMinutes(5); Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             Assert.Empty(source.Outcomes); Assert.Empty(delivered);
             var held = Disk().GetState().OrchestrationCheckpoints;
             Assert.Equal("1:H", held.Single(c => c.CorrelationKey == "A").Batch!.PolicyBatchInterval);
             Assert.Equal(Date("2026-04-01T10:10:00Z"), held.Single(c => c.CorrelationKey == "A").Batch!.DeadlineUtc);
             clock.Now = Date("2026-04-01T09:40:00Z");
-            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, default))!.Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken))!.Outcome);
             Assert.Equal("B:b1|T1", Assert.Single(delivered[0].Payloads).GetText()); Assert.Single(source.Outcomes);
             clock.Now = Date("2026-04-01T10:10:00Z");
-            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, default))!.Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken))!.Outcome);
             Assert.Equal("A:a1|a2|T2", Assert.Single(delivered[1].Payloads).GetText()); Assert.Equal("2", delivered[1].Payloads[0].Metadata["batch.count"]);
             Assert.Equal(3, source.Fetches); Assert.Equal(3, source.Outcomes.Count); Assert.All(source.Outcomes, outcome => Assert.True(outcome.Succeeded));
-            Assert.Empty(Disk().GetState().OrchestrationCheckpoints); Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default));
+            Assert.Empty(Disk().GetState().OrchestrationCheckpoints); Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         }
         finally
         {
@@ -219,7 +219,7 @@ public sealed class MetadataDurableBatchTests
             .AddDeliver(DelegateModuleFactory.Deliver("destination", failOnCall: _ => true));
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, store, new InMemoryFlowRetryStateStore(),
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), clock, NullLogger<FlowRuntime>.Instance);
-        var result = await runtime.ReleaseCollectedBatchAsync(flow.Id, saved.InstanceId, 1, default);
+        var result = await runtime.ReleaseCollectedBatchAsync(flow.Id, saved.InstanceId, 1, TestContext.Current.CancellationToken);
         Assert.Contains("destination", result.Detail!);
         var frozen = Assert.Single(store.Checkpoints).Batch!;
         Assert.True(frozen.Ready); Assert.Equal(saved.Batch!.DeadlineUtc, frozen.DeadlineUtc);

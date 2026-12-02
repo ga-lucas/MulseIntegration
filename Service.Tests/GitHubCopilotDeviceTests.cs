@@ -33,7 +33,7 @@ public sealed class GitHubCopilotDeviceTests
     public async Task BeginExposesOnlyUserCodeAndUsesPublisherClientIdWithoutSecret()
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var prompt = Assert.IsType<GitHubDevicePrompt>(fixture.Device.Get(fixture.Alice));
         Assert.Equal("ABCD-1234", prompt.UserCode);
         Assert.Equal(fixture.Clock.GetUtcNow().AddMinutes(15), prompt.ExpiresAt);
@@ -50,26 +50,26 @@ public sealed class GitHubCopilotDeviceTests
     public async Task PollHonorsPendingAndSlowDownIntervalsAcrossTabs()
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(0, fixture.Transport.Polls);
         fixture.Clock.Advance(5);
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.Transport.Polls);
         fixture.Clock.Advance(4);
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.Transport.Polls);
         fixture.Clock.Advance(1);
         fixture.Transport.TokenResult = new { error = "slow_down", interval = 12 };
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(fixture.Clock.GetUtcNow().AddSeconds(12), fixture.Device.Get(fixture.Alice)!.NextPollAt);
         fixture.Clock.Advance(11);
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(2, fixture.Transport.Polls);
         fixture.Clock.Advance(1);
         fixture.Transport.TokenResult = new { error = "authorization_pending" };
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(3, fixture.Transport.Polls);
         Assert.Equal(fixture.Clock.GetUtcNow().AddSeconds(12), fixture.Device.Get(fixture.Alice)!.NextPollAt);
     }
@@ -80,12 +80,12 @@ public sealed class GitHubCopilotDeviceTests
         using var fixture = new Fixture();
         fixture.Connect(fixture.Alice, "old-login", "gho_old");
         fixture.Connect(fixture.Bob, "bob", "gho_bob");
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         Assert.Equal("gho_old", fixture.Store.Get(fixture.Alice)!.AccessToken);
         fixture.Transport.TokenResult = new { access_token = "gho_personal", expires_in = 3600, refresh_token = "not-stored" };
         fixture.Clock.Advance(5);
-        Assert.True(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        Assert.True(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         var saved = fixture.Store.Get(fixture.Alice)!;
         Assert.Equal("personal-gh", saved.Login);
         Assert.Equal("gho_personal", saved.AccessToken);
@@ -93,7 +93,7 @@ public sealed class GitHubCopilotDeviceTests
         Assert.Equal("gho_bob", fixture.Store.Get(fixture.Bob)!.AccessToken);
         Assert.Null(fixture.Device.Get(fixture.Alice));
         Assert.DoesNotContain("gho_personal", System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(fixture.Directory, fixture.Alice + ".bin"))));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.Transport.Polls);
         Assert.Equal(1, fixture.Transport.Profiles);
     }
@@ -107,11 +107,11 @@ public sealed class GitHubCopilotDeviceTests
     {
         using var fixture = new Fixture();
         fixture.Connect(fixture.Alice, "old", "gho_old");
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         fixture.Transport.TokenResult = new { error, error_description = "private-device-code and secret response" };
         fixture.Clock.Advance(5);
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, default));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Contains(expected, failure.Message);
         Assert.DoesNotContain("secret response", failure.Message);
         Assert.DoesNotContain("private-device-code", failure.Message);
@@ -124,11 +124,11 @@ public sealed class GitHubCopilotDeviceTests
     public async Task ExpiryAndOwnerMismatchNeverExchangeDeviceCode()
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Bob, id, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Bob, id, TestContext.Current.CancellationToken));
         fixture.Clock.Advance(901);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Null(fixture.Device.Get(fixture.Alice));
         Assert.Equal(0, fixture.Transport.Polls);
     }
@@ -140,8 +140,8 @@ public sealed class GitHubCopilotDeviceTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Transport.BeforeDevice = async () => { started.SetResult(); await release.Task; };
-        var begin = fixture.Device.BeginAsync(fixture.Alice, default);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var begin = fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         fixture.Device.Disconnect(fixture.Alice);
         release.SetResult();
         await Assert.ThrowsAsync<InvalidOperationException>(() => begin);
@@ -155,16 +155,16 @@ public sealed class GitHubCopilotDeviceTests
     public async Task DisconnectOrReconnectDuringProfileFetchFencesLateToken(bool reconnect)
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         fixture.Transport.TokenResult = new { access_token = "gho_late" };
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Transport.BeforeProfile = async () => { started.SetResult(); await release.Task; };
         fixture.Clock.Advance(5);
-        var poll = fixture.Device.PollAsync(fixture.Alice, id, default);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if (reconnect) await fixture.Device.BeginAsync(fixture.Alice, default);
+        var poll = fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        if (reconnect) await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         else fixture.Device.Disconnect(fixture.Alice);
         release.SetResult();
         await Assert.ThrowsAsync<InvalidOperationException>(() => poll);
@@ -177,15 +177,15 @@ public sealed class GitHubCopilotDeviceTests
     public async Task SimultaneousPollsOnlyMakeOneTokenRequest()
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Transport.BeforePoll = async () => { started.SetResult(); await release.Task; };
         fixture.Clock.Advance(5);
-        var first = fixture.Device.PollAsync(fixture.Alice, id, default);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, default));
+        var first = fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(await fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.Transport.Polls);
         release.SetResult();
         Assert.False(await first);
@@ -195,11 +195,11 @@ public sealed class GitHubCopilotDeviceTests
     public async Task NetworkErrorsAreSanitizedAndNotReplayed()
     {
         using var fixture = new Fixture();
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         fixture.Transport.BeforePoll = () => throw new HttpRequestException("private-device-code gh_device_secret");
         fixture.Clock.Advance(5);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, default));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Contains("outbound connectivity", error.Message);
         Assert.DoesNotContain("gh_device_secret", error.Message);
         Assert.Null(fixture.Device.Get(fixture.Alice));
@@ -211,14 +211,14 @@ public sealed class GitHubCopilotDeviceTests
     {
         using var fixture = new Fixture();
         fixture.Transport.VerificationUri = "https://attacker.example/device";
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.BeginAsync(fixture.Alice, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken));
         Assert.Null(fixture.Device.Get(fixture.Alice));
         fixture.Transport.VerificationUri = GitHubCopilotDeviceAuthorization.VerificationUrl;
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         fixture.Clock.Advance(5);
         fixture.Transport.TokenResult = new { access_token = "bad token" };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Device.PollAsync(fixture.Alice, id, TestContext.Current.CancellationToken));
         Assert.Null(fixture.Store.Get(fixture.Alice));
         Assert.Equal(0, fixture.Transport.Profiles);
     }
@@ -239,7 +239,7 @@ public sealed class GitHubCopilotDeviceTests
     {
         using var fixture = new Fixture();
         fixture.Connect(fixture.Alice, "old-login", "gho_old");
-        await fixture.Device.BeginAsync(fixture.Alice, default);
+        await fixture.Device.BeginAsync(fixture.Alice, TestContext.Current.CancellationToken);
         var id = fixture.Device.Get(fixture.Alice)!.AttemptId;
         using var cancellation = new CancellationTokenSource();
         fixture.Transport.TokenResult = new { access_token = "gho_late" };

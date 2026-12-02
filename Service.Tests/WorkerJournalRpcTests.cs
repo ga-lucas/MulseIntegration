@@ -54,8 +54,8 @@ public sealed class WorkerJournalRpcTests
         await client.DisposeAsync();
         await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal(new[] { "Started", "Succeeded" }, (await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").OrderBy(row => row.CreatedUtcTicks).ToArrayAsync()).Select(row => row.State));
-        Assert.NotNull((await db.Executions.SingleAsync()).WorkerAssignment);
+        Assert.Equal(new[] { "Started", "Succeeded" }, (await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").OrderBy(row => row.CreatedUtcTicks).ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken)).Select(row => row.State));
+        Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
     }
 
     [Theory]
@@ -92,11 +92,11 @@ public sealed class WorkerJournalRpcTests
         }
         finally
         {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
         }
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:process" && row.State == "Started").ToArrayAsync());
-        Assert.NotNull((await db.Executions.SingleAsync()).WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:process" && row.State == "Started").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
     }
 
     [Theory]
@@ -119,7 +119,7 @@ public sealed class WorkerJournalRpcTests
         if (variant == "token") await Assert.ThrowsAsync<InvalidDataException>(() => serving);
         else await Assert.ThrowsAsync<InvalidOperationException>(() => serving);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -147,8 +147,8 @@ public sealed class WorkerJournalRpcTests
         if (variant == "identity") await Assert.ThrowsAsync<InvalidOperationException>(() => serving);
         else await Assert.ThrowsAsync<InvalidDataException>(() => serving);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "first").ToArrayAsync());
-        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "invalid").ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "first").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "invalid").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -174,8 +174,8 @@ public sealed class WorkerJournalRpcTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.StageAsync("fetch:source", "Started", null, false, timeout.Token));
         await client.DisposeAsync();
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync());
-        Assert.NotNull((await db.Executions.SingleAsync()).WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
     }
 
     [Theory]
@@ -189,7 +189,7 @@ public sealed class WorkerJournalRpcTests
         Guid assignment;
         using (var db = fixture.Factory.CreateDbContext())
         {
-            var saved = await db.Executions.SingleAsync();
+            var saved = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
             incarnation = saved.WorkerIncarnation!.Value;
             assignment = saved.WorkerAssignment!.Value;
         }
@@ -198,14 +198,14 @@ public sealed class WorkerJournalRpcTests
         var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
         var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
         await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
-        await pair.Journal.RevokeWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, default);
-        var replacement = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, default);
+        await pair.Journal.RevokeWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, TestContext.Current.CancellationToken);
+        var replacement = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<IOException>(() => client.StageAsync("stale", "Started", null, false, timeout.Token));
         await Assert.ThrowsAsync<FlowDurabilityException>(() => serving);
-        await pair.Journal.StageForWorkerAsync(Context(), "current", "Started", null, null, incarnation, replacement, default);
+        await pair.Journal.StageForWorkerAsync(Context(), "current", "Started", null, null, incarnation, replacement, TestContext.Current.CancellationToken);
         using var after = fixture.Factory.CreateDbContext();
-        Assert.Empty(await after.ExecutionEvents.Where(row => row.Stage == "stale").ToArrayAsync());
-        Assert.Single(await after.ExecutionEvents.Where(row => row.Stage == "current").ToArrayAsync());
+        Assert.Empty(await after.ExecutionEvents.Where(row => row.Stage == "stale").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Single(await after.ExecutionEvents.Where(row => row.Stage == "current").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -248,8 +248,8 @@ public sealed class WorkerJournalRpcTests
             await client.DisposeAsync();
         }
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync());
-        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "late" || row.Stage == "other").ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "late" || row.Stage == "other").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -273,11 +273,11 @@ public sealed class WorkerJournalRpcTests
         await Assert.ThrowsAsync<InvalidDataException>(() => serving);
         await client.DisposeAsync();
         using var db = fixture.Factory.CreateDbContext();
-        var execution = await db.Executions.SingleAsync();
+        var execution = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Completed", execution.State);
         Assert.NotNull(execution.WorkerAssignment);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution" && row.State == "Completed").ToArrayAsync());
-        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "late").ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution" && row.State == "Completed").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "late").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -303,10 +303,10 @@ public sealed class WorkerJournalRpcTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.FinishAsync("Completed", "done", timeout.Token));
         await client.DisposeAsync();
         using var db = fixture.Factory.CreateDbContext();
-        var execution = await db.Executions.SingleAsync();
+        var execution = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Completed", execution.State);
         Assert.NotNull(execution.WorkerAssignment);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution" && row.State == "Completed").ToArrayAsync());
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution" && row.State == "Completed").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -316,10 +316,10 @@ public sealed class WorkerJournalRpcTests
         RandomNumberGenerator.Fill(payload);
         await using var source = new MemoryStream(payload, writable: false);
         await using var frame = new MemoryStream();
-        await WorkerPayloadTransfer.WriteAsync(frame, source, payload.Length, default);
+        await WorkerPayloadTransfer.WriteAsync(frame, source, payload.Length, TestContext.Current.CancellationToken);
         frame.Position = 0;
         await using var restored = new MemoryStream();
-        var length = await WorkerPayloadTransfer.ReadAsync(frame, restored, default);
+        var length = await WorkerPayloadTransfer.ReadAsync(frame, restored, TestContext.Current.CancellationToken);
         Assert.Equal(payload.Length, length);
         Assert.Equal(payload, restored.ToArray());
     }
@@ -351,29 +351,28 @@ public sealed class WorkerJournalRpcTests
     {
         await using var empty = new MemoryStream();
         await using var source = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.WriteAsync(empty, source,
-            WorkerPayloadTransfer.MaxPayloadBytes + 1, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.WriteAsync(empty, source, WorkerPayloadTransfer.MaxPayloadBytes + 1, TestContext.Current.CancellationToken));
         Assert.Equal(0, empty.Length);
 
         var invalidHeader = new byte[sizeof(long)];
         BinaryPrimitives.WriteInt64BigEndian(invalidHeader, WorkerPayloadTransfer.MaxPayloadBytes + 1);
         await using var oversized = new MemoryStream(invalidHeader);
         await using var rejected = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.ReadAsync(oversized, rejected, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.ReadAsync(oversized, rejected, TestContext.Current.CancellationToken));
         Assert.Equal(0, rejected.Length);
 
         await using var frame = new MemoryStream();
         await using var payload = new MemoryStream([1, 2, 3, 4]);
-        await WorkerPayloadTransfer.WriteAsync(frame, payload, payload.Length, default);
+        await WorkerPayloadTransfer.WriteAsync(frame, payload, payload.Length, TestContext.Current.CancellationToken);
         var bytes = frame.ToArray();
         bytes[^1] ^= 0xFF;
         await using var corrupted = new MemoryStream(bytes);
         await using var output = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.ReadAsync(corrupted, output, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerPayloadTransfer.ReadAsync(corrupted, output, TestContext.Current.CancellationToken));
 
         await using var truncated = new MemoryStream(bytes[..^1]);
         await using var truncatedOutput = new MemoryStream();
-        await Assert.ThrowsAsync<EndOfStreamException>(() => WorkerPayloadTransfer.ReadAsync(truncated, truncatedOutput, default));
+        await Assert.ThrowsAsync<EndOfStreamException>(() => WorkerPayloadTransfer.ReadAsync(truncated, truncatedOutput, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -382,12 +381,11 @@ public sealed class WorkerJournalRpcTests
         var session = new WorkerJournalSession(new WorkerJournalSessionTests.BlockingJournal(), Flow, Execution, Generation);
         Assert.Throws<ArgumentException>(() => new WorkerJournalRpcServer(session, Token()));
         await using var stream = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerJournalProtocol.WriteAsync(stream,
-            new("stage", WorkerJournalProtocol.Version, 1, Detail: new string('x', WorkerJournalProtocol.MaxFrameBytes)), default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerJournalProtocol.WriteAsync(stream, new("stage", WorkerJournalProtocol.Version, 1, Detail: new string('x', WorkerJournalProtocol.MaxFrameBytes)), TestContext.Current.CancellationToken));
         Assert.Equal(0, stream.Length);
         var oversizedHeader = new byte[] { 0, 1, 0, 1 };
         await using var malformed = new MemoryStream(oversizedHeader);
-        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerJournalProtocol.ReadAsync(malformed, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerJournalProtocol.ReadAsync(malformed, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -398,8 +396,8 @@ public sealed class WorkerJournalRpcTests
         var session = await SessionAsync(pair.Journal);
         var server = new WorkerJournalRpcServer(session, Token());
         await using var first = new MemoryStream();
-        await Assert.ThrowsAsync<EndOfStreamException>(() => server.ServeAsync(first, default));
+        await Assert.ThrowsAsync<EndOfStreamException>(() => server.ServeAsync(first, TestContext.Current.CancellationToken));
         await using var second = new MemoryStream();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => server.ServeAsync(second, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => server.ServeAsync(second, TestContext.Current.CancellationToken));
     }
 }

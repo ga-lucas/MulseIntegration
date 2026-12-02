@@ -16,11 +16,15 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var mapping = Json(new()
         {
-            Kind = "Object", SourcePath = "/customer", TargetPath = "/buyer",
+            Kind = "Object",
+            SourcePath = "/customer",
+            TargetPath = "/buyer",
             Fields = [new() { SourcePath = "/name", TargetPath = "/display" }]
         }, new()
         {
-            Kind = "Array", SourcePath = "/orders", TargetPath = "/invoices",
+            Kind = "Array",
+            SourcePath = "/orders",
+            TargetPath = "/invoices",
             Fields =
             [
                 new() { SourcePath = "/id", TargetPath = "/number" },
@@ -42,10 +46,9 @@ public sealed class ParsedDataMappingTemplateTests
             ]
         });
         const string input = """{"customer":{"name":"Ada"},"orders":[{"id":"A","lines":[{"sku":"x","price":2,"quantity":3},{"sku":"y","price":4,"quantity":2}]},{"id":"B","lines":[]}]}""";
-        var preview = await MapAsync(mapping, input);
+        var preview = await MapAsync(mapping, input, ct: TestContext.Current.CancellationToken);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""[{"buyer":{"display":"Ada"},"invoices":[{"number":"A","items":[{"code":"x","invoice":"A","buyer":"Ada","total":6},{"code":"y","invoice":"A","buyer":"Ada","total":8}]},{"number":"B","items":[]}]}]"""), JsonNode.Parse(preview)));
-        var runtime = await new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule(ParsedDataMappingTests.TransformInvoker()).AugmentAsync(
-            ParsedDataMappingTests.Context, new([ParsedDataMappingTests.Payload(input)]), new() { Settings = new() { ["mappingJson"] = mapping } }, default);
+        var runtime = await new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule(ParsedDataMappingTests.TransformInvoker()).AugmentAsync(ParsedDataMappingTests.Context, new([ParsedDataMappingTests.Payload(input)]), new() { Settings = new() { ["mappingJson"] = mapping } }, TestContext.Current.CancellationToken);
         Assert.Equal(preview, Assert.Single(runtime.Payloads).GetText());
     }
 
@@ -53,18 +56,18 @@ public sealed class ParsedDataMappingTemplateTests
     public void RepeatingScalarItems_AndNullEmptyMissingInputs_HaveExplicitSemantics()
     {
         var field = new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [new() { TargetPath = "/value" }] };
-        Assert.Equal("[{\"rows\":[{\"value\":1},{\"value\":null},{\"value\":true}]}]", ParsedDataMapping.Map(Json(field), "{\"items\":[1,null,true]}"));
-        Assert.Equal("[{\"rows\":[]}]", ParsedDataMapping.Map(Json(field), "{\"items\":[]}"));
-        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{\"items\":null}"));
-        Assert.Contains("must be an array", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"items\":1}")).Message);
-        Assert.Contains("record 1 target /rows", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{}")).Message);
+        Assert.Equal("[{\"rows\":[{\"value\":1},{\"value\":null},{\"value\":true}]}]", ParsedDataMapping.Map(Json(field), "{\"items\":[1,null,true]}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("[{\"rows\":[]}]", ParsedDataMapping.Map(Json(field), "{\"items\":[]}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{\"items\":null}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("must be an array", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"items\":1}", cancellationToken: TestContext.Current.CancellationToken)).Message);
+        Assert.Contains("record 1 target /rows", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{}", cancellationToken: TestContext.Current.CancellationToken)).Message);
         field.Missing = "Omit";
-        Assert.Equal("[{}]", ParsedDataMapping.Map(Json(field), "{}"));
+        Assert.Equal("[{}]", ParsedDataMapping.Map(Json(field), "{}", cancellationToken: TestContext.Current.CancellationToken));
         field.Missing = "Null";
-        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{}"));
+        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{}", cancellationToken: TestContext.Current.CancellationToken));
         field.Kind = "Object";
-        Assert.Equal("[{\"rows\":{\"value\":1}}]", ParsedDataMapping.Map(Json(field), "{\"items\":1}"));
-        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{\"items\":null}"));
+        Assert.Equal("[{\"rows\":{\"value\":1}}]", ParsedDataMapping.Map(Json(field), "{\"items\":1}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("[{\"rows\":null}]", ParsedDataMapping.Map(Json(field), "{\"items\":null}", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -87,12 +90,14 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var mapping = Json(new ParsedDataFieldMap
         {
-            Kind = "Constant", TargetPath = "/matched", ConstantJson = "true",
+            Kind = "Constant",
+            TargetPath = "/matched",
+            ConstantJson = "true",
             Conditions = [new() { SourcePath = "/value", Operator = operation, ValueJson = expected }]
         });
-        Assert.Equal(matches ? "[{\"matched\":true}]" : "[{}]", ParsedDataMapping.Map(mapping, "{\"value\":" + actual + "}"));
-        if (operation != "Missing") Assert.Equal("[{}]", ParsedDataMapping.Map(mapping, "{}"));
-        else Assert.Equal("[{\"matched\":true}]", ParsedDataMapping.Map(mapping, "{}"));
+        Assert.Equal(matches ? "[{\"matched\":true}]" : "[{}]", ParsedDataMapping.Map(mapping, "{\"value\":" + actual + "}", cancellationToken: TestContext.Current.CancellationToken));
+        if (operation != "Missing") Assert.Equal("[{}]", ParsedDataMapping.Map(mapping, "{}", cancellationToken: TestContext.Current.CancellationToken));
+        else Assert.Equal("[{\"matched\":true}]", ParsedDataMapping.Map(mapping, "{}", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -100,21 +105,24 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var field = new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/value", TransformModule = "observed", TransformInputs = [new() { SourcePath = "/absent" }],
+            Kind = "Transform",
+            TargetPath = "/value",
+            TransformModule = "observed",
+            TransformInputs = [new() { SourcePath = "/absent" }],
             Conditions = [new() { SourcePath = "/active", Operator = "Equals", ValueJson = "true" }, new() { SourcePath = "/missing" }],
             TransformChain = [new() { Module = "observed" }]
         };
         var invoker = new RecordingInvoker((_, _) => throw new InvalidOperationException("Skipped branch must not invoke transforms."));
-        Assert.Equal("[{}]", await MapAsync(Json(field), "{\"active\":true}", invoker));
+        Assert.Equal("[{}]", await MapAsync(Json(field), "{\"active\":true}", invoker, TestContext.Current.CancellationToken));
         field.Otherwise = "Null";
-        Assert.Equal("[{\"value\":null}]", await MapAsync(Json(field), "{\"active\":true}", invoker));
+        Assert.Equal("[{\"value\":null}]", await MapAsync(Json(field), "{\"active\":true}", invoker, TestContext.Current.CancellationToken));
         field.Otherwise = "Constant"; field.OtherwiseJson = "{\"fallback\":true}";
-        Assert.Equal("[{\"value\":{\"fallback\":true}}]", await MapAsync(Json(field), "{\"active\":true}", invoker));
+        Assert.Equal("[{\"value\":{\"fallback\":true}}]", await MapAsync(Json(field), "{\"active\":true}", invoker, TestContext.Current.CancellationToken));
         Assert.Equal(0, invoker.Calls);
         field.Kind = "Constant"; field.ConstantJson = "\"chosen\""; field.TransformChain.Clear(); field.ConditionMatch = "Any";
-        Assert.Equal("[{\"value\":\"chosen\"}]", await MapAsync(Json(field), "{\"active\":true}", invoker));
+        Assert.Equal("[{\"value\":\"chosen\"}]", await MapAsync(Json(field), "{\"active\":true}", invoker, TestContext.Current.CancellationToken));
         field.Conditions.Clear();
-        Assert.Equal("[{\"value\":\"chosen\"}]", await MapAsync(Json(field), "{}", invoker));
+        Assert.Equal("[{\"value\":\"chosen\"}]", await MapAsync(Json(field), "{}", invoker, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -122,11 +130,12 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var field = new ParsedDataFieldMap
         {
-            TargetPath = "/v", Conditions = [new() { SourcePath = "/x", Operator = "GreaterThan", ValueJson = "0" }]
+            TargetPath = "/v",
+            Conditions = [new() { SourcePath = "/x", Operator = "GreaterThan", ValueJson = "0" }]
         };
-        Assert.Contains("requires a number", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"x\":true}")).Message);
+        Assert.Contains("requires a number", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"x\":true}", cancellationToken: TestContext.Current.CancellationToken)).Message);
         field.Conditions[0].Operator = "Contains";
-        Assert.Contains("requires string", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"x\":12}")).Message);
+        Assert.Contains("requires string", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(Json(field), "{\"x\":12}", cancellationToken: TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
@@ -134,7 +143,8 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var field = new ParsedDataFieldMap
         {
-            SourcePath = "/name", TargetPath = "/label",
+            SourcePath = "/name",
+            TargetPath = "/label",
             TransformChain =
             [
                 new() { Module = "uppercase-transform" },
@@ -145,14 +155,14 @@ public sealed class ParsedDataMappingTemplateTests
                 }
             ]
         };
-        Assert.Equal("[{\"label\":\"ADA-001-mapped\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\",\"id\":\"001\"}"));
+        Assert.Equal("[{\"label\":\"ADA-001-mapped\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\",\"id\":\"001\"}", ct: TestContext.Current.CancellationToken));
         field.TransformChain.Reverse();
-        Assert.Equal("[{\"label\":\"ADA-001-MAPPED\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\",\"id\":\"001\"}"));
+        Assert.Equal("[{\"label\":\"ADA-001-MAPPED\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\",\"id\":\"001\"}", ct: TestContext.Current.CancellationToken));
         field.Missing = "Omit";
-        Assert.Equal("[{}]", await MapAsync(Json(field), "{\"name\":\"Ada\"}"));
+        Assert.Equal("[{}]", await MapAsync(Json(field), "{\"name\":\"Ada\"}", ct: TestContext.Current.CancellationToken));
         field.Missing = "Null";
-        Assert.Equal("[{\"label\":\"ADA-MAPPED\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\"}"));
-        Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(Json(field), "{}"));
+        Assert.Equal("[{\"label\":\"ADA-MAPPED\"}]", await MapAsync(Json(field), "{\"name\":\"Ada\"}", ct: TestContext.Current.CancellationToken));
+        Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(Json(field), "{}", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -160,9 +170,9 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var field = new ParsedDataFieldMap { SourcePath = "/obj", TargetPath = "/changed", TransformChain = [new() { Module = "observed" }] };
         var invoker = new RecordingInvoker((inputs, _) => { inputs[0]!["x"] = 2; return Task.FromResult(inputs[0]!["x"]); });
-        Assert.Equal("[{\"changed\":2,\"original\":{\"x\":1}}]", await MapAsync(Json(field, new() { SourcePath = "/obj", TargetPath = "/original" }), "{\"obj\":{\"x\":1}}", invoker));
+        Assert.Equal("[{\"changed\":2,\"original\":{\"x\":1}}]", await MapAsync(Json(field, new() { SourcePath = "/obj", TargetPath = "/original" }), "{\"obj\":{\"x\":1}}", invoker, TestContext.Current.CancellationToken));
         invoker = new RecordingInvoker((_, _) => throw new ArgumentException("chain error"));
-        Assert.Equal("chain error", (await Assert.ThrowsAsync<ArgumentException>(() => MapAsync(Json(field), "{\"obj\":null}", invoker))).Message);
+        Assert.Equal("chain error", (await Assert.ThrowsAsync<ArgumentException>(() => MapAsync(Json(field), "{\"obj\":null}", invoker, TestContext.Current.CancellationToken))).Message);
         using var cts = new CancellationTokenSource();
         invoker = new RecordingInvoker((_, _) => { cts.Cancel(); return Task.FromResult<JsonNode?>(null); });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MapAsync(Json(field), "{\"obj\":null}", invoker, cts.Token));
@@ -199,7 +209,7 @@ public sealed class ParsedDataMappingTemplateTests
             current.Fields.Add(child); current = child;
         }
         ParsedDataMapping.ReadMap(Json(root));
-        Assert.Contains("node", ParsedDataMapping.Map(Json(root), "{}"));
+        Assert.Contains("node", ParsedDataMapping.Map(Json(root), "{}", cancellationToken: TestContext.Current.CancellationToken));
         current.Fields.Add(new() { TargetPath = "/tooDeep" });
         Assert.Contains("8 levels", Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(Json(root))).Message);
         root.Fields = Enumerable.Range(0, 256).Select(index => new ParsedDataFieldMap { TargetPath = "/f" + index }).ToList();
@@ -221,7 +231,9 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var field = new ParsedDataFieldMap
         {
-            Kind = "Object", TargetPath = "/obj", Fields = [new() { TargetPath = "/a" }, new() { TargetPath = "/a/b" }]
+            Kind = "Object",
+            TargetPath = "/obj",
+            Fields = [new() { TargetPath = "/a" }, new() { TargetPath = "/a/b" }]
         };
         Assert.Contains("overlapping", Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(Json(field))).Message);
         field.Fields = [new() { TargetPath = string.Concat(Enumerable.Repeat("/x", 31)) }];
@@ -239,10 +251,10 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var mapping = Json(new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows" });
         var input = new JsonObject { ["items"] = new JsonArray(Enumerable.Repeat<JsonNode?>(null, ParsedDataMapping.MaxOperations - 2).ToArray()) };
-        var result = JsonNode.Parse(ParsedDataMapping.Map(mapping, input.ToJsonString()));
+        var result = JsonNode.Parse(ParsedDataMapping.Map(mapping, input.ToJsonString(), cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(ParsedDataMapping.MaxOperations - 2, result![0]!["rows"]!.AsArray().Count);
         input["items"]!.AsArray().Add((JsonNode?)null);
-        Assert.Contains("100000 operations", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(mapping, input.ToJsonString())).Message);
+        Assert.Contains("100000 operations", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(mapping, input.ToJsonString(), cancellationToken: TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
@@ -250,14 +262,15 @@ public sealed class ParsedDataMappingTemplateTests
     {
         var map = new ParsedDataMap
         {
-            RecordPath = "/Orders", Fields = [new()
+            RecordPath = "/Orders",
+            Fields = [new()
             {
                 Kind = "Array", SourcePath = "/Order", TargetPath = "/invoices",
                 Fields = [new() { SourcePath = "/@id", TargetPath = "/id" }, new() { SourcePath = "/Amount", TargetPath = "/total" }]
             }]
         };
         Assert.Equal("[{\"invoices\":[{\"id\":\"1\",\"total\":\"12\"},{\"id\":\"2\",\"total\":\"20\"}]}]",
-            ParsedDataMapping.Map(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions), "<Orders><Order id='1'><Amount>12</Amount></Order><Order id='2'><Amount>20</Amount></Order></Orders>"));
+            ParsedDataMapping.Map(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions), "<Orders><Order id='1'><Amount>12</Amount></Order><Order id='2'><Amount>20</Amount></Order></Orders>", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     private sealed class RecordingInvoker(Func<IReadOnlyList<JsonNode?>, CancellationToken, Task<JsonNode?>> invoke) : IModuleInvoker

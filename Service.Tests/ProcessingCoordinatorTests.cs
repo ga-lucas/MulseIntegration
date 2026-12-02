@@ -33,24 +33,24 @@ public sealed class ProcessingCoordinatorTests : IDisposable
         var active = coordinator.Enter(true);
         var inbound = coordinator.Enter(false);
         Assert.Equal("Running", coordinator.GetStatus().State);
-        var status = await coordinator.SetMaintenanceAsync(true, default);
+        var status = await coordinator.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         Assert.Equal("Draining", status.State);
         Assert.Equal(1, status.ActiveExecutions);
         Assert.Equal(1, status.ActiveAdmissions);
         Assert.Throws<AdmissionRejectedException>(() => coordinator.Enter(true));
         Assert.Throws<AdmissionRejectedException>(() => coordinator.Enter(false));
         Assert.False(coordinator.ForcedCancellation.IsCancellationRequested);
-        var drained = coordinator.WaitForDrainAsync(default);
+        var drained = coordinator.WaitForDrainAsync(TestContext.Current.CancellationToken);
         active.Dispose();
         active.Dispose();
         Assert.False(drained.IsCompleted);
         inbound.Dispose();
-        await drained.WaitAsync(TimeSpan.FromSeconds(2));
+        await drained.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal("Paused", coordinator.GetStatus().State);
         using var restarted = Coordinator(Store(), lifetime);
         Assert.Equal("Paused", restarted.GetStatus().State);
         Assert.True(Store().GetState().MaintenanceRequested);
-        await restarted.SetMaintenanceAsync(false, default);
+        await restarted.SetMaintenanceAsync(false, TestContext.Current.CancellationToken);
         Assert.True(restarted.IsAccepting);
         Assert.False(Store().GetState().MaintenanceRequested);
     }
@@ -61,10 +61,10 @@ public sealed class ProcessingCoordinatorTests : IDisposable
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
-        await pair.Journal.EnqueueAsync("http:orders", "orders", Guid.NewGuid(), IntegrationBatch.Empty, default);
-        await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "retry", StageId = "fetch:f" }, default);
+        await pair.Journal.EnqueueAsync("http:orders", "orders", Guid.NewGuid(), IntegrationBatch.Empty, TestContext.Current.CancellationToken);
+        await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "retry", StageId = "fetch:f" }, TestContext.Current.CancellationToken);
         using var lifetime = new TestLifetime();
-        using (var coordinator = Coordinator(pair.Store, lifetime)) await coordinator.SetMaintenanceAsync(true, default);
+        using (var coordinator = Coordinator(pair.Store, lifetime)) await coordinator.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         var reloaded = fixture.Journal();
         using var restarted = Coordinator(reloaded.Store, lifetime);
         Assert.False(restarted.IsAccepting);
@@ -86,7 +86,7 @@ public sealed class ProcessingCoordinatorTests : IDisposable
         var run = runtime.ExecuteAsync("orders", worker.Token);
         await inner.Started.Task;
         lifetime.StopApplication();
-        var shutdown = coordinator.StoppingAsync(default);
+        var shutdown = coordinator.StoppingAsync(TestContext.Current.CancellationToken);
         worker.Cancel();
         Assert.False(inner.Token.IsCancellationRequested);
         Assert.False(shutdown.IsCompleted);
@@ -108,10 +108,10 @@ public sealed class ProcessingCoordinatorTests : IDisposable
         using var coordinator = Coordinator(Store(), lifetime, seconds: 1);
         var inner = new BlockingRuntime();
         var runtime = new CoordinatedFlowRuntime(inner, coordinator);
-        var run = runtime.ExecuteAsync("orders", default);
+        var run = runtime.ExecuteAsync("orders", TestContext.Current.CancellationToken);
         await inner.Started.Task;
         lifetime.StopApplication();
-        await coordinator.StoppingAsync(default);
+        await coordinator.StoppingAsync(TestContext.Current.CancellationToken);
         Assert.True(coordinator.ForcedCancellation.IsCancellationRequested);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         Assert.Equal("Stopping", coordinator.GetStatus().State);
@@ -128,7 +128,7 @@ public sealed class ProcessingCoordinatorTests : IDisposable
         using var request = new CancellationTokenSource();
         var run = runtime.ExecuteAsync("orders", request.Token);
         await inner.Started.Task;
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => runtime.ReleaseDueBatchAsync("orders", default));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => runtime.ReleaseDueBatchAsync("orders", TestContext.Current.CancellationToken));
         request.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         Assert.Equal(0, coordinator.GetStatus().ActiveExecutions);
@@ -152,11 +152,11 @@ public sealed class ProcessingCoordinatorTests : IDisposable
     public async Task PausePersistenceFailure_FailsClosedUntilRestart()
     {
         var store = Store();
-        await store.SetMaintenanceAsync(false, default);
+        await store.SetMaintenanceAsync(false, TestContext.Current.CancellationToken);
         using var lifetime = new TestLifetime();
         using var coordinator = Coordinator(store, lifetime);
         using var locked = new FileStream(Path.Combine(_directory, "state.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
-        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.SetMaintenanceAsync(true, default));
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.SetMaintenanceAsync(true, TestContext.Current.CancellationToken));
         Assert.Equal("Faulted", coordinator.GetStatus().State);
         Assert.False(coordinator.IsAccepting);
         Assert.Throws<AdmissionRejectedException>(() => coordinator.Enter(true));
@@ -167,7 +167,7 @@ public sealed class ProcessingCoordinatorTests : IDisposable
     {
         using var lifetime = new TestLifetime();
         using var coordinator = Coordinator(Store(), lifetime);
-        await coordinator.SetMaintenanceAsync(true, default);
+        await coordinator.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -179,23 +179,23 @@ public sealed class ProcessingCoordinatorTests : IDisposable
         app.UseExceptionHandler();
         app.MapHttpInboundEndpoints();
         app.MapProcessingEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
-            using var rejected = await http.PostAsync("/api/inbound/orders", new StringContent("must-not-be-accepted"));
+            using var rejected = await http.PostAsync("/api/inbound/orders", new StringContent("must-not-be-accepted"), TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
             Assert.Equal(TimeSpan.FromSeconds(5), rejected.Headers.RetryAfter?.Delta);
             var client = new Mulse.Ui.Services.MulseApiClient(http);
-            var status = await client.GetProcessingAsync(default);
+            var status = await client.GetProcessingAsync(TestContext.Current.CancellationToken);
             Assert.Equal("Paused", status.State);
-            var resumed = await client.SetMaintenanceAsync(false, default);
+            var resumed = await client.SetMaintenanceAsync(false, TestContext.Current.CancellationToken);
             Assert.Equal("Running", resumed.State);
             Assert.False(resumed.MaintenanceRequested);
             Assert.True(coordinator.IsAccepting);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private sealed class RejectRegistry : IHttpInboundRegistry

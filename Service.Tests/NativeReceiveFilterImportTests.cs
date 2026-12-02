@@ -177,9 +177,9 @@ public sealed class NativeReceiveFilterImportTests : IDisposable
         IntegrationBatch Batch(string flag) => new([new("request.xml", BinaryData.FromString("<Request><Value>1</Value></Request>"), "application/xml",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["channel"] = "input", ["group"] = "A", ["messageId"] = "1", [Prefix + "Flag"] = flag })]);
         var module = new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store, TimeProvider.System);
-        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => module.AugmentAsync(new("ctx", "wrong", DateTimeOffset.UtcNow), Batch("false"), step, default));
+        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => module.AugmentAsync(new("ctx", "wrong", DateTimeOffset.UtcNow), Batch("false"), step, TestContext.Current.CancellationToken));
         var context = new FlowExecutionContext("ctx", "right", DateTimeOffset.UtcNow);
-        await module.AugmentAsync(context, Batch("true"), step, default);
+        await module.AugmentAsync(context, Batch("true"), step, TestContext.Current.CancellationToken);
         Assert.NotEqual(FlowExecutionDisposition.Suspended, context.Disposition);
     }
 

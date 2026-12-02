@@ -46,7 +46,7 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         Assert.Empty(definition.SourceSchemas);
         Assert.Empty(definition.TargetSchemas);
         Assert.NotNull(definition.SourceRoot);
-        var output = XDocument.Parse(new XmlMappingEngine(entry.Settings["mappingJson"]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>"));
+        var output = XDocument.Parse(new XmlMappingEngine(entry.Settings["mappingJson"]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("42", output.Root!.Element("Number")!.Value);
     }
 
@@ -136,7 +136,7 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         Assert.Contains(item.Warnings, warning => warning.Contains("xml-parts-render", StringComparison.Ordinal));
         var entry = Assert.Single(RenderDispatchDefinition.Read(result.CasesJson));
         var output = XDocument.Parse(new XmlMappingEngine(entry.Settings["mappingJson"]).Transform(
-            $"<Root xmlns='{aggregate}'><InputMessagePart_0 xmlns=''><Order xmlns='urn:source' code='A'><Id>1</Id></Order></InputMessagePart_0><InputMessagePart_1 xmlns=''><Extra xmlns='urn:extra'><Val>V</Val></Extra></InputMessagePart_1></Root>"));
+            $"<Root xmlns='{aggregate}'><InputMessagePart_0 xmlns=''><Order xmlns='urn:source' code='A'><Id>1</Id></Order></InputMessagePart_0><InputMessagePart_1 xmlns=''><Extra xmlns='urn:extra'><Val>V</Val></Extra></InputMessagePart_1></Root>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("V", output.Root!.Element("Number")!.Value);
         Assert.Equal("A", output.Root.Attribute("code")!.Value);
 
@@ -218,7 +218,7 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         Assert.DoesNotContain("Number", result.CasesJson, StringComparison.Ordinal);
         Assert.Contains("Number", inline.CasesJson, StringComparison.Ordinal);
         var first = cases[0];
-        Assert.Equal("42", XDocument.Parse(new XmlMappingEngine(stored[BizTalkNativeMapChoiceDeriver.StoredName(first.Value)]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>")).Root!.Element("Number")!.Value);
+        Assert.Equal("42", XDocument.Parse(new XmlMappingEngine(stored[BizTalkNativeMapChoiceDeriver.StoredName(first.Value)]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Number")!.Value);
         Assert.All(result.Report.Where(item => item.Status == "Converted"), item => Assert.Contains("Stored as config value 'biztalk-map.OrderToResult-", item.Detail, StringComparison.Ordinal));
         Assert.DoesNotContain(inline.Report, item => item.Detail.Contains("config value", StringComparison.Ordinal));
     }
@@ -241,8 +241,8 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         File.WriteAllText(path, Rules(("Billing", 1, 0, "MapName", "A.Map, Asm"), ("Billing", 1, 0, "HeaderMapName", "B.Map, Asm"), ("Billing", 1, 0, "MapName", ""),
             ("Billing", 1, 0, "GroupID", "Not.A.Map, Asm"), ("Billing", 2, 0, "MapName", "C.Map, Asm")));
 
-        Assert.Equal(["A.Map, Asm", "B.Map, Asm", "C.Map, Asm"], BizTalkRulePolicyAnalyzer.ReadMapNameLiterals(path, null).Select(item => item.Value));
-        var selected = BizTalkRulePolicyAnalyzer.ReadMapNameLiterals(path, new Dictionary<string, string> { ["Billing"] = "2.0" });
+        Assert.Equal(["A.Map, Asm", "B.Map, Asm", "C.Map, Asm"], BizTalkRulePolicyAnalyzer.ReadMapNameLiterals(path, null, TestContext.Current.CancellationToken).Select(item => item.Value));
+        var selected = BizTalkRulePolicyAnalyzer.ReadMapNameLiterals(path, new Dictionary<string, string> { ["Billing"] = "2.0" }, TestContext.Current.CancellationToken);
         Assert.Equal("C.Map, Asm", Assert.Single(selected).Value);
         Assert.Equal("Billing", selected[0].Policy);
     }
@@ -257,15 +257,18 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
 
         var response = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
         {
-            SourcePath = project, AdditionalRulePaths = [rules], GenerateNativeFlow = true, DeriveNativeMapChoices = true
-        }, default);
+            SourcePath = project,
+            AdditionalRulePaths = [rules],
+            GenerateNativeFlow = true,
+            DeriveNativeMapChoices = true
+        }, TestContext.Current.CancellationToken);
 
         Assert.Equal(["Converted", "NoMatchingMap"], response.DerivedMapChoices.OrderBy(item => item.Status, StringComparer.Ordinal).Select(item => item.Status));
         Assert.Single(RenderDispatchDefinition.Read(response.EffectiveMapChoicesJson!));
         Assert.Contains(response.Warnings, warning => warning.Contains("1 of 2 map-name values", StringComparison.Ordinal));
         await Assert.ThrowsAsync<ArgumentException>(() => service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
-        { SourcePath = project, AdditionalRulePaths = [rules], DeriveNativeMapChoices = true }, default));
-        var without = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalRulePaths = [rules], GenerateNativeFlow = true }, default);
+        { SourcePath = project, AdditionalRulePaths = [rules], DeriveNativeMapChoices = true }, TestContext.Current.CancellationToken));
+        var without = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalRulePaths = [rules], GenerateNativeFlow = true }, TestContext.Current.CancellationToken);
         Assert.Empty(without.DerivedMapChoices);
         Assert.Null(without.EffectiveMapChoicesJson);
     }
@@ -434,7 +437,7 @@ public sealed class NativeMapChoiceDerivationTests : IDisposable
         Assert.Equal("urn:target#Result", flat.Value);
         Assert.Contains(result.Report, item => item.Value == "urn:target#Result" && item.Status == "Converted");
         var map = Assert.Single(RenderDispatchDefinition.Read(result.CasesJson), entry => entry.Module == "xml-mapping-render");
-        var mapped = new XmlMappingEngine(map.Settings["mappingJson"]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>");
+        var mapped = new XmlMappingEngine(map.Settings["mappingJson"]).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", TestContext.Current.CancellationToken);
         Assert.Equal("A,42,<&>{'quoted'}", FlatFileSchema.Compile([flat.Settings["schemaText"]]).Render(mapped));
     }
 

@@ -29,23 +29,23 @@ public sealed class ValidationRegistrationTests
                 handled++;
                 return TypedResults.Ok(request.Name);
             });
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
                 using var http = new HttpClient { BaseAddress = new Uri(address) };
-                using var invalid = await http.PostAsJsonAsync("/validation", new ValidationRequest(null));
+                using var invalid = await http.PostAsJsonAsync("/validation", new ValidationRequest(null), cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
-                var problem = await invalid.Content.ReadFromJsonAsync<HttpValidationProblemDetails>();
+                var problem = await invalid.Content.ReadFromJsonAsync<HttpValidationProblemDetails>(cancellationToken: TestContext.Current.CancellationToken);
                 Assert.NotNull(problem);
                 Assert.Contains(nameof(ValidationRequest.Name), problem.Errors.Keys);
                 Assert.Equal(0, handled);
-                using var valid = await http.PostAsJsonAsync("/validation", new ValidationRequest("orders"));
+                using var valid = await http.PostAsJsonAsync("/validation", new ValidationRequest("orders"), cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
-                Assert.Equal("orders", await valid.Content.ReadFromJsonAsync<string>());
+                Assert.Equal("orders", await valid.Content.ReadFromJsonAsync<string>(cancellationToken: TestContext.Current.CancellationToken));
                 Assert.Equal(1, handled);
             }
-            finally { await app.StopAsync(); }
+            finally { await app.StopAsync(TestContext.Current.CancellationToken); }
         }
     }
 

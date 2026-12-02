@@ -59,7 +59,7 @@ public sealed class WorkspaceApiTests
             app.MapWorkspaceEndpoints();
             app.MapFlowEndpoints();
             app.MapModuleEndpoints();
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -84,11 +84,11 @@ public sealed class WorkspaceApiTests
                 Assert.Equal(2, preview.Conflicts.Count);
                 Assert.Contains(preview.Warnings, warning => warning.Contains("original") && warning.Contains("Fetch: fetch"));
                 Assert.True(store.GetState().Pipelines.Single().Enabled);
-                using var badDelete = await http.PostAsJsonAsync("/api/workspace/flows/delete-all", new { Confirmation = "no" });
+                using var badDelete = await http.PostAsJsonAsync("/api/workspace/flows/delete-all", new { Confirmation = "no" }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, badDelete.StatusCode);
-                using var badPassword = await http.PostAsJsonAsync("/api/workspace/restore/preview", request with { Password = "incorrect-password" });
+                using var badPassword = await http.PostAsJsonAsync("/api/workspace/restore/preview", request with { Password = "incorrect-password" }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, badPassword.StatusCode);
-                using var missingConfirmation = await http.PostAsJsonAsync("/api/workspace/restore", request with { Mode = "replace" });
+                using var missingConfirmation = await http.PostAsJsonAsync("/api/workspace/restore", request with { Mode = "replace" }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, missingConfirmation.StatusCode);
                 Assert.Equal(1, await client.DeleteAllFlowsAsync("DELETE ALL FLOWS", CancellationToken.None));
                 Assert.Empty(store.GetState().Pipelines);
@@ -111,17 +111,17 @@ public sealed class WorkspaceApiTests
                 Assert.DoesNotContain(await client.GetModulesAsync(CancellationToken.None), module => module.Id == "lifecycle-test-fetch");
                 var loaded = await client.SetModulePackageEnabledAsync("fixture", true, CancellationToken.None);
                 Assert.True(loaded.IsLoaded);
-                using var noUnloadConfirmation = await http.PatchAsJsonAsync("/api/module-packages/fixture/enabled", new { Enabled = false });
+                using var noUnloadConfirmation = await http.PatchAsJsonAsync("/api/module-packages/fixture/enabled", new { Enabled = false }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, noUnloadConfirmation.StatusCode);
                 await store.UpsertFlowAsync(new PipelineDefinition
                 {
                     Id = "uses-fixture", Enabled = false,
                     Fetches = [new FetchNodeDefinition { Id = "f", Fetch = new ModuleStepDefinition { Module = "lifecycle-test-fetch" } }]
                 }, CancellationToken.None);
-                using var inUse = await http.PatchAsJsonAsync("/api/module-packages/fixture/enabled", new { Enabled = false, Confirmation = "UNLOAD PACKAGE" });
+                using var inUse = await http.PatchAsJsonAsync("/api/module-packages/fixture/enabled", new { Enabled = false, Confirmation = "UNLOAD PACKAGE" }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
-                Assert.Contains("uses-fixture", await inUse.Content.ReadAsStringAsync());
-                using var deleteInUse = await http.DeleteAsync("/api/module-packages/fixture");
+                Assert.Contains("uses-fixture", await inUse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+                using var deleteInUse = await http.DeleteAsync("/api/module-packages/fixture", TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Conflict, deleteInUse.StatusCode);
                 Assert.True(store.GetState().ManagedPackages.Single().Enabled);
                 await store.DeleteFlowAsync("uses-fixture", CancellationToken.None);
@@ -155,10 +155,10 @@ public sealed class WorkspaceApiTests
                 Assert.DoesNotContain("Fetch: lifecycle-test-fetch", (await client.GetFlowAsync("original", CancellationToken.None)).MissingModules!);
                 await store.DeleteFlowAsync("original", CancellationToken.None);
                 await client.SetModulePackageEnabledAsync("fixture", false, CancellationToken.None);
-                using var builtin = await http.PatchAsJsonAsync("/api/module-packages/builtin.core/enabled", new { Enabled = false, Confirmation = "UNLOAD PACKAGE" });
+                using var builtin = await http.PatchAsJsonAsync("/api/module-packages/builtin.core/enabled", new { Enabled = false, Confirmation = "UNLOAD PACKAGE" }, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.Conflict, builtin.StatusCode);
             }
-            finally { await app.StopAsync(); }
+            finally { await app.StopAsync(TestContext.Current.CancellationToken); }
         }
         finally
         {

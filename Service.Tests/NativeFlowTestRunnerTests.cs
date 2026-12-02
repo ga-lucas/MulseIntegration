@@ -36,7 +36,7 @@ public sealed class NativeFlowTestRunnerTests
             new() { Kind = NativeFlowNodeKind.Reply, MessageName = "source" });
         request.Mocks.Add(new("Augment", "unavailable-augment", Payload("<mapped/>")));
         request.Mocks.Add(new("Deliver", "unavailable-destination", null));
-        var result = await NativeFlowTestRunner.RunAsync(request, default);
+        var result = await NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken);
         Assert.Equal("Continue", result.Status);
         Assert.Equal(new[] { "Augment", "Deliver" }, result.Calls.Select(call => call.Kind));
         Assert.Equal("<source/>", Assert.Single(result.Calls[0].Input).Content);
@@ -53,7 +53,7 @@ public sealed class NativeFlowTestRunnerTests
             new() { Kind = NativeFlowNodeKind.Deliver, Module = "sftp-sink", Settings = new() { ["password"] = "hunter2", ["remotePath"] = "/out" },
                 SettingExpressions = new() { ["host"] = new() { Kind = NativeExpressionKind.Variable, Variable = "host" } } });
         request.Mocks.Add(new("Deliver", "sftp-sink", null));
-        var result = await NativeFlowTestRunner.RunAsync(request, default);
+        var result = await NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken);
         var settings = Assert.Single(result.Calls).Settings!;
         Assert.Equal("sftp.example.test", settings["host"]);
         Assert.Equal("/out", settings["remotePath"]);
@@ -70,7 +70,7 @@ public sealed class NativeFlowTestRunnerTests
                 Otherwise = [new() { Kind = NativeFlowNodeKind.Deliver, Module = "other-sink" }] });
         var output = Payload("<after-policy/>"); output.Metadata["route"] = "billing";
         request.Mocks.Add(new("Augment", "policy", output)); request.Mocks.Add(new("Deliver", "billing-sink", null));
-        var result = await NativeFlowTestRunner.RunAsync(request, default);
+        var result = await NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "policy", "billing-sink" }, result.Calls.Select(call => call.Module));
         Assert.Equal("billing", Assert.Single(result.Calls[1].Input).Metadata["route"]);
     }
@@ -79,10 +79,10 @@ public sealed class NativeFlowTestRunnerTests
     public async Task MissingMockAndBlockedDefinitionFailExplicitly()
     {
         var missing = Request(new NativeFlowNode { Kind = NativeFlowNodeKind.Render, Module = "not-loaded" });
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => NativeFlowTestRunner.RunAsync(missing, default));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => NativeFlowTestRunner.RunAsync(missing, TestContext.Current.CancellationToken));
         Assert.Contains("No explicit Render mock", exception.Message);
         var blocked = Request(new NativeFlowNode { Kind = NativeFlowNodeKind.Blocked, BlockReason = "untranslated" });
-        await Assert.ThrowsAsync<NotSupportedException>(() => NativeFlowTestRunner.RunAsync(blocked, default));
+        await Assert.ThrowsAsync<NotSupportedException>(() => NativeFlowTestRunner.RunAsync(blocked, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -92,7 +92,7 @@ public sealed class NativeFlowTestRunnerTests
             new() { Kind = NativeFlowNodeKind.Wait, DurationSeconds = 10 },
             new() { Kind = NativeFlowNodeKind.Deliver, Module = "sink", MessageName = "source" });
         request.Mocks.Add(new("Deliver", "sink", null));
-        var result = await NativeFlowTestRunner.RunAsync(request, default);
+        var result = await NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken);
         Assert.Equal("Suspended", result.Status); Assert.Contains("Native wait", result.SuspensionReason);
         Assert.Empty(result.Calls);
     }
@@ -105,7 +105,7 @@ public sealed class NativeFlowTestRunnerTests
             new() { Kind = NativeFlowNodeKind.Deliver, Module = "sink", MessageName = "source" }) with { AdvanceWaits = true };
         request.Mocks.Add(new("Deliver", "sink", null));
         var started = DateTimeOffset.UtcNow;
-        var result = await NativeFlowTestRunner.RunAsync(request, default);
+        var result = await NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken);
         Assert.True(DateTimeOffset.UtcNow - started < TimeSpan.FromMinutes(1));
         Assert.Equal("Continue", result.Status); Assert.Equal(1, result.WaitResumes);
         Assert.Equal("sink", Assert.Single(result.Calls).Module);
@@ -116,8 +116,8 @@ public sealed class NativeFlowTestRunnerTests
     {
         var request = Request(new NativeFlowNode { Kind = NativeFlowNodeKind.Augment, Module = "module" });
         request.Mocks.Add(new("Augment", "module", Payload("<a/>"))); request.Mocks.Add(new("Augment", "module", Payload("<b/>")));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowTestRunner.RunAsync(request, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowTestRunner.RunAsync(request with { Input = Payload(new string('x', 1_000_001)), Mocks = [] }, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowTestRunner.RunAsync(request, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeFlowTestRunner.RunAsync(request with { Input = Payload(new string('x', 1_000_001)), Mocks = [] }, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -127,16 +127,16 @@ public sealed class NativeFlowTestRunnerTests
         builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         builder.Services.AddProblemDetails(); builder.Services.AddExceptionHandler<ApiExceptionHandler>(); ApiTestValidation.Register(builder.Services);
         builder.Services.AddSingleton<IFlowDesignService>(_ => throw new InvalidOperationException("Isolated native test must not use flow design services."));
-        await using var app = builder.Build(); app.UseExceptionHandler(); app.MapDesignerEndpoints(); await app.StartAsync();
+        await using var app = builder.Build(); app.UseExceptionHandler(); app.MapDesignerEndpoints(); await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
             var request = Request(new() { Kind = NativeFlowNodeKind.Receive, Channel = "input", MessageName = "source" },
                 new() { Kind = NativeFlowNodeKind.Deliver, Module = "no-real-module", MessageName = "source" });
             request.Mocks.Add(new("Deliver", "no-real-module", null));
-            using var response = await client.PostAsJsonAsync("/api/flow-designer/native/test", request);
-            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-            var result = await response.Content.ReadFromJsonAsync<NativeFlowTestResponse>();
+            using var response = await client.PostAsJsonAsync("/api/flow-designer/native/test", request, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var result = await response.Content.ReadFromJsonAsync<NativeFlowTestResponse>(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("no-real-module", Assert.Single(result!.Calls).Module);
             Assert.Equal("<source/>", Assert.Single(Assert.Single(result.Calls).Input).Content);
             await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(client)).BuildServiceProvider();
@@ -156,7 +156,7 @@ public sealed class NativeFlowTestRunnerTests
             Assert.Contains("Test status: Continue", routeHtml); Assert.Contains("route: billing", routeHtml); Assert.Contains("Deliver: billing-sink", routeHtml);
             Assert.DoesNotContain("status-banner error", routeHtml);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     public sealed class TestMetadataEditorHost : NativeFlowTestEditor

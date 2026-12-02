@@ -46,8 +46,8 @@ public sealed class BizTalkOrchestrationScaffoldTests
             var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
             foreach (var argument in new[] { "build", project, "--verbosity", "quiet", "--disable-build-servers" }) start.ArgumentList.Add(argument);
             using var process = Process.Start(start)!;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+            var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             try
             {
@@ -56,7 +56,7 @@ public sealed class BizTalkOrchestrationScaffoldTests
             catch (OperationCanceledException)
             {
                 process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
+                await process.WaitForExitAsync(TestContext.Current.CancellationToken);
                 throw;
             }
             Assert.True(process.ExitCode == 0, await stdout + await stderr);

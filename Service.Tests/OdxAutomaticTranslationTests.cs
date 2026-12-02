@@ -29,7 +29,7 @@ public sealed class OdxAutomaticTranslationTests
     {
         var frame = Frame(); frame.Variables["count"] = 1;
         frame.Variables["msg"] = JsonNode.Parse("{\"Config\":{\"Enabled\":true,\"Kind\":\"A\"}}");
-        Assert.Equal(expected, await OdxExpressionCompiler.CompileCondition(expression)(frame.Program.Roots[0], frame, default));
+        Assert.Equal(expected, await OdxExpressionCompiler.CompileCondition(expression)(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -39,9 +39,9 @@ public sealed class OdxAutomaticTranslationTests
         frame.Messages["msg"] = new([new("input", BinaryData.FromString("<Input/>"), "application/xml", new Dictionary<string, string>
         { ["Example.Properties.Target"] = "ftp://example.invalid/path", ["Another.Properties.Target"] = "wrong" })]);
         var condition = OdxExpressionCompiler.CompileCondition("System.Text.RegularExpressions.Regex.IsMatch(msg(Example.Properties.Target), pattern)");
-        Assert.True(await condition(frame.Program.Roots[0], frame, default));
+        Assert.True(await condition(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
         frame.Messages["msg"] = IntegrationBatch.Empty;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => condition(frame.Program.Roots[0], frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => condition(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -49,12 +49,12 @@ public sealed class OdxAutomaticTranslationTests
     {
         var frame = Frame(); frame.Variables["count"] = -12; frame.Variables["flag"] = true; frame.Variables["text"] = "";
         var node = frame.Program.Roots[0];
-        await OdxExpressionCompiler.CompileStatements("text = count.ToString() + flag.ToString();")(node, frame, default);
+        await OdxExpressionCompiler.CompileStatements("text = count.ToString() + flag.ToString();")(node, frame, TestContext.Current.CancellationToken);
         Assert.Equal("-12True", frame.Variables["text"]!.GetValue<string>());
         frame.Variables["count"] = new JsonObject();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("text = count.ToString();")(node, frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("text = count.ToString();")(node, frame, TestContext.Current.CancellationToken));
         frame.Variables["count"] = null;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("text = count.ToString();")(node, frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("text = count.ToString();")(node, frame, TestContext.Current.CancellationToken));
         Assert.Throws<NotSupportedException>(() => OdxExpressionCompiler.CompileStatements("text = count.ToString(\"D2\");"));
     }
 
@@ -63,7 +63,7 @@ public sealed class OdxAutomaticTranslationTests
     {
         var frame = Frame(); frame.Variables["input"] = new string('a', 25000) + "!";
         var condition = OdxExpressionCompiler.CompileCondition("Regex.IsMatch(input, \"^(a+)+$\")");
-        await Assert.ThrowsAsync<System.Text.RegularExpressions.RegexMatchTimeoutException>(() => condition(frame.Program.Roots[0], frame, default));
+        await Assert.ThrowsAsync<System.Text.RegularExpressions.RegexMatchTimeoutException>(() => condition(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public sealed class OdxAutomaticTranslationTests
         var frame = Frame(); frame.Variables["count"] = 0; frame.Variables["text"] = "";
         frame.Variables["facts"] = JsonNode.Parse("{\"Count\":0}");
         var activity = OdxExpressionCompiler.CompileStatements("count = 1; count++; count += 3; count--; text = \"C\" + count; facts.Count = count;");
-        await activity(frame.Program.Roots[0], frame, default);
+        await activity(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken);
         Assert.Equal(4, frame.Variables["count"]!.GetValue<int>()); Assert.Equal("C4", frame.Variables["text"]!.GetValue<string>());
         Assert.Equal(4, frame.Variables["facts"]!["Count"]!.GetValue<int>());
         Assert.Throws<NotSupportedException>(() => OdxExpressionCompiler.CompileStatements("count = 99; System.IO.File.Delete(\"never\");"));
@@ -98,11 +98,11 @@ public sealed class OdxAutomaticTranslationTests
     public async Task InvalidTypesMissingVariablesAndOverflowAreExplicit_NotFalseOrSilentDefaults()
     {
         var frame = Frame(); frame.Variables["count"] = int.MaxValue; frame.Variables["text"] = "1";
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("unknown == null")(frame.Program.Roots[0], frame, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("count == text")(frame.Program.Roots[0], frame, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("count")(frame.Program.Roots[0], frame, default));
-        await Assert.ThrowsAsync<OverflowException>(() => OdxExpressionCompiler.CompileStatements("count++;")(frame.Program.Roots[0], frame, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("undeclared = 1;")(frame.Program.Roots[0], frame, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("unknown == null")(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("count == text")(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileCondition("count")(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<OverflowException>(() => OdxExpressionCompiler.CompileStatements("count++;")(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => OdxExpressionCompiler.CompileStatements("undeclared = 1;")(frame.Program.Roots[0], frame, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public sealed class OdxAutomaticTranslationTests
         var translated = OdxAutomaticBindings.Compile(program); translated.EnsureComplete();
         var frame = Frame(program); frame.Variables["count"] = 42; frame.Variables["text"] = "";
         var entry = program.Roots[0].Children[0];
-        await new OdxProgramExecutor().ExecuteAsync(program, entry, translated.Bindings, frame, default);
+        await new OdxProgramExecutor().ExecuteAsync(program, entry, translated.Bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(3, frame.Variables["count"]!.GetValue<int>()); Assert.Equal("first", frame.Variables["text"]!.GetValue<string>());
         Assert.Equal(8, translated.Diagnostics.Count(diagnostic => diagnostic.Status == "Translated"));
     }
@@ -139,7 +139,7 @@ public sealed class OdxAutomaticTranslationTests
         Assert.Equal(4, translated.Diagnostics.Count(diagnostic => diagnostic.Status == "RequiresBinding"));
         Assert.Throws<NotSupportedException>(translated.EnsureComplete);
         var frame = Frame(program); frame.Variables["count"] = 0;
-        await Assert.ThrowsAsync<NotSupportedException>(() => new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0].Children[0], translated.Bindings, frame, default));
+        await Assert.ThrowsAsync<NotSupportedException>(() => new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0].Children[0], translated.Bindings, frame, TestContext.Current.CancellationToken));
         Assert.Equal(0, frame.Variables["count"]!.GetValue<int>());
     }
 
@@ -158,7 +158,7 @@ public sealed class OdxAutomaticTranslationTests
         Assert.Equal(0, invoked);
         Assert.Equal(3, compilation.Diagnostics.Count(diagnostic => diagnostic.Status == "RequiresBinding"));
         var frame = Frame(program); frame.Variables["count"] = 0;
-        await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0].Children[0], compilation.Bindings, frame, default);
+        await new OdxProgramExecutor().ExecuteAsync(program, program.Roots[0].Children[0], compilation.Bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(2, invoked); Assert.Equal(5, frame.Variables["count"]!.GetValue<int>());
     }
 
@@ -195,7 +195,7 @@ public sealed class OdxAutomaticTranslationTests
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, new InMemoryFlowOrchestrationStateStore(), new InMemoryFlowRetryStateStore(),
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         var output = JsonNode.Parse(Assert.Single(Assert.Single(delivered).Payloads).GetText())!;
         Assert.Equal(3, output["Count"]!.GetValue<int>()); Assert.Equal("accepted", output["Status"]!.GetValue<string>());
     }

@@ -105,13 +105,13 @@ public sealed class OidcSessionTests
         });
         app.MapPost("/test-signout", () => Results.SignOut(new AuthenticationProperties { RedirectUri = "/" },
             [CookieAuthenticationDefaults.AuthenticationScheme, OpenIdConnectDefaults.AuthenticationScheme]));
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var handler = new HttpClientHandler { AllowAutoRedirect = false };
             using var client = new HttpClient(handler) { BaseAddress = new Uri(address) };
-            using var login = await client.GetAsync("/");
+            using var login = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
             Assert.Equal("/auth", login.Headers.Location!.AbsolutePath);
             var loginQuery = QueryHelpers.ParseQuery(login.Headers.Location.Query);
@@ -119,11 +119,11 @@ public sealed class OidcSessionTests
             Assert.Equal("code", loginQuery["response_type"].ToString());
             Assert.Equal("S256", loginQuery["code_challenge_method"].ToString());
 
-            using var signin = await client.GetAsync("/test-signin");
+            using var signin = await client.GetAsync("/test-signin", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, signin.StatusCode);
-            using var beforeLogout = await client.GetAsync("/");
+            using var beforeLogout = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, beforeLogout.StatusCode);
-            using var logout = await client.PostAsync("/test-signout", null);
+            using var logout = await client.PostAsync("/test-signout", null, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
             Assert.Equal("/logout", logout.Headers.Location!.AbsolutePath);
             var query = QueryHelpers.ParseQuery(logout.Headers.Location.Query);
@@ -132,13 +132,13 @@ public sealed class OidcSessionTests
             Assert.Equal(hasIdToken ? "test-id-token" : "", idTokenHint.ToString());
             Assert.Equal(new Uri(client.BaseAddress!, "/signout-callback-oidc").AbsoluteUri,
                 query["post_logout_redirect_uri"].ToString());
-            using var afterLogout = await client.GetAsync("/");
+            using var afterLogout = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Redirect, afterLogout.StatusCode);
             Assert.Equal("/auth", afterLogout.Headers.Location!.AbsolutePath);
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 }

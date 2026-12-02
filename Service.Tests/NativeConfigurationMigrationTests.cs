@@ -143,8 +143,8 @@ public sealed class NativeConfigurationMigrationTests : IDisposable
         var helper = Path.Combine(_directory, "Settings.cs");
         var request = new AnalyzeBizTalkSolutionRequest { SourcePath = Path.Combine(_directory, "Example.btproj"), GenerateNativeFlow = native,
             NativeHostConfigurationPath = Path.Combine(_directory, "host.config"), NativeConfigurationHelperPaths = Enumerable.Repeat(helper, count).ToArray() };
-        if (valid) Assert.Single((await new BizTalkImportService().AnalyzeAsync(request, default)).FlowCandidates);
-        else Assert.Contains("Native configuration snapshots", (await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(request, default))).Message);
+        if (valid) Assert.Single((await new BizTalkImportService().AnalyzeAsync(request, TestContext.Current.CancellationToken)).FlowCandidates);
+        else Assert.Contains("Native configuration snapshots", (await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(request, TestContext.Current.CancellationToken))).Message);
     }
 
     [Fact]
@@ -178,8 +178,8 @@ public sealed class NativeConfigurationMigrationTests : IDisposable
         IFlowOrchestrationStateStore Store() => new FlowOrchestrationStateStore(new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(_directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance));
         var input = new IntegrationBatch([new("request.xml", BinaryData.FromString("<r/>"), "application/xml", new Dictionary<string, string> { ["group"] = "A", ["messageId"] = "1", ["channel"] = "in" })]);
         var context = new FlowExecutionContext("config", "first", clock.Now);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, input, step, default);
-        var saved = Assert.Single(await Store().GetAllAsync("config", default));
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(context, input, step, TestContext.Current.CancellationToken);
+        var saved = Assert.Single(await Store().GetAllAsync("config", TestContext.Current.CancellationToken));
         var identity = Guid.ParseExact(saved.InstanceId, "N").ToString("D");
         Assert.Equal(identity, saved.Native!.State.Variables["before"].Value);
         Assert.Equal("  literal-pattern  ", saved.Native.State.Variables["smtp"].Value);
@@ -187,9 +187,9 @@ public sealed class NativeConfigurationMigrationTests : IDisposable
         clock.Now += TimeSpan.FromSeconds(1);
         var resumed = new FlowExecutionContext("config", "second", clock.Now);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.Equal(identity, Assert.Single(resumed.CapturedResponses).Metadata["native-id"]);
-        Assert.Equal(identity, Assert.Single(await Store().GetAllAsync("config", default)).Native!.State.Variables["after"].Value);
+        Assert.Equal(identity, Assert.Single(await Store().GetAllAsync("config", TestContext.Current.CancellationToken)).Native!.State.Variables["after"].Value);
         Assert.False(input.Payloads[0].Metadata.ContainsKey("native-id"));
     }
 

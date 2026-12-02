@@ -128,7 +128,7 @@ public sealed class NativeDateTimeTests
         var input = new IntegrationBatch([new("one.json", BinaryData.FromString("{}"), "application/json",
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);
         var first = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await module.AugmentAsync(first, input, step, default);
+        await module.AugmentAsync(first, input, step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
         var saved = store.Checkpoints.Single().Native!;
         Assert.Equal(clock.Now.AddMinutes(2), saved.DeadlineUtc);
@@ -138,7 +138,7 @@ public sealed class NativeDateTimeTests
         clock.Now = clock.Now.AddMinutes(2);
         var second = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
         second.SetOrchestrationInstance("resume", first.OrchestrationCorrelationKey!, "native:resume", true);
-        await module.AugmentAsync(second, IntegrationBatch.Empty, step, default);
+        await module.AugmentAsync(second, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.NotEqual(FlowExecutionDisposition.Suspended, second.Disposition);
         Assert.NotNull(second.PendingCheckpointCompletion);
     }

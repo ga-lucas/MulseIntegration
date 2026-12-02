@@ -85,7 +85,7 @@ public sealed class NativeDeliverRetryTests
         var (module, store, step) = Setup(new() { Attempts = 2, IntervalSeconds = 30 }, deliveries, clock);
 
         var first = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await module.AugmentAsync(first, Input(), step, default);
+        await module.AugmentAsync(first, Input(), step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
         Assert.Equal(1, deliveries.Calls);
         Assert.Equal(clock.Now.AddSeconds(30), store.Checkpoints.Single().Native!.DeadlineUtc);
@@ -111,7 +111,7 @@ public sealed class NativeDeliverRetryTests
         var (module, _, step) = Setup(new() { Attempts = 1, IntervalSeconds = 0 }, deliveries, clock);
 
         var first = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await module.AugmentAsync(first, Input(), step, default);
+        await module.AugmentAsync(first, Input(), step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
 
         await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Resume(module, step, clock, first));
@@ -126,7 +126,7 @@ public sealed class NativeDeliverRetryTests
         var (module, _, step) = Setup(new() { Attempts = 3, IntervalSeconds = 0 }, deliveries, clock);
 
         var context = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, default));
+        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, TestContext.Current.CancellationToken));
         Assert.Equal(1, deliveries.Calls);
     }
 
@@ -138,7 +138,7 @@ public sealed class NativeDeliverRetryTests
         var (module, _, step) = Setup(new() { Attempts = 3, IntervalSeconds = 0, RetryAmbiguous = true }, deliveries, clock);
 
         var first = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await module.AugmentAsync(first, Input(), step, default);
+        await module.AugmentAsync(first, Input(), step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
         Assert.Contains("ambiguous", first.SuspensionReason ?? "", StringComparison.Ordinal);
 
@@ -155,7 +155,7 @@ public sealed class NativeDeliverRetryTests
         var (module, _, step) = Setup(null, deliveries, clock);
 
         var context = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, default));
+        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, TestContext.Current.CancellationToken));
         Assert.Equal(1, deliveries.Calls);
     }
 
@@ -200,7 +200,7 @@ public sealed class NativeDeliverRetryTests
         var dropping = new TcpListener(IPAddress.Loopback, 0); dropping.Start();
         try
         {
-            var accepted = Task.Run(async () => { using var client = await dropping.AcceptTcpClientAsync(); });
+            var accepted = Task.Run(async () => { using var client = await dropping.AcceptTcpClientAsync(); }, TestContext.Current.CancellationToken);
             var failure = await Record.ExceptionAsync(() => Send($"http://127.0.0.1:{((IPEndPoint)dropping.LocalEndpoint).Port}/"));
             await accepted;
             Assert.NotNull(failure);

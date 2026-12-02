@@ -43,23 +43,23 @@ public sealed class ManualBatchReleaseApiUiTests
             Augments = [new() { Module = "durable-batch-augment", Settings = new() { ["collectorId"] = "invoices", ["metadataKey"] = "group", ["targetCount"] = "10" } }],
             Deliveries = [new() { Render = new() { Module = "render" }, Delivers = [new() { Deliver = new() { Module = "destination" } }] }]
         };
-        var definitions = new FlowDefinitionService(store, catalog); await definitions.CreateAsync(pipeline, default);
+        var definitions = new FlowDefinitionService(store, catalog); await definitions.CreateAsync(pipeline, TestContext.Current.CancellationToken);
         var runtime = new FlowRuntime(definitions, catalog, checkpoints, retries, new ConfigValueResolver(store), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        await runtime.ExecuteAsync(pipeline.Id, default);
+        await runtime.ExecuteAsync(pipeline.Id, TestContext.Current.CancellationToken);
         var selected = Assert.Single(store.GetState().OrchestrationCheckpoints);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         builder.Services.AddProblemDetails(); builder.Services.AddExceptionHandler<ApiExceptionHandler>(); ApiTestValidation.Register(builder.Services);
         builder.Services.AddSingleton<IFlowDefinitionService>(definitions); builder.Services.AddSingleton<IModuleCatalog>(catalog);
         builder.Services.AddSingleton<IRuntimeConfigurationStore>(store); builder.Services.AddSingleton<IFlowRuntime>(runtime);
-        await using var app = builder.Build(); app.UseExceptionHandler(); app.MapFlowEndpoints(); await app.StartAsync();
+        await using var app = builder.Build(); app.UseExceptionHandler(); app.MapFlowEndpoints(); await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
             var client = new MulseApiClient(http);
-            using var unconfirmed = await http.PostAsJsonAsync($"/api/flows/batches/batches/{selected.InstanceId}/release", new { ConfirmInstanceId = "wrong", ExpectedPayloadCount = 1 });
+            using var unconfirmed = await http.PostAsJsonAsync($"/api/flows/batches/batches/{selected.InstanceId}/release", new { ConfirmInstanceId = "wrong", ExpectedPayloadCount = 1 }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, unconfirmed.StatusCode); Assert.Empty(delivered);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, TestContext.Current.CancellationToken));
             Assert.False(Assert.Single(store.GetState().OrchestrationCheckpoints).Batch!.Ready);
             await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(client).BuildServiceProvider();
             await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -77,12 +77,12 @@ public sealed class ManualBatchReleaseApiUiTests
             {
                 Assert.True(Assert.Single(store.GetState().OrchestrationCheckpoints).Batch!.Ready);
                 Assert.DoesNotContain("Release collected batch...", result);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
-                Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), default))!.Outcome);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
+                Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), TestContext.Current.CancellationToken))!.Outcome);
             }
             Assert.Single(delivered); Assert.Empty(store.GetState().OrchestrationCheckpoints); Assert.Equal(1, fetches);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     public sealed class ConfirmationHost : FlowCheckpoints

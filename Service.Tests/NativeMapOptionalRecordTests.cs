@@ -40,10 +40,10 @@ public sealed class NativeMapOptionalRecordTests
     {
         var conversion = Convert(Map(Direct(1, "Order/Note", "Result/Meta/Note"), Constant("Result/Meta/Origin", "svc")));
         var engine = new XmlMappingEngine(conversion.MappingJson);
-        var without = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'/>")).Root!;
+        var without = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'/>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("svc", without.Element(Ns + "Meta")!.Element(Ns + "Origin")!.Value);
         Assert.Null(without.Element(Ns + "Meta")!.Element(Ns + "Note"));
-        var with = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'><Note>n</Note></Order>")).Root!;
+        var with = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("n", with.Element(Ns + "Meta")!.Element(Ns + "Note")!.Value);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("always created", StringComparison.Ordinal));
     }
@@ -53,10 +53,10 @@ public sealed class NativeMapOptionalRecordTests
     {
         var conversion = Convert(Map(Direct(1, "Order/Note", "Result/Meta/Note")));
         var engine = new XmlMappingEngine(conversion.MappingJson);
-        var without = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'/>")).Root!;
+        var without = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'/>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.NotNull(without.Element(Ns + "Meta"));
         Assert.Null(without.Element(Ns + "Meta")!.Element(Ns + "Note"));
-        var with = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'><Note>n</Note></Order>")).Root!;
+        var with = XDocument.Parse(engine.Transform("<Order xmlns='urn:opt'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("n", with.Element(Ns + "Meta")!.Element(Ns + "Note")!.Value);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("always created", StringComparison.Ordinal));
     }

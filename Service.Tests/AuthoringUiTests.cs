@@ -38,7 +38,7 @@ public sealed class AuthoringUiTests
         {
             captured++; return Task.FromResult(JsonSerializer.Serialize(Draft(), Json));
         }, (proposal, errors) => { received = proposal; Assert.Empty(errors); return Task.CompletedTask; });
-        var response = await client.GetResponseAsync([new(ChatRole.User, "Explain"), new(ChatRole.Assistant, "A flow"), new(ChatRole.User, "Rename")]);
+        var response = await client.GetResponseAsync([new(ChatRole.User, "Explain"), new(ChatRole.Assistant, "A flow"), new(ChatRole.User, "Rename")], cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(1, captured);
         Assert.Equal("Review the proposal", response.Text);
         Assert.NotNull(received);
@@ -61,7 +61,7 @@ public sealed class AuthoringUiTests
         using var http = new HttpClient(handler) { BaseAddress = new("http://localhost") };
         using var client = new AuthoringChatClient(new MulseApiClient(http), () => Task.FromResult(JsonSerializer.Serialize(Draft(), Json)),
             (_, _) => Task.CompletedTask, consent);
-        await client.GetResponseAsync([new(ChatRole.User, "Explain")]);
+        await client.GetResponseAsync([new(ChatRole.User, "Explain")], cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(consent, handler.ChatRequest!.IncludeEnvironmentSettings);
     }
 
@@ -74,7 +74,7 @@ public sealed class AuthoringUiTests
             (_, _) => Task.CompletedTask);
         var messages = Enumerable.Range(0, 20).Select(index => new ChatMessage(index % 2 == 0 ? ChatRole.User : ChatRole.Assistant, $"Turn {index}"))
             .Append(new ChatMessage(ChatRole.User, "Current request"));
-        await client.GetResponseAsync(messages);
+        await client.GetResponseAsync(messages, cancellationToken: TestContext.Current.CancellationToken);
         var request = Assert.IsType<AiAuthoringRequestViewModel>(handler.ChatRequest);
         Assert.Equal("Current request", request.Message);
         Assert.Equal(Enumerable.Range(8, 12).Select(index => $"Turn {index}"), request.History.Select(message => message.Text));

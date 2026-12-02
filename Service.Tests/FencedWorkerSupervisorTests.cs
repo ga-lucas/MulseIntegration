@@ -20,36 +20,36 @@ public sealed class FencedWorkerSupervisorTests
         var pair = fixture.Journal();
         var context = Context();
         var independent = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, TestContext.Current.CancellationToken);
         var workers = new Dictionary<string, FakeWorker>();
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (flow, _) => Task.FromResult<IWorkerProcess>(workers[flow] = new FakeWorker()));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
-        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, default);
-        Assert.Equal("Running", (await supervisor.EnsureStartedAsync(context.FlowId, default)).State);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.ReleaseJournalAsync(context.FlowId, status.Generation!, session, default));
-        await pair.Journal.EnqueueConfirmedAsync("flow-link:orders", Guid.NewGuid(), Batch("input"), default);
-        await session.ClaimAsync(status.Generation!, "flow-link:orders", context, default);
-        await session.PrepareDeliveryIntentAsync(status.Generation!, context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default);
-        await session.DeliveryStateAsync(status.Generation!, context, "delivery:0:deliver:0", "InFlight", default);
-        await supervisor.StopAsync(context.FlowId, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        Assert.Equal("Running", (await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken)).State);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.ReleaseJournalAsync(context.FlowId, status.Generation!, session, TestContext.Current.CancellationToken));
+        await pair.Journal.EnqueueConfirmedAsync("flow-link:orders", Guid.NewGuid(), Batch("input"), TestContext.Current.CancellationToken);
+        await session.ClaimAsync(status.Generation!, "flow-link:orders", context, TestContext.Current.CancellationToken);
+        await session.PrepareDeliveryIntentAsync(status.Generation!, context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), TestContext.Current.CancellationToken);
+        await session.DeliveryStateAsync(status.Generation!, context, "delivery:0:deliver:0", "InFlight", TestContext.Current.CancellationToken);
+        await supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken);
         Assert.True(workers[context.FlowId].HasExited);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, default));
-        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, TestContext.Current.CancellationToken));
+        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, TestContext.Current.CancellationToken);
         using var db = fixture.Factory.CreateDbContext();
-        var order = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId);
-        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == independent.ExecutionId);
+        var order = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
+        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == independent.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Held", order.State);
         Assert.Null(order.WorkerAssignment);
         Assert.Null(order.WorkerIncarnation);
         Assert.Equal("Running", invoice.State);
         Assert.NotNull(invoice.WorkerAssignment);
-        Assert.Equal("Unknown", (await db.Deliveries.SingleAsync()).State);
-        Assert.Equal("Held", (await db.Messages.SingleAsync()).State);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+        Assert.Equal("Unknown", (await db.Deliveries.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Equal("Held", (await db.Messages.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("Stopped", supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State);
     }
 
@@ -60,28 +60,28 @@ public sealed class FencedWorkerSupervisorTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var worker = new FakeWorker { FailDispose = true };
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(worker));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
-        await session.FinishAsync(status.Generation!, context, "Completed", null, default);
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, default));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        await session.FinishAsync(status.Generation!, context, "Completed", null, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken));
         using (var db = fixture.Factory.CreateDbContext())
         {
-            var saved = await db.Executions.SingleAsync();
+            var saved = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("Completed", saved.State);
             Assert.NotNull(saved.WorkerAssignment);
         }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken));
         worker.FailDispose = false;
-        await supervisor.StopAsync(context.FlowId, default);
+        await supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken);
         using var after = fixture.Factory.CreateDbContext();
-        var completed = await after.Executions.SingleAsync();
+        var completed = await after.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Completed", completed.State);
         Assert.Null(completed.WorkerAssignment);
-        Assert.Empty(await after.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+        Assert.Empty(await after.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -91,23 +91,23 @@ public sealed class FencedWorkerSupervisorTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var worker = new FakeWorker();
         var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(worker));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, default));
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken));
         Assert.True(worker.HasExited);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken));
         var restarted = fixture.Journal();
-        var retained = await restarted.Journal.RecoverAsync(default);
+        var retained = await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
         Assert.Equal((context.FlowId, context.ExecutionId), Assert.Single(retained));
         using var db = fixture.Factory.CreateDbContext();
-        Assert.NotNull((await db.Executions.SingleAsync()).WorkerAssignment);
+        Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
     }
 
@@ -118,24 +118,24 @@ public sealed class FencedWorkerSupervisorTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var worker = new FakeWorker();
         var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(worker));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, default));
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken));
         var restarted = fixture.Journal();
         using var db = fixture.Factory.CreateDbContext();
-        var saved = await db.Executions.SingleAsync();
+        var saved = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Held", saved.State);
         Assert.Null(saved.WorkerAssignment);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
-        Assert.True(await restarted.Journal.IsBlockedAsync(context.FlowId, default));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.True(await restarted.Journal.IsBlockedAsync(context.FlowId, TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
     }
 
@@ -147,29 +147,29 @@ public sealed class FencedWorkerSupervisorTests
         var pair = fixture.Journal();
         var context = Context();
         var independent = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, TestContext.Current.CancellationToken);
         var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(new FakeWorker()));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, default);
-        await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
-        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, TestContext.Current.CancellationToken);
+        await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
         fixture.Failure.OnExecutionEventWrite = _ => Task.FromException(new IOException("Simulated recovery write failure."));
-        try { await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, default)); }
+        try { await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken)); }
         finally { fixture.Failure.OnExecutionEventWrite = null; }
         using (var db = fixture.Factory.CreateDbContext())
         {
-            var saved = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId);
+            var saved = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("Running", saved.State);
             Assert.NotNull(saved.WorkerAssignment);
-            Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+            Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         }
         Assert.Equal("Held", supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State);
-        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, default);
+        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
         using var after = fixture.Factory.CreateDbContext();
-        Assert.Contains(await after.ExecutionEvents.ToArrayAsync(), row => row.Stage == "fetch:independent");
+        Assert.Contains(await after.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage == "fetch:independent");
     }
 
     [Theory]
@@ -181,25 +181,25 @@ public sealed class FencedWorkerSupervisorTests
             using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
             var pair = fixture.Journal();
             var context = Context();
-            await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+            await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
             var worker = new FakeWorker();
             await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
                 (_, _) => Task.FromResult<IWorkerProcess>(worker));
-            var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
+            var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
             using var cancellation = new CancellationTokenSource();
             fixture.CommitFailure.OnCommitted = () => { if (cancel) cancellation.Cancel(); else worker.Exit(); };
             if (cancel)
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, cancellation.Token));
             else
-                await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken));
             fixture.CommitFailure.OnCommitted = null;
             Assert.True(worker.HasExited);
             Assert.Equal("Backoff", Assert.Single(supervisor.GetStatuses()).State);
             using var db = fixture.Factory.CreateDbContext();
-            var saved = await db.Executions.SingleAsync();
+            var saved = await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("Held", saved.State);
             Assert.Null(saved.WorkerAssignment);
-            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         }
     }
 
@@ -210,12 +210,12 @@ public sealed class FencedWorkerSupervisorTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var worker = new FakeWorker();
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(worker));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Failure.OnExecutionEventWrite = async cancellationToken =>
@@ -223,18 +223,18 @@ public sealed class FencedWorkerSupervisorTests
             entered.TrySetResult();
             await release.Task.WaitAsync(cancellationToken);
         };
-        var write = session.StageAsync(status.Generation!, context, "fetch:source", "Started", null, null, default);
+        var write = session.StageAsync(status.Generation!, context, "fetch:source", "Started", null, null, TestContext.Current.CancellationToken);
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var stop = supervisor.StopAsync(context.FlowId, default);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var stop = supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken);
             Assert.True(worker.HasExited);
             Assert.False(stop.IsCompleted);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, TestContext.Current.CancellationToken));
             fixture.Failure.OnExecutionEventWrite = null;
             release.TrySetResult();
-            await write.WaitAsync(TimeSpan.FromSeconds(5));
-            await stop.WaitAsync(TimeSpan.FromSeconds(5));
+            await write.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await stop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -242,10 +242,10 @@ public sealed class FencedWorkerSupervisorTests
             release.TrySetResult();
         }
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal("Held", (await db.Executions.SingleAsync()).State);
-        Assert.Null((await db.Executions.SingleAsync()).WorkerAssignment);
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync());
-        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync());
+        Assert.Equal("Held", (await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Null((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -255,20 +255,20 @@ public sealed class FencedWorkerSupervisorTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(new FakeWorker()));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
         const string stage = "delivery:0:deliver:0";
-        await session.PrepareDeliveryIntentAsync(status.Generation!, context, stage, new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default);
-        await session.DeliveryStateAsync(status.Generation!, context, stage, "Unknown", default);
-        await session.FinishAsync(status.Generation!, context, "Completed", null, default);
-        await supervisor.StopAsync(context.FlowId, default);
+        await session.PrepareDeliveryIntentAsync(status.Generation!, context, stage, new() { Deliver = new() { Module = "deliver" } }, Batch("input"), TestContext.Current.CancellationToken);
+        await session.DeliveryStateAsync(status.Generation!, context, stage, "Unknown", TestContext.Current.CancellationToken);
+        await session.FinishAsync(status.Generation!, context, "Completed", null, TestContext.Current.CancellationToken);
+        await supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal("Held", (await db.Executions.SingleAsync()).State);
-        Assert.Equal("Unknown", (await db.Deliveries.SingleAsync()).State);
-        Assert.Null((await db.Executions.SingleAsync()).WorkerAssignment);
+        Assert.Equal("Held", (await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Equal("Unknown", (await db.Deliveries.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Null((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
     }
 
     [Theory]
@@ -279,18 +279,18 @@ public sealed class FencedWorkerSupervisorTests
         var pair = fixture.Journal();
         var context = Context();
         var independent = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, TestContext.Current.CancellationToken);
         var dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
             OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
         var assembly = typeof(Mulse.FlowWorker.Program).Assembly.Location;
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => await WorkerProcess.StartAsync(flow, dotnet, assembly, TimeSpan.FromSeconds(10), token));
-        var status = await supervisor.EnsureStartedAsync(context.FlowId, default);
-        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, default);
-        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, default);
-        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, default);
-        await session.StageAsync(status.Generation!, context, "fetch:source", "Started", null, null, default);
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, TestContext.Current.CancellationToken);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
+        await session.StageAsync(status.Generation!, context, "fetch:source", "Started", null, null, TestContext.Current.CancellationToken);
         using var process = Process.GetProcessById(status.ProcessId!.Value);
         process.Kill(entireProcessTree: true);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -298,17 +298,17 @@ public sealed class FencedWorkerSupervisorTests
         while (supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State is "Running" or "Draining")
             await Task.Delay(20, timeout.Token);
         Assert.Equal("Backoff", supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, default));
-        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, default);
-        Assert.Equal(otherStatus.Generation, (await supervisor.EnsureStartedAsync(independent.FlowId, default)).Generation);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, TestContext.Current.CancellationToken));
+        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, TestContext.Current.CancellationToken);
+        Assert.Equal(otherStatus.Generation, (await supervisor.EnsureStartedAsync(independent.FlowId, TestContext.Current.CancellationToken)).Generation);
         using var db = fixture.Factory.CreateDbContext();
-        var order = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId);
-        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == independent.ExecutionId);
+        var order = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
+        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == independent.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("Held", order.State);
         Assert.Null(order.WorkerAssignment);
         Assert.Equal("Running", invoice.State);
         Assert.NotNull(invoice.WorkerAssignment);
-        Assert.Contains(await db.ExecutionEvents.ToArrayAsync(), row => row.Stage == "fetch:independent");
+        Assert.Contains(await db.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage == "fetch:independent");
     }
 
     private sealed class FakeWorker : IWorkerProcess

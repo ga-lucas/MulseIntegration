@@ -129,7 +129,7 @@ public sealed class AiAuthoringChatTests
             var json = context.Split("FLOW_DRAFT:\n", 2)[1].Split("\nMODULE_CATALOG:", 2)[0];
             return Envelope(JsonNode.Parse(json)!);
         });
-        var result = await service.ChatAsync(new("Explain", DraftJson(), IncludeEnvironmentSettings: consent), default);
+        var result = await service.ChatAsync(new("Explain", DraftJson(), IncludeEnvironmentSettings: consent), TestContext.Current.CancellationToken);
         var sent = string.Join("\n", client.Received.Select(message => message.Text));
         Assert.Equal(consent, sent.Contains("internal.example", StringComparison.Ordinal));
         Assert.DoesNotContain("hunter2", sent);

@@ -53,7 +53,7 @@ public sealed class NativeMapCumulativeTests
 
     private static NativeMapConversion Convert(string map) => BizTalkNativeMapConverter.Convert(map, [SourceXsd], [TargetXsd]);
     private static string Message(string map) => Assert.Throws<ArgumentException>(() => Convert(map)).Message;
-    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input)).Root!;
+    private static XElement Run(NativeMapConversion conversion) => XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
 
     [Theory]
     [InlineData(324, "6")]

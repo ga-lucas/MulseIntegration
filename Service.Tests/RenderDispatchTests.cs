@@ -39,15 +39,15 @@ public sealed class RenderDispatchTests
             }, Options)
         } };
         var first = Payload("first", "map"); var second = Payload("second", "pass"); var third = Payload("third", "map");
-        var result = await module.RenderAsync(Context, new([first, second, third]), step, default);
+        var result = await module.RenderAsync(Context, new([first, second, third]), step, TestContext.Current.CancellationToken);
         Assert.Equal(3, result.Count);
         Assert.Equal(new[] { "first.xml", "second", "third.xml" }, result.Payloads.Select(payload => payload.Name));
         Assert.Equal("42", XDocument.Parse(result.Payloads[0].GetText()).Descendants(XName.Get("Number", "urn:target")).Single().Value);
         Assert.Equal(new[] { "second" }, calls);
         calls.Clear();
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, new([second, Payload("unknown", "MAP")]), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context, new([second, Payload("unknown", "MAP")]), step, TestContext.Current.CancellationToken));
         Assert.Empty(calls);
-        Assert.Empty((await module.RenderAsync(Context, IntegrationBatch.Empty, step, default)).Payloads);
+        Assert.Empty((await module.RenderAsync(Context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken)).Payloads);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.RenderAsync(Context, new([first]), step, new CancellationToken(true)));
     }
 

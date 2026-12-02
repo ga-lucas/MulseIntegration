@@ -26,6 +26,7 @@
     <ProjectReference Include="..\Mulse.ServiceDefaults\Mulse.ServiceDefaults.csproj" />
     <ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
     <ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
+    <ProjectReference Include="..\Mulse.FlowWorker\Mulse.FlowWorker.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Mulse.CompatibilityPack\Mulse.CompatibilityPack.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.Sqlite\Mulse.Persistence.Sqlite.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.SqlServer\Mulse.Persistence.SqlServer.csproj" />
@@ -35,4 +36,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Service.Tests" />
   </ItemGroup>
+
+  <Target Name="PublishFlowWorkerArtifacts" AfterTargets="Publish">
+    <MSBuild Projects="..\Mulse.FlowWorker\Mulse.FlowWorker.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)flow-worker/;SelfContained=$(SelfContained);RuntimeIdentifier=$(RuntimeIdentifier);PublishSingleFile=false" />
+  </Target>
 </Project>

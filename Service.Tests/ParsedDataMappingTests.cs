@@ -20,15 +20,15 @@ public sealed class ParsedDataMappingTests
     [Fact]
     public void Discovery_UnionsRowsAndFindsNestedAndHeaderlessFieldsWithoutSavingValues()
     {
-        var result = ParsedDataMapping.Inspect("""[{"id":1,"a/b":{"~x":null},"items":[{"sku":"x"}]},{"later":true}]""", "Auto", "");
+        var result = ParsedDataMapping.Inspect("""[{"id":1,"a/b":{"~x":null},"items":[{"sku":"x"}]},{"later":true}]""", "Auto", "", TestContext.Current.CancellationToken);
         Assert.Equal(2, result.RecordCount);
         Assert.Contains("/later", result.Fields);
         Assert.Contains("/a~1b/~0x", result.Fields);
         Assert.Contains("/items", result.Fields);
         Assert.Contains("/items/0/sku", result.Fields);
-        Assert.Contains("/0", ParsedDataMapping.Inspect("""[["id",12,true],["next",null,false]]""", "Json", "").Fields);
-        Assert.Equal(0, ParsedDataMapping.Inspect("[]", "Json", "").RecordCount);
-        Assert.Contains("", ParsedDataMapping.Inspect("null", "Json", "").Fields);
+        Assert.Contains("/0", ParsedDataMapping.Inspect("""[["id",12,true],["next",null,false]]""", "Json", "", TestContext.Current.CancellationToken).Fields);
+        Assert.Equal(0, ParsedDataMapping.Inspect("[]", "Json", "", TestContext.Current.CancellationToken).RecordCount);
+        Assert.Contains("", ParsedDataMapping.Inspect("null", "Json", "", TestContext.Current.CancellationToken).Fields);
     }
 
     [Fact]
@@ -38,7 +38,7 @@ public sealed class ParsedDataMappingTests
             new() { SourcePath = "/amount", TargetPath = "/amount" }, new() { SourcePath = "/active", TargetPath = "/active" },
             new() { SourcePath = "/blank", TargetPath = "/blank" }, new() { SourcePath = "/nil", TargetPath = "/nil" },
             new() { SourcePath = "/items", TargetPath = "/items" }, new() { SourcePath = "/a~1b/~0name", TargetPath = "/out~1name" });
-        var output = JsonNode.Parse(ParsedDataMapping.Map(json, """[{"id":"00123","amount":12.5,"active":true,"blank":"","nil":null,"items":[{"sku":"x"}],"a/b":{"~name":"exact"}}]"""))![0]!;
+        var output = JsonNode.Parse(ParsedDataMapping.Map(json, """[{"id":"00123","amount":12.5,"active":true,"blank":"","nil":null,"items":[{"sku":"x"}],"a/b":{"~name":"exact"}}]""", cancellationToken: TestContext.Current.CancellationToken))![0]!;
         Assert.Equal("00123", output["order"]!["id"]!.GetValue<string>());
         Assert.Equal(12.5m, output["amount"]!.GetValue<decimal>());
         Assert.True(output["active"]!.GetValue<bool>());
@@ -53,13 +53,13 @@ public sealed class ParsedDataMappingTests
     public void MissingValues_AreExplicitAndDifferentFromPresentNull()
     {
         var fields = new ParsedDataFieldMap[] { new() { SourcePath = "/absent", TargetPath = "/value" } };
-        Assert.Contains("record 1", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(MapJson(fields), "{}")).Message);
+        Assert.Contains("record 1", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(MapJson(fields), "{}", cancellationToken: TestContext.Current.CancellationToken)).Message);
         fields[0].Missing = "Omit";
-        Assert.Equal("[{}]", ParsedDataMapping.Map(MapJson(fields), "{}"));
+        Assert.Equal("[{}]", ParsedDataMapping.Map(MapJson(fields), "{}", cancellationToken: TestContext.Current.CancellationToken));
         fields[0].Missing = "Null";
-        Assert.Equal("[{\"value\":null}]", ParsedDataMapping.Map(MapJson(fields), "{}"));
+        Assert.Equal("[{\"value\":null}]", ParsedDataMapping.Map(MapJson(fields), "{}", cancellationToken: TestContext.Current.CancellationToken));
         fields[0].Missing = "Error";
-        Assert.Equal("[{\"value\":null}]", ParsedDataMapping.Map(MapJson(fields), "{\"absent\":null}"));
+        Assert.Equal("[{\"value\":null}]", ParsedDataMapping.Map(MapJson(fields), "{\"absent\":null}", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -67,10 +67,10 @@ public sealed class ParsedDataMappingTests
     {
         var map = new ParsedDataMap { RecordPath = "/data/rows", Fields = [new() { SourcePath = "", TargetPath = "/value" }, new() { Kind = "Constant", TargetPath = "/tag", ConstantJson = "true" }] };
         var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
-        Assert.Equal("[{\"value\":1,\"tag\":true},{\"value\":null,\"tag\":true}]", ParsedDataMapping.Map(json, "{\"data\":{\"rows\":[1,null]}}"));
-        Assert.Equal("[]", ParsedDataMapping.Map(json, "{\"data\":{\"rows\":[]}}"));
-        Assert.Contains("not found", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(json, "{}")).Message);
-        Assert.Equal("[{\"text\":\"plain parsed text\"}]", ParsedDataMapping.Map(MapJson(new ParsedDataFieldMap { TargetPath = "/text" }), "plain parsed text", "Text"));
+        Assert.Equal("[{\"value\":1,\"tag\":true},{\"value\":null,\"tag\":true}]", ParsedDataMapping.Map(json, "{\"data\":{\"rows\":[1,null]}}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("[]", ParsedDataMapping.Map(json, "{\"data\":{\"rows\":[]}}", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("not found", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(json, "{}", cancellationToken: TestContext.Current.CancellationToken)).Message);
+        Assert.Equal("[{\"text\":\"plain parsed text\"}]", ParsedDataMapping.Map(MapJson(new ParsedDataFieldMap { TargetPath = "/text" }), "plain parsed text", "Text", cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -78,19 +78,19 @@ public sealed class ParsedDataMappingTests
     {
         const string xml = "<x:Orders xmlns:x='urn:orders'><x:Order id='1'><x:Amount>12</x:Amount></x:Order><x:Order id='2'><x:Amount>20</x:Amount></x:Order></x:Orders>";
         var path = "/{urn:orders}Orders/{urn:orders}Order";
-        var inspection = ParsedDataMapping.Inspect(xml, "Auto", path);
+        var inspection = ParsedDataMapping.Inspect(xml, "Auto", path, TestContext.Current.CancellationToken);
         Assert.Equal(2, inspection.RecordCount);
         Assert.Contains("/@id", inspection.Fields);
         Assert.Contains("/{urn:orders}Amount", inspection.Fields);
         var map = new ParsedDataMap { RecordPath = path, Fields = [new() { SourcePath = "/@id", TargetPath = "/id" }, new() { SourcePath = "/{urn:orders}Amount", TargetPath = "/amount" }] };
         var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
-        var result = ParsedDataMapping.Map(json, xml);
+        var result = ParsedDataMapping.Map(json, xml, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("[{\"id\":\"1\",\"amount\":\"12\"},{\"id\":\"2\",\"amount\":\"20\"}]", result);
-        Assert.Equal(result, ParsedDataMapping.Map(json, inspection.ParsedData, "Json"));
+        Assert.Equal(result, ParsedDataMapping.Map(json, inspection.ParsedData, "Json", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("\"x\"", ParsedDataMapping.Normalize("<r xmlns='u'>x</r>")!["{u}r"]!.ToJsonString());
         Assert.Equal("  ", ParsedDataMapping.Normalize("<r>  </r>")!["r"]!.GetValue<string>());
         Assert.Equal("  ", ParsedDataMapping.Normalize("<r id='x'>  </r>")!["r"]!["#text"]!.GetValue<string>());
-        Assert.Contains("DTD", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Normalize("<!DOCTYPE x SYSTEM 'file:///not-read'><x/>" )).Message);
+        Assert.Contains("DTD", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Normalize("<!DOCTYPE x SYSTEM 'file:///not-read'><x/>")).Message);
     }
 
     [Theory]
@@ -118,13 +118,13 @@ public sealed class ParsedDataMappingTests
         Assert.Throws<ArgumentException>(() => ParsedDataMapping.Normalize(new string('x', 1_000_001), "Text"));
         var sample = new JsonObject();
         for (var index = 0; index < 256; index++) sample[index.ToString()] = index;
-        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Inspect(sample.ToJsonString(), "Json", ""));
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Inspect(sample.ToJsonString(), "Json", "", TestContext.Current.CancellationToken));
         var fields = Enumerable.Range(0, 257).Select(index => new ParsedDataFieldMap { TargetPath = "/v" + index }).ToArray();
         Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(MapJson(fields)));
         using var cts = new CancellationTokenSource(); cts.Cancel();
         Assert.Throws<OperationCanceledException>(() => ParsedDataMapping.Map(MapJson(new ParsedDataFieldMap { TargetPath = "/v" }), "{}", cancellationToken: cts.Token));
         var large = JsonSerializer.Serialize(new string('x', 900_000));
-        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(MapJson(Enumerable.Range(0, 5).Select(index => new ParsedDataFieldMap { TargetPath = "/v" + index }).ToArray()), large));
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(MapJson(Enumerable.Range(0, 5).Select(index => new ParsedDataFieldMap { TargetPath = "/v" + index }).ToArray()), large, cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -132,19 +132,19 @@ public sealed class ParsedDataMappingTests
     {
         var mapping = MapJson(new[] { "aaa", "b", "c", "d", "e" }.Select(name => new ParsedDataFieldMap { SourcePath = "/v", TargetPath = "/" + name }).ToArray());
         var input = new JsonObject { ["v"] = new string('x', 799_992) };
-        Assert.Equal(4_000_000, ParsedDataMapping.Map(mapping, input.ToJsonString()).Length);
+        Assert.Equal(4_000_000, ParsedDataMapping.Map(mapping, input.ToJsonString(), cancellationToken: TestContext.Current.CancellationToken).Length);
         input["v"] = new string('x', 799_993);
-        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(mapping, input.ToJsonString()));
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(mapping, input.ToJsonString(), cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task FlatFileParser_MapsAllPayloadsWithoutASecondSource()
     {
         var parser = new Mulse.CompatibilityPack.FlatFileParseModule();
-        var parsed = await parser.ParseAsync(Context, new([Payload("Id,Amount\n001,12"), Payload("Id,Amount\n002,20")]), new(), default);
+        var parsed = await parser.ParseAsync(Context, new([Payload("Id,Amount\n001,12"), Payload("Id,Amount\n002,20")]), new(), TestContext.Current.CancellationToken);
         var mapping = new ParsedDataMap { RecordPath = "/records", Fields = [new() { SourcePath = "/Id", TargetPath = "/Identifier" }] };
         var step = new ModuleStepDefinition { Settings = new() { ["mappingJson"] = JsonSerializer.Serialize(mapping, ParsedDataMapping.JsonOptions) } };
-        var result = await new ParsedDataMapAugmentModule().AugmentAsync(Context, parsed, step, default);
+        var result = await new ParsedDataMapAugmentModule().AugmentAsync(Context, parsed, step, TestContext.Current.CancellationToken);
         Assert.Equal(2, result.Count);
         Assert.Equal("001", JsonNode.Parse(result.Payloads[0].GetText())![0]!["Identifier"]!.GetValue<string>());
         Assert.Equal("002", JsonNode.Parse(result.Payloads[1].GetText())![0]!["Identifier"]!.GetValue<string>());
@@ -160,24 +160,28 @@ public sealed class ParsedDataMappingTests
     {
         var mapping = MapJson(new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/name", TransformModule = "concat-transform", TransformSettings = new() { ["separator"] = "-" },
+            Kind = "Transform",
+            TargetPath = "/name",
+            TransformModule = "concat-transform",
+            TransformSettings = new() { ["separator"] = "-" },
             TransformInputs = [new() { SourcePath = "/first" }, new() { Kind = "Constant", ConstantJson = "\"fixed\"" }, new() { SourcePath = "/last" }]
         }, new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/total", TransformModule = "multiply-transform",
+            Kind = "Transform",
+            TargetPath = "/total",
+            TransformModule = "multiply-transform",
             TransformInputs = [new() { SourcePath = "/amount" }, new() { Kind = "Constant", ConstantJson = "2" }]
         });
         const string input = """[{"first":"A","last":"B","amount":12.5},{"first":"C","last":"D","amount":3}]""";
         var invoker = TransformInvoker();
-        var preview = await ParsedDataMapping.MapAsync(mapping, input, moduleInvoker: invoker, context: Context);
+        var preview = await ParsedDataMapping.MapAsync(mapping, input, moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken);
         var unrelated = Payload("{}", "other");
-        var runtime = await new ParsedDataMapAugmentModule(invoker).AugmentAsync(Context, new([Payload(input), unrelated]),
-            new() { Settings = new() { ["mappingJson"] = mapping, ["sourceId"] = "sheet" } }, default);
+        var runtime = await new ParsedDataMapAugmentModule(invoker).AugmentAsync(Context, new([Payload(input), unrelated]), new() { Settings = new() { ["mappingJson"] = mapping, ["sourceId"] = "sheet" } }, TestContext.Current.CancellationToken);
         Assert.Equal("""[{"name":"A-fixed-B","total":25.0},{"name":"C-fixed-D","total":6}]""", preview);
         Assert.Equal(preview, runtime.Payloads[0].GetText());
         Assert.Equal("kept", runtime.Payloads[0].Metadata["correlationId"]);
         Assert.Same(unrelated, runtime.Payloads[1]);
-        Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(mapping, input));
+        Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(mapping, input, cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -189,12 +193,15 @@ public sealed class ParsedDataMappingTests
         services.AddSingleton<IRuntimeConfigurationStore>(new FakeRuntimeConfigurationStore(new RuntimeMulseState()));
         await using var provider = services.BuildServiceProvider();
         var catalog = provider.GetRequiredService<IModuleCatalog>();
-        await using var lease = await catalog.LeaseOrchestrationAugmentAsync("parsed-data-map-augment", default);
+        await using var lease = await catalog.LeaseOrchestrationAugmentAsync("parsed-data-map-augment", TestContext.Current.CancellationToken);
         var mapping = MapJson(new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/value", TransformModule = "uppercase-transform", TransformInputs = [new() { SourcePath = "/name" }]
+            Kind = "Transform",
+            TargetPath = "/value",
+            TransformModule = "uppercase-transform",
+            TransformInputs = [new() { SourcePath = "/name" }]
         });
-        var output = await lease.Module.AugmentAsync(Context, new([Payload("{\"name\":\"Ada\"}")]), new() { Settings = new() { ["mappingJson"] = mapping } }, default);
+        var output = await lease.Module.AugmentAsync(Context, new([Payload("{\"name\":\"Ada\"}")]), new() { Settings = new() { ["mappingJson"] = mapping } }, TestContext.Current.CancellationToken);
         Assert.Equal("[{\"value\":\"ADA\"}]", Assert.Single(output.Payloads).GetText());
     }
 
@@ -203,19 +210,21 @@ public sealed class ParsedDataMappingTests
     {
         var field = new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/value", TransformModule = "observed",
+            Kind = "Transform",
+            TargetPath = "/value",
+            TransformModule = "observed",
             TransformInputs = [new() { SourcePath = "/absent" }]
         };
         var calls = 0;
         var invoker = new ObservedInvoker((inputs, _) => { calls++; return Task.FromResult(inputs[0]); });
-        Assert.Contains("record 1", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context))).Message);
+        Assert.Contains("record 1", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
         field.Missing = "Omit";
-        Assert.Equal("[{}]", await ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context));
+        Assert.Equal("[{}]", await ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(0, calls);
         field.Missing = "Null";
-        Assert.Equal("[{\"value\":null}]", await ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context));
+        Assert.Equal("[{\"value\":null}]", await ParsedDataMapping.MapAsync(MapJson(field), "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
         field.Missing = "Error";
-        Assert.Equal("[{\"value\":null}]", await ParsedDataMapping.MapAsync(MapJson(field), "{\"absent\":null}", moduleInvoker: invoker, context: Context));
+        Assert.Equal("[{\"value\":null}]", await ParsedDataMapping.MapAsync(MapJson(field), "{\"absent\":null}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(2, calls);
     }
 
@@ -239,7 +248,10 @@ public sealed class ParsedDataMappingTests
     {
         var field = new ParsedDataFieldMap
         {
-            Kind = "Transform", TargetPath = "/changed", TransformModule = "observed", TransformInputs = [new()]
+            Kind = "Transform",
+            TargetPath = "/changed",
+            TransformModule = "observed",
+            TransformInputs = [new()]
         };
         var mapping = MapJson(field, new() { SourcePath = "/value", TargetPath = "/original" });
         var invoker = new ObservedInvoker((inputs, _) =>
@@ -247,11 +259,11 @@ public sealed class ParsedDataMappingTests
             inputs[0]!["value"] = 2;
             return Task.FromResult(inputs[0]!["value"]);
         });
-        Assert.Equal("[{\"changed\":2,\"original\":1}]", await ParsedDataMapping.MapAsync(mapping, "{\"value\":1}", moduleInvoker: invoker, context: Context));
+        Assert.Equal("[{\"changed\":2,\"original\":1}]", await ParsedDataMapping.MapAsync(mapping, "{\"value\":1}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
         invoker = new ObservedInvoker((_, _) => throw new ArgumentException("transform failed"));
-        Assert.Equal("transform failed", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context))).Message);
+        Assert.Equal("transform failed", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
         invoker = new ObservedInvoker((_, _) => Task.FromResult<JsonNode?>(JsonValue.Create(new string('x', 4_000_000))));
-        Assert.Contains("4000000", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context))).Message);
+        Assert.Contains("4000000", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
         using var cts = new CancellationTokenSource();
         invoker = new ObservedInvoker(async (_, token) => { cts.Cancel(); await Task.Delay(1, token); return null; });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ParsedDataMapping.MapAsync(mapping, "{}", cancellationToken: cts.Token, moduleInvoker: invoker, context: Context));
@@ -278,18 +290,19 @@ public sealed class ParsedDataMappingTests
         var service = new FlowDefinitionService(store, catalog);
         var flow = new PipelineDefinition
         {
-            Id = "mapped", Fetches = [new() { Id = "fetch", Fetch = new() { Module = "file-system-fetch" } }],
+            Id = "mapped",
+            Fetches = [new() { Id = "fetch", Fetch = new() { Module = "file-system-fetch" } }],
             Parses = [new() { Id = "primary", FetchNodeIds = ["fetch"], Parse = new() { Module = "json-parse" } }],
             Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["sourceId"] = sourceId } }],
             Deliveries = [new() { Render = new() { Module = "json-render" }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
         };
         if (sourceId == "removed")
         {
-            var error = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateAsync(flow, default));
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateAsync(flow, TestContext.Current.CancellationToken));
             Assert.Contains("missing source", error.Message);
             Assert.Empty(store.GetState().Pipelines);
         }
-        else Assert.Equal("mapped", (await service.CreateAsync(flow, default)).Id);
+        else Assert.Equal("mapped", (await service.CreateAsync(flow, TestContext.Current.CancellationToken)).Id);
     }
 
     [Theory]
@@ -299,18 +312,18 @@ public sealed class ParsedDataMappingTests
     {
         var workbookStep = new ModuleStepDefinition { Settings = new() { ["format"] = format, ["sheetName"] = "Orders" } };
         var input = new IntegrationBatch([Payload("""[{"Order.Id":"00123","Amount":12.5,"Active":true}]""")]);
-        var workbook = await new ExcelRenderModule().RenderAsync(Context, input, workbookStep, default);
-        var parsed = await new ExcelParseModule().ParseAsync(Context, workbook, workbookStep, default);
+        var workbook = await new ExcelRenderModule().RenderAsync(Context, input, workbookStep, TestContext.Current.CancellationToken);
+        var parsed = await new ExcelParseModule().ParseAsync(Context, workbook, workbookStep, TestContext.Current.CancellationToken);
         var mapping = MapJson(new() { SourcePath = "/Order.Id", TargetPath = "/Id" }, new() { SourcePath = "/Amount", TargetPath = "/Total" }, new() { SourcePath = "/Active", TargetPath = "/Enabled" });
         var module = new ParsedDataMapAugmentModule();
         var step = new ModuleStepDefinition { Module = module.Descriptor.Id, Settings = new() { ["mappingJson"] = mapping, ["sourceId"] = "sheet" } };
         var unrelated = Payload("{\"other\":1}", "lookup");
-        var result = await module.AugmentAsync(Context, new(parsed.Payloads.Append(unrelated).ToArray()), step, default);
+        var result = await module.AugmentAsync(Context, new(parsed.Payloads.Append(unrelated).ToArray()), step, TestContext.Current.CancellationToken);
         Assert.Same(unrelated, result.Payloads[1]);
         Assert.Equal("kept", result.Payloads[0].Metadata["correlationId"]);
         Assert.Equal("sheet", result.Payloads[0].Metadata["sourceId"]);
-        var mappedWorkbook = await new ExcelRenderModule().RenderAsync(Context, new([result.Payloads[0]]), workbookStep, default);
-        var final = await new ExcelParseModule().ParseAsync(Context, mappedWorkbook, workbookStep, default);
+        var mappedWorkbook = await new ExcelRenderModule().RenderAsync(Context, new([result.Payloads[0]]), workbookStep, TestContext.Current.CancellationToken);
+        var final = await new ExcelParseModule().ParseAsync(Context, mappedWorkbook, workbookStep, TestContext.Current.CancellationToken);
         var row = JsonNode.Parse(final.Payloads[0].GetText())![0]!;
         Assert.Equal("00123", row["Id"]!.GetValue<string>());
         Assert.Equal(12.5, row["Total"]!.GetValue<double>());

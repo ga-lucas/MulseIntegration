@@ -80,7 +80,7 @@ public sealed class ConnectionAssistanceTests
     public async Task ConflictingTypesBlockBeforeProviderCall()
     {
         var (service, _, factory) = Create();
-        var result = await service.AssistConnectionAsync(Request(Sample("one"), Sample("two", "{\"order\":42}")), default);
+        var result = await service.AssistConnectionAsync(Request(Sample("one"), Sample("two", "{\"order\":42}")), TestContext.Current.CancellationToken);
         Assert.Null(result.ProposalJson);
         Assert.Empty(result.Previews);
         Assert.Contains(result.Errors, error => error.Contains("conflicting types", StringComparison.Ordinal));
@@ -97,7 +97,7 @@ public sealed class ConnectionAssistanceTests
         var (service, client, _) = Create();
         var sample = Sample(input: "{\"order\":\"input-private\"}", expected: "[{\"invoice\":\"output-private\"}]") with
         { ShareInputValues = inputConsent, ShareExpectedValues = outputConsent };
-        await service.AssistConnectionAsync(Request(sample), default);
+        await service.AssistConnectionAsync(Request(sample), TestContext.Current.CancellationToken);
         var sent = string.Join("\n", client.Received.Select(message => message.Text));
         Assert.Equal(inputConsent, sent.Contains("input-private", StringComparison.Ordinal));
         Assert.Equal(outputConsent, sent.Contains("output-private", StringComparison.Ordinal));
@@ -110,7 +110,7 @@ public sealed class ConnectionAssistanceTests
     public async Task EveryScenarioIsComparedAndAnyDifferenceBlocksApply()
     {
         var (service, _, _) = Create();
-        var result = await service.AssistConnectionAsync(Request(Sample("matches"), Sample("different", expected: "[{\"invoice\":\"wrong\"}]")), default);
+        var result = await service.AssistConnectionAsync(Request(Sample("matches"), Sample("different", expected: "[{\"invoice\":\"wrong\"}]")), TestContext.Current.CancellationToken);
         Assert.Equal(2, result.Previews.Count);
         Assert.True(result.Previews[0].Matches);
         Assert.False(result.Previews[1].Matches);
@@ -124,7 +124,7 @@ public sealed class ConnectionAssistanceTests
     public async Task MissingFieldFailureDoesNotSkipOtherScenarios()
     {
         var (service, _, _) = Create();
-        var result = await service.AssistConnectionAsync(Request(Sample("missing", "{}"), Sample("valid")), default);
+        var result = await service.AssistConnectionAsync(Request(Sample("missing", "{}"), Sample("valid")), TestContext.Current.CancellationToken);
         Assert.Equal(2, result.Previews.Count);
         Assert.False(result.Previews[0].Matches);
         Assert.Null(result.Previews[0].ActualJson);
@@ -137,7 +137,7 @@ public sealed class ConnectionAssistanceTests
     public async Task SuccessfulProposalOnlyAddsMappingAndImposesDisabledState()
     {
         var (service, _, _) = Create();
-        var result = await service.AssistConnectionAsync(Request(Sample("first"), Sample("second", "{\"order\":\"second\"}", "[{\"invoice\":\"second\"}]")), default);
+        var result = await service.AssistConnectionAsync(Request(Sample("first"), Sample("second", "{\"order\":\"second\"}", "[{\"invoice\":\"second\"}]")), TestContext.Current.CancellationToken);
         Assert.Empty(result.Errors);
         Assert.All(result.Previews, preview => Assert.True(preview.Matches));
         var original = JsonNode.Parse(Draft())!;
@@ -153,9 +153,8 @@ public sealed class ConnectionAssistanceTests
         var map = ParsedDataMapping.ReadMap((string)augment["settings"]!["mappingJson"]!);
         Assert.Equal("/order", Assert.Single(map.Fields).SourcePath);
         var pipeline = AiAuthoringProposalProcessor.ToPipeline(proposal.Deserialize<AiFlowDoc>(AiAuthoringJson.Options)!);
-        var mapped = await new ParsedDataMapAugmentModule().AugmentAsync(ParsedDataMappingTests.Context,
-            new IntegrationBatch([ParsedDataMappingTests.Payload(Sample().InputJson, "p1")]), pipeline.Augments[0], default);
-        var rendered = await new JsonRenderModule().RenderAsync(ParsedDataMappingTests.Context, mapped, pipeline.Deliveries[0].Render, default);
+        var mapped = await new ParsedDataMapAugmentModule().AugmentAsync(ParsedDataMappingTests.Context, new IntegrationBatch([ParsedDataMappingTests.Payload(Sample().InputJson, "p1")]), pipeline.Augments[0], TestContext.Current.CancellationToken);
+        var rendered = await new JsonRenderModule().RenderAsync(ParsedDataMappingTests.Context, mapped, pipeline.Deliveries[0].Render, TestContext.Current.CancellationToken);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(result.Previews[0].ActualJson!), JsonNode.Parse(Assert.Single(rendered.Payloads).GetText())));
         Assert.DoesNotContain("private-order-1", result.MappingJson);
     }
@@ -167,7 +166,7 @@ public sealed class ConnectionAssistanceTests
         var (service, _, _) = Create(Response.Replace("{{MAPPING}}", mapping));
         var result = await service.AssistConnectionAsync(Request(
             Sample("populated", """{"customer":{"id":1},"lines":[{"sku":"a"},{"sku":"b"}]}""", """[{"buyer":{"code":1},"items":[{"product":"a"},{"product":"b"}]}]"""),
-            Sample("empty", """{"customer":{"id":2},"lines":[]}""", """[{"buyer":{"code":2},"items":[]}]""")), default);
+            Sample("empty", """{"customer":{"id":2},"lines":[]}""", """[{"buyer":{"code":2},"items":[]}]""")), TestContext.Current.CancellationToken);
         Assert.Empty(result.Errors);
         Assert.Equal(2, result.Previews.Count);
         Assert.All(result.Previews, preview => Assert.True(preview.Matches));
@@ -182,7 +181,7 @@ public sealed class ConnectionAssistanceTests
             Fields = Enumerable.Range(0, 150).Select(i => new ParsedDataFieldMap { SourcePath = "", TargetPath = "/copy" + i }).ToList()
         }, ParsedDataMapping.JsonOptions);
         var (service, _, _) = Create(Response.Replace("{{MAPPING}}", mapping));
-        var result = await service.AssistConnectionAsync(Request(Sample(input: JsonSerializer.Serialize(new { value = new string('x', 1024) }))), default);
+        var result = await service.AssistConnectionAsync(Request(Sample(input: JsonSerializer.Serialize(new { value = new string('x', 1024) }))), TestContext.Current.CancellationToken);
         var preview = Assert.Single(result.Previews);
         Assert.False(preview.Matches);
         Assert.Null(preview.ActualJson);
@@ -218,7 +217,7 @@ public sealed class ConnectionAssistanceTests
         if (invalid == "augment") doc["augments"]!.AsArray().Add(new JsonObject { ["module"] = "parsed-data-map-augment" });
         if (invalid == "extra-route") doc["deliveries"]!.AsArray().Add(doc["deliveries"]![0]!.DeepClone());
         request = request with { DraftJson = doc.ToJsonString() };
-        await Assert.ThrowsAsync<ArgumentException>(() => service.AssistConnectionAsync(request, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.AssistConnectionAsync(request, TestContext.Current.CancellationToken));
         Assert.Equal(0, factory.Created);
     }
 
@@ -231,7 +230,7 @@ public sealed class ConnectionAssistanceTests
     public async Task ModelCannotEscapeMappingScopeOrExecutePlugins(string response)
     {
         var (service, _, _) = Create(response);
-        var result = await service.AssistConnectionAsync(Request(), default);
+        var result = await service.AssistConnectionAsync(Request(), TestContext.Current.CancellationToken);
         Assert.Null(result.ProposalJson);
         Assert.NotEmpty(result.Errors);
         Assert.Empty(result.Previews);

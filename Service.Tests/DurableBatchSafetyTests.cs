@@ -35,10 +35,10 @@ public sealed class DurableBatchSafetyTests
         if (scenario == "stateful") pipeline.Augments.Add(new() { Module = "stateful-orchestration-augment" });
         if (scenario == "conditional") pipeline.Augments[0].Settings["conditionJson"] = "[]";
         var service = new FlowDefinitionService(new FakeRuntimeConfigurationStore(new RuntimeMulseState()), Catalog());
-        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateAsync(pipeline, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateAsync(pipeline, TestContext.Current.CancellationToken));
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(pipeline), Catalog(), new InMemoryFlowOrchestrationStateStore(),
             new InMemoryFlowRetryStateStore(), new ConfigValueResolver(new FakeRuntimeConfigurationStore(new RuntimeMulseState())), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        await Assert.ThrowsAsync<ArgumentException>(() => runtime.ExecuteAsync("batches", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -49,14 +49,14 @@ public sealed class DurableBatchSafetyTests
         {
             var store = new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
             var original = Pipeline();
-            await store.UpsertFlowAsync(original, default);
-            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() { TargetCount = 2 } }, default);
+            await store.UpsertFlowAsync(original, TestContext.Current.CancellationToken);
+            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() { TargetCount = 2 } }, TestContext.Current.CancellationToken);
             var service = new FlowDefinitionService(store, Catalog());
             var edited = JsonSerializer.Deserialize<PipelineDefinition>(JsonSerializer.Serialize(original))!;
             edited.Augments[0].Settings["targetCount"] = "3";
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateAsync("batches", edited, default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.UpsertFlowAsync(edited, default));
-            var disabled = await service.UpdateAsync("batches", FlowMappings.CopyPipeline(original, original.Id, false, "Pending"), default);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateAsync("batches", edited, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.UpsertFlowAsync(edited, TestContext.Current.CancellationToken));
+            var disabled = await service.UpdateAsync("batches", FlowMappings.CopyPipeline(original, original.Id, false, "Pending"), TestContext.Current.CancellationToken);
             Assert.False(disabled.Enabled); Assert.Equal("Pending", disabled.Category);
             var restarted = new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
             Assert.Single(restarted.GetState().OrchestrationCheckpoints);
@@ -75,13 +75,13 @@ public sealed class DurableBatchSafetyTests
             RuntimeConfigurationStore New() => new(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(directory, "state.json") }), new FakeHostEnvironment(), protector);
             var store = New();
             protector.Fail = true;
-            await Assert.ThrowsAsync<IOException>(() => store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() }, default));
+            await Assert.ThrowsAsync<IOException>(() => store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() }, TestContext.Current.CancellationToken));
             Assert.Empty(store.GetState().OrchestrationCheckpoints);
             protector.Fail = false;
             Assert.Empty(New().GetState().OrchestrationCheckpoints);
-            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() }, default);
+            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = new() }, TestContext.Current.CancellationToken);
             protector.Fail = true;
-            await Assert.ThrowsAsync<IOException>(() => store.DeleteOrchestrationCheckpointAsync("batches", "A", default));
+            await Assert.ThrowsAsync<IOException>(() => store.DeleteOrchestrationCheckpointAsync("batches", "A", TestContext.Current.CancellationToken));
             Assert.Single(store.GetState().OrchestrationCheckpoints);
             protector.Fail = false;
             Assert.Single(New().GetState().OrchestrationCheckpoints);
@@ -96,14 +96,14 @@ public sealed class DurableBatchSafetyTests
         var module = new DurableBatchAugmentModule(store, TimeProvider.System, NullLogger<DurableBatchAugmentModule>.Instance);
         var payload = new IntegrationPayload("a.txt", BinaryData.FromString(""), "text/plain", new Dictionary<string, string> { ["group"] = "A" });
         var step = Collector(); step.Settings["targetCount"] = "10000";
-        var atLimit = await module.AugmentAsync(new("batches", "exact", DateTimeOffset.UtcNow), new(Enumerable.Repeat(payload, 10000).ToArray()), step, default);
+        var atLimit = await module.AugmentAsync(new("batches", "exact", DateTimeOffset.UtcNow), new(Enumerable.Repeat(payload, 10000).ToArray()), step, TestContext.Current.CancellationToken);
         Assert.Equal(10000, atLimit.Count); Assert.True(Assert.Single(store.Checkpoints).Batch!.Ready);
         var other = new InMemoryFlowOrchestrationStateStore();
         module = new(other, TimeProvider.System, NullLogger<DurableBatchAugmentModule>.Instance);
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "overflow", DateTimeOffset.UtcNow), new(Enumerable.Repeat(payload, 10001).ToArray()), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "overflow", DateTimeOffset.UtcNow), new(Enumerable.Repeat(payload, 10001).ToArray()), step, TestContext.Current.CancellationToken));
         Assert.Empty(other.Checkpoints);
         var big = payload with { Content = BinaryData.FromBytes(new byte[16000001]) };
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "large", DateTimeOffset.UtcNow), new([big]), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "large", DateTimeOffset.UtcNow), new([big]), step, TestContext.Current.CancellationToken));
         Assert.Empty(other.Checkpoints);
     }
 
@@ -118,24 +118,24 @@ public sealed class DurableBatchSafetyTests
             var store = new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
             var pipeline = Pipeline(); pipeline.Deliveries[0].Render.Settings["fileName"] = "{{config:billing.name}}";
             if (odx) pipeline.Augments[0] = new() { Module = OdxProgramAugmentModule.ModuleId };
-            await store.SetConfigValueAsync("billing.name", "invoice.txt", default);
-            await store.UpsertFlowAsync(pipeline, default);
-            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = odx ? null : new(), Odx = odx ? new() : null }, default);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteFlowAsync("BATCHES", default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteAllFlowsAsync(default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.RestoreWorkspaceAsync(new(), replace: true, default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("BILLING.NAME", "changed.txt", default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteConfigValueAsync("billing.name", default));
-            await store.SetConfigValueAsync("billing.name", "invoice.txt", default);
-            await store.SetConfigValueAsync("unrelated", "still editable", default);
-            await store.DeleteFlowAsync("unrelated", default);
-            await store.RestoreWorkspaceAsync(new() { ConfigValues = new() { ["unrelated-merge"] = "value" } }, replace: false, default);
+            await store.SetConfigValueAsync("billing.name", "invoice.txt", TestContext.Current.CancellationToken);
+            await store.UpsertFlowAsync(pipeline, TestContext.Current.CancellationToken);
+            await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "batches", CorrelationKey = "A", Batch = odx ? null : new(), Odx = odx ? new() : null }, TestContext.Current.CancellationToken);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteFlowAsync("BATCHES", TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteAllFlowsAsync(TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.RestoreWorkspaceAsync(new(), replace: true, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("BILLING.NAME", "changed.txt", TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.DeleteConfigValueAsync("billing.name", TestContext.Current.CancellationToken));
+            await store.SetConfigValueAsync("billing.name", "invoice.txt", TestContext.Current.CancellationToken);
+            await store.SetConfigValueAsync("unrelated", "still editable", TestContext.Current.CancellationToken);
+            await store.DeleteFlowAsync("unrelated", TestContext.Current.CancellationToken);
+            await store.RestoreWorkspaceAsync(new() { ConfigValues = new() { ["unrelated-merge"] = "value" } }, replace: false, TestContext.Current.CancellationToken);
             Assert.Single(store.GetState().Pipelines);
             Assert.Single(store.GetState().OrchestrationCheckpoints);
             Assert.Equal("invoice.txt", store.GetState().ConfigValues["billing.name"]);
-            await store.DeleteOrchestrationCheckpointAsync("batches", "A", default);
-            await store.SetConfigValueAsync("billing.name", "changed.txt", default);
-            await store.DeleteFlowAsync("batches", default);
+            await store.DeleteOrchestrationCheckpointAsync("batches", "A", TestContext.Current.CancellationToken);
+            await store.SetConfigValueAsync("billing.name", "changed.txt", TestContext.Current.CancellationToken);
+            await store.DeleteFlowAsync("batches", TestContext.Current.CancellationToken);
             Assert.Empty(store.GetState().Pipelines);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }

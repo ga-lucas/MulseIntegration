@@ -91,19 +91,19 @@ public sealed class DurableBatchTests
                 { renderCalls++; return await new TextBatchRenderModule().RenderAsync(context, batch, step, ct); }))
                 .AddDeliver(DelegateModuleFactory.Deliver("destination", delivered, call => call == 1));
             var runtime = Runtime(flow, catalog, checkpoints, new FlowRetryStateStore(disk));
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
-            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             Assert.Empty(source.Outcomes);
             Assert.True(Assert.Single(Disk(directory).GetState().OrchestrationCheckpoints).Batch!.Ready);
-            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             Assert.Equal(2, source.FetchCount);
             var restart = Disk(directory);
             var state = Assert.Single(restart.GetState().PendingRetries);
             flow = FlowMappings.WithEnabled(flow, false);
-            Assert.Null(await Runtime(flow, catalog, checkpoints, new FlowRetryStateStore(restart)).ResumeRetryAsync(state, default));
+            Assert.Null(await Runtime(flow, catalog, checkpoints, new FlowRetryStateStore(restart)).ResumeRetryAsync(state, TestContext.Current.CancellationToken));
             Assert.Single(Disk(directory).GetState().PendingRetries);
             flow = FlowMappings.WithEnabled(flow, true);
-            var result = await Runtime(flow, catalog, new FlowOrchestrationStateStore(restart), new FlowRetryStateStore(restart)).ResumeRetryAsync(state, default);
+            var result = await Runtime(flow, catalog, new FlowOrchestrationStateStore(restart), new FlowRetryStateStore(restart)).ResumeRetryAsync(state, TestContext.Current.CancellationToken);
             Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
             Assert.Equal(1, renderCalls); Assert.Equal(2, source.FetchCount);
             Assert.Equal("one|two", Assert.Single(Assert.Single(delivered).Payloads).GetText());
@@ -123,12 +123,12 @@ public sealed class DurableBatchTests
         var checkpoints = new InMemoryFlowOrchestrationStateStore();
         var catalog = Catalog(source, checkpoints, []).AddDeliver(DelegateModuleFactory.Deliver("destination", failOnCall: _ => true));
         var runtime = Runtime(Pipeline(2), catalog, checkpoints, new InMemoryFlowRetryStateStore());
-        await runtime.ExecuteAsync("batches", default);
-        var result = await runtime.ExecuteAsync("batches", default);
+        await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken);
+        var result = await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken);
         Assert.Contains("destination", result.Detail!);
         Assert.True(Assert.Single(checkpoints.Checkpoints).Batch!.Ready);
         if (receipts) Assert.All(source.Outcomes, outcome => Assert.False(outcome.Succeeded));
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("batches", default));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken));
         Assert.Contains("No new data was fetched", error.Message);
         Assert.Equal(2, source.FetchCount);
     }
@@ -146,20 +146,20 @@ public sealed class DurableBatchTests
         var flow = Pipeline(target, new() { MaxAttempts = 2, Delay = TimeSpan.Zero });
         var catalog = Catalog(source, store, delivered);
         var runtime = Runtime(flow, catalog, store, retries);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("batches", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken)).Outcome);
         Assert.Single(Assert.Single(inner.Checkpoints).Payloads);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("batches", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal(1, source.FetchCount);
         var pending = Assert.Single(retries.States);
         Assert.Null(pending.CheckpointCorrelationKey);
-        Assert.Null(await Runtime(FlowMappings.WithEnabled(flow, false), catalog, store, retries).ResumeRetryAsync(pending, default));
+        Assert.Null(await Runtime(FlowMappings.WithEnabled(flow, false), catalog, store, retries).ResumeRetryAsync(pending, TestContext.Current.CancellationToken));
         Assert.Single(retries.States);
-        var resumed = (await runtime.ResumeRetryAsync(pending, default))!;
+        var resumed = (await runtime.ResumeRetryAsync(pending, TestContext.Current.CancellationToken))!;
         if (target == 2)
         {
             Assert.Equal(FlowExecutionOutcome.Suspended, resumed.Outcome);
             Assert.Single(Assert.Single(inner.Checkpoints).Payloads);
-            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("batches", default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken)).Outcome);
         }
         else Assert.Equal(FlowExecutionOutcome.Completed, resumed.Outcome);
         Assert.Equal(target == 2 ? "one|two" : "one", Assert.Single(Assert.Single(delivered).Payloads).GetText());
@@ -183,14 +183,14 @@ public sealed class DurableBatchTests
             var checkpoints = new FlowOrchestrationStateStore(disk);
             var catalog = Catalog(source, checkpoints, delivered);
             var runtime = Runtime(flow, catalog, checkpoints, new FlowRetryStateStore(disk));
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
-            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             Assert.Single(delivered);
             Assert.True(Assert.Single(Disk(directory).GetState().OrchestrationCheckpoints).Batch!.Ready);
             var restart = Disk(directory);
             var pending = Assert.Single(restart.GetState().PendingRetries);
             Assert.NotNull(pending.SourceCompletion);
-            var result = await Runtime(FlowMappings.WithEnabled(flow, false), catalog, new FlowOrchestrationStateStore(restart), new FlowRetryStateStore(restart)).ResumeRetryAsync(pending, default);
+            var result = await Runtime(FlowMappings.WithEnabled(flow, false), catalog, new FlowOrchestrationStateStore(restart), new FlowRetryStateStore(restart)).ResumeRetryAsync(pending, TestContext.Current.CancellationToken);
             Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
             Assert.Single(delivered); Assert.Equal(2, source.FetchCount);
             Assert.Equal(3, source.Outcomes.Count);
@@ -208,20 +208,20 @@ public sealed class DurableBatchTests
         var source = new Source(new([Payload("A", "a1")]), new([Payload("B", "b1")]), new([Payload("A", "a2")]));
         var delivered = new List<IntegrationBatch>();
         var runtime = Runtime(Pipeline(10), Catalog(source, checkpoints, delivered), checkpoints, new InMemoryFlowRetryStateStore());
-        await runtime.ExecuteAsync("batches", default); await runtime.ExecuteAsync("batches", default); await runtime.ExecuteAsync("batches", default);
+        await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken); await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken); await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken);
         var selected = checkpoints.Checkpoints.Single(checkpoint => checkpoint.CorrelationKey == "A");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
         Assert.Empty(delivered); Assert.False(selected.Batch!.Ready);
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => runtime.ReleaseCollectedBatchAsync("batches", "stale", 2, default));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => runtime.ReleaseCollectedBatchAsync("batches", "stale", 2, TestContext.Current.CancellationToken));
         var edited = Runtime(Pipeline(9), Catalog(source, checkpoints, delivered), checkpoints, new InMemoryFlowRetryStateStore());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => edited.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => edited.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, TestContext.Current.CancellationToken));
         Assert.False(checkpoints.Checkpoints.Single(checkpoint => checkpoint.CorrelationKey == "A").Batch!.Ready);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal("a1|a2", Assert.Single(Assert.Single(delivered).Payloads).GetText());
         Assert.Equal(2, source.Outcomes.Count); Assert.Equal(3, source.FetchCount);
         var remaining = Assert.Single(checkpoints.Checkpoints); Assert.Equal("B", remaining.CorrelationKey);
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, default));
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ReleaseCollectedBatchAsync("batches", remaining.InstanceId, 1, default)).Outcome);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 2, TestContext.Current.CancellationToken));
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ReleaseCollectedBatchAsync("batches", remaining.InstanceId, 1, TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal("b1", delivered[1].Payloads[0].GetText()); Assert.Equal(3, source.FetchCount); Assert.Empty(checkpoints.Checkpoints);
     }
 
@@ -235,11 +235,11 @@ public sealed class DurableBatchTests
         var delivered = new List<IntegrationBatch>(); var flow = Pipeline(10, new() { MaxAttempts = 2, Delay = TimeSpan.Zero });
         var catalog = Catalog(source, checkpoints, delivered).AddDeliver(DelegateModuleFactory.Deliver("destination", delivered, call => call == 1));
         var runtime = Runtime(flow, catalog, checkpoints, retries);
-        await runtime.ExecuteAsync("batches", default); var selected = Assert.Single(checkpoints.Checkpoints);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default)).Outcome);
+        await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken); var selected = Assert.Single(checkpoints.Checkpoints);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken)).Outcome);
         Assert.True(Assert.Single(checkpoints.Checkpoints).Batch!.Ready);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), default))!.Outcome);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal(1, source.FetchCount); Assert.Single(delivered); Assert.Empty(checkpoints.Checkpoints);
         Assert.Equal(receipts ? 1 : 0, source.Outcomes.Count);
     }
@@ -249,18 +249,18 @@ public sealed class DurableBatchTests
     {
         var inner = new InMemoryFlowOrchestrationStateStore(); var source = new Source(new IntegrationBatch([Payload("A", "one")]));
         var delivered = new List<IntegrationBatch>(); var flow = Pipeline(10);
-        await Runtime(flow, Catalog(source, inner, delivered), inner, new InMemoryFlowRetryStateStore()).ExecuteAsync("batches", default);
+        await Runtime(flow, Catalog(source, inner, delivered), inner, new InMemoryFlowRetryStateStore()).ExecuteAsync("batches", TestContext.Current.CancellationToken);
         var selected = Assert.Single(inner.Checkpoints);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Runtime(FlowMappings.WithEnabled(flow, false), Catalog(source, inner, delivered), inner, new InMemoryFlowRetryStateStore())
-            .ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
+            .ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
         Assert.False(Assert.Single(inner.Checkpoints).Batch!.Ready);
         var ambiguous = new WriteThenFail(inner);
         var runtime = Runtime(flow, Catalog(source, ambiguous, delivered), ambiguous, new InMemoryFlowRetryStateStore());
-        await Assert.ThrowsAsync<IOException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
+        await Assert.ThrowsAsync<IOException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
         Assert.True(Assert.Single(inner.Checkpoints).Batch!.Ready);
         Assert.Empty(delivered); Assert.Empty(source.Outcomes); Assert.Equal(1, source.FetchCount);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("batches", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -268,7 +268,7 @@ public sealed class DurableBatchTests
     {
         var checkpoints = new InMemoryFlowOrchestrationStateStore(); var source = new Source(new IntegrationBatch([Payload("A", "one")]));
         var delivered = new List<IntegrationBatch>(); var runtime = Runtime(Pipeline(10), Catalog(source, checkpoints, delivered), checkpoints, new InMemoryFlowRetryStateStore());
-        await runtime.ExecuteAsync("batches", default); var selected = Assert.Single(checkpoints.Checkpoints);
+        await runtime.ExecuteAsync("batches", TestContext.Current.CancellationToken); var selected = Assert.Single(checkpoints.Checkpoints);
         async Task<bool> Release()
         {
             try { await runtime.ReleaseCollectedBatchAsync("batches", selected.InstanceId, 1, default); return true; }
@@ -283,14 +283,12 @@ public sealed class DurableBatchTests
     {
         var store = new InMemoryFlowOrchestrationStateStore();
         var module = Module(store);
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "mixed", DateTimeOffset.UtcNow),
-            new([Payload("A", "one"), Payload("B", "two")]), Collector(), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("batches", "mixed", DateTimeOffset.UtcNow), new([Payload("A", "one"), Payload("B", "two")]), Collector(), TestContext.Current.CancellationToken));
         Assert.Empty(store.Checkpoints);
         var context = new FlowExecutionContext("batches", "first", DateTimeOffset.UtcNow);
-        await module.AugmentAsync(context, new([Payload("A", "one")]), Collector(), default);
+        await module.AugmentAsync(context, new([Payload("A", "one")]), Collector(), TestContext.Current.CancellationToken);
         var before = JsonSerializer.Serialize(Assert.Single(store.Checkpoints));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("batches", "second", DateTimeOffset.UtcNow),
-            new([Payload("A", "two")]), Collector(2), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("batches", "second", DateTimeOffset.UtcNow), new([Payload("A", "two")]), Collector(2), TestContext.Current.CancellationToken));
         Assert.Equal(before, JsonSerializer.Serialize(Assert.Single(store.Checkpoints)));
     }
 
@@ -302,7 +300,7 @@ public sealed class DurableBatchTests
     {
         var step = Collector(); step.Settings["targetCount"] = count;
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("batches", "invalid", DateTimeOffset.UtcNow), new([Payload("A", "one")]), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("batches", "invalid", DateTimeOffset.UtcNow), new([Payload("A", "one")]), step, TestContext.Current.CancellationToken));
         Assert.Empty(store.Checkpoints);
     }
 

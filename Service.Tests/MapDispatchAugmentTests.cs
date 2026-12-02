@@ -65,7 +65,7 @@ public sealed class MapDispatchAugmentTests
         var store = new FakeRuntimeConfigurationStore(new RuntimeMulseState { ConfigValues = new Dictionary<string, string> { ["normalization"] = Choices("normalize", normalization) } });
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, new InMemoryFlowOrchestrationStateStore(),
             new InMemoryFlowRetryStateStore(), new ConfigValueResolver(store), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        var execution = await runtime.ExecuteAsync("midflow", default);
+        var execution = await runtime.ExecuteAsync("midflow", TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, execution.Outcome);
         var output = Assert.Single(Assert.Single(delivered).Payloads);
         Assert.Equal("42", XDocument.Parse(output.GetText()).Root!.Element("Number")!.Value);

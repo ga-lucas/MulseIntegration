@@ -43,7 +43,7 @@ public sealed class XmlRulesApiUiTests
         builder.Services.AddSingleton<IFlowDefinitionService>(flows);
         await using var app = builder.Build();
         app.UseExceptionHandler(); app.MapBizTalkMigrationEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -51,8 +51,8 @@ public sealed class XmlRulesApiUiTests
             var client = new MulseApiClient(http);
             var policy = JsonSerializer.Serialize(Policy(), Options);
             const string sample = "<Facts><GroupID>001</GroupID><MapName/></Facts>";
-            var preview = await client.PreviewXmlRulesAsync(new(policy, sample), default);
-            Assert.Equal(XmlRuleRuntime.Evaluate(Policy(), sample).OutputXml, preview.OutputXml);
+            var preview = await client.PreviewXmlRulesAsync(new(policy, sample), TestContext.Current.CancellationToken);
+            Assert.Equal(XmlRuleRuntime.Evaluate(Policy(), sample, TestContext.Current.CancellationToken).OutputXml, preview.OutputXml);
             Assert.Equal(new[] { "Client A" }, preview.MatchedRules);
             var assignment = Assert.Single(preview.Assignments);
             Assert.Equal("MapName", assignment.Name);
@@ -60,16 +60,16 @@ public sealed class XmlRulesApiUiTests
             Assert.Equal("string", assignment.Type);
             Assert.Null(flows.Created);
             Assert.Empty(importer.Requests);
-            using var invalid = await http.PostAsJsonAsync("/api/biztalk-import/rules/preview", new XmlRulePreviewRequestViewModel(policy, "<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"));
+            using var invalid = await http.PostAsJsonAsync("/api/biztalk-import/rules/preview", new XmlRulePreviewRequestViewModel(policy, "<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             var targets = new Dictionary<string, string> { ["Shared"] = "1.52" };
-            var analysis = await client.AnalyzeBizTalkSolutionAsync(new("source", ["binding-export.xml"], ["dependencies"], ["rules.xml"], true, targets, "host.config", ["Settings.cs"]), default);
+            var analysis = await client.AnalyzeBizTalkSolutionAsync(new("source", ["binding-export.xml"], ["dependencies"], ["rules.xml"], true, targets, "host.config", ["Settings.cs"]), TestContext.Current.CancellationToken);
             Assert.Single(analysis.RulePolicies);
             Assert.Single(analysis.FlowCandidates);
             var request = new CreateImportedBizTalkFlowRequestViewModel("source", "example", ["dependencies"], ["binding-export.xml"], ["rules.xml"], true, targets, "host.config", ["Settings.cs"]);
-            await client.DownloadBizTalkScaffoldedModulesAsync(request, default);
-            await client.DownloadBizTalkScaffoldedModuleAsync("scaffold", request, default);
-            await client.ImportBizTalkDraftFlowAsync(request, default);
+            await client.DownloadBizTalkScaffoldedModulesAsync(request, TestContext.Current.CancellationToken);
+            await client.DownloadBizTalkScaffoldedModuleAsync("scaffold", request, TestContext.Current.CancellationToken);
+            await client.ImportBizTalkDraftFlowAsync(request, TestContext.Current.CancellationToken);
             Assert.Equal(4, importer.Requests.Count);
             Assert.All(importer.Requests, captured =>
             {
@@ -84,7 +84,7 @@ public sealed class XmlRulesApiUiTests
             Assert.NotNull(flows.Created?.Migration);
             Assert.False(flows.Created!.Enabled);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -178,7 +178,7 @@ public sealed class XmlRulesApiUiTests
         Assert.Empty(applied);
         await picker.OnAddPolicy.InvokeAsync(Assert.IsType<string>(Field(picker, "_draft").GetValue(picker)));
         var pinned = Assert.Single(applied);
-        var result = XmlRuleRuntime.Evaluate(XmlRuleRuntime.ReadPolicy(pinned), "<Facts><GroupID>001</GroupID><MapName/></Facts>");
+        var result = XmlRuleRuntime.Evaluate(XmlRuleRuntime.ReadPolicy(pinned), "<Facts><GroupID>001</GroupID><MapName/></Facts>", TestContext.Current.CancellationToken);
         Assert.Contains("Map.Latest", result.OutputXml);
         Assert.Contains("Map.A", XmlRuleRuntime.ReadPolicy(first).Rules[0].Assignments[0].Value);
         Set(picker, "Policies", new BizTalkRulePolicyViewModel[]

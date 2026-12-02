@@ -87,7 +87,7 @@ public sealed class NoAiSetupTests : IDisposable
     {
         await using var server = await StartAsync();
 
-        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings");
+        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(settings.GetProperty("enabled").GetBoolean());
         Assert.False(settings.GetProperty("credentialConfigured").GetBoolean());
@@ -109,7 +109,7 @@ public sealed class NoAiSetupTests : IDisposable
             ("/api/authoring/flow-wording", new { flowJson = "{}", disclosureSha256 = "ABC" })
         })
         {
-            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web);
+            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
             Assert.True((int)response.StatusCode is 400 or 409, $"{path} answered {(int)response.StatusCode}");
         }
     }
@@ -125,8 +125,8 @@ public sealed class NoAiSetupTests : IDisposable
             ("/api/authoring/compare-explain/preview", Compare())
         })
         {
-            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web);
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, $"{path}: {text}");
             var json = JsonDocument.Parse(text).RootElement;
             Assert.False(json.GetProperty("aiAvailable").GetBoolean());
@@ -141,11 +141,11 @@ public sealed class NoAiSetupTests : IDisposable
 
         foreach (var path in new[] { "/api/assist/surfaces", "/api/assist/catalog/node-kinds", "/api/assist/glossary?search=orchestration", "/api/assist/activity" })
         {
-            using var response = await server.Client.GetAsync(path);
+            using var response = await server.Client.GetAsync(path, TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, $"{path} answered {(int)response.StatusCode}");
         }
 
-        using var explain = await server.Client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = """{"version":1,"durable":true,"nodes":[]}""" }, JsonSerializerOptions.Web);
+        using var explain = await server.Client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = """{"version":1,"durable":true,"nodes":[]}""" }, JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True((int)explain.StatusCode < 500, $"explain answered {(int)explain.StatusCode}");
     }
 
@@ -155,23 +155,23 @@ public sealed class NoAiSetupTests : IDisposable
         await using var server = await StartAsync();
         var directory = Path.Combine(_directory, "settings");
         Directory.CreateDirectory(directory);
-        await File.WriteAllBytesAsync(Path.Combine(directory, "settings.bin"), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        await File.WriteAllBytesAsync(Path.Combine(directory, "settings.bin"), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], TestContext.Current.CancellationToken);
 
-        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings");
+        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings", cancellationToken: TestContext.Current.CancellationToken);
         Assert.False(settings.GetProperty("enabled").GetBoolean());
         Assert.Contains("could not be read", settings.GetProperty("notice").GetString());
 
         foreach (var (path, body) in new (string, object)[] { ("/api/authoring/biztalk-assist/preview", Evidence()), ("/api/authoring/compare-explain/preview", Compare()) })
         {
-            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web);
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await server.Client.PostAsJsonAsync(path, body, JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode, $"{path}: {text}");
             var json = JsonDocument.Parse(text).RootElement;
             Assert.False(json.GetProperty("aiAvailable").GetBoolean());
             Assert.Contains("could not be read", json.GetProperty("unavailable").GetString());
         }
 
-        using var send = await server.Client.PostAsJsonAsync("/api/authoring/biztalk-assist", Evidence("ABC"), JsonSerializerOptions.Web);
+        using var send = await server.Client.PostAsJsonAsync("/api/authoring/biztalk-assist", Evidence("ABC"), JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True((int)send.StatusCode is 409 or 503, $"send answered {(int)send.StatusCode}");
     }
 
@@ -181,13 +181,12 @@ public sealed class NoAiSetupTests : IDisposable
         await using var server = await StartAsync();
         var directory = Path.Combine(_directory, "settings");
         Directory.CreateDirectory(directory);
-        await File.WriteAllBytesAsync(Path.Combine(directory, "settings.bin"), [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]);
+        await File.WriteAllBytesAsync(Path.Combine(directory, "settings.bin"), [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9], TestContext.Current.CancellationToken);
 
-        using var saved = await server.Client.PutAsJsonAsync("/api/authoring/settings",
-            new { enabled = false, provider = "OpenAI", model = "gpt-test", endpoint = "", maxOutputTokens = 2048 }, JsonSerializerOptions.Web);
-        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        using var saved = await server.Client.PutAsJsonAsync("/api/authoring/settings", new { enabled = false, provider = "OpenAI", model = "gpt-test", endpoint = "", maxOutputTokens = 2048 }, JsonSerializerOptions.Web, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 
-        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings");
+        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/authoring/settings", cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(settings.GetProperty("notice").ValueKind is JsonValueKind.Null);
         Assert.Equal("gpt-test", settings.GetProperty("model").GetString());
     }

@@ -25,10 +25,10 @@ public sealed class BizTalkRulePolicyTests : IDisposable
             Assert.Equal(2, policy.Rules.Count);
             Assert.Equal("001", policy.Rules[0].Conditions[0].Value);
             Assert.Equal("002", policy.Rules[1].Conditions[0].Value);
-            var result = XmlRuleRuntime.Evaluate(policy, Facts("001", "true"));
+            var result = XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken);
             Assert.Equal(new[] { "Client A" }, result.MatchedRules);
             Assert.Equal("Map.A", XDocument.Parse(result.OutputXml).Root!.Element("MapName")!.Value);
-            Assert.Equal("Map.B", XDocument.Parse(XmlRuleRuntime.Evaluate(policy, Facts("002", "1")).OutputXml).Root!.Element("MapName")!.Value);
+            Assert.Equal("Map.B", XDocument.Parse(XmlRuleRuntime.Evaluate(policy, Facts("002", "1"), TestContext.Current.CancellationToken).OutputXml).Root!.Element("MapName")!.Value);
         }
     }
 
@@ -74,7 +74,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     [InlineData("001", "false")]
     public void UnmatchedFacts_AreNotSuccessShapedFallbacks(string group, string batch)
     {
-        Assert.Contains("No XML rule matched", Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), Facts(group, batch))).Message);
+        Assert.Contains("No XML rule matched", Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), Facts(group, batch), TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]
@@ -82,9 +82,9 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     {
         var policy = Native();
         policy.Rules[0].Conditions[0].Value = "ClientA";
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("clienta", "true")));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("clienta", "true"), TestContext.Current.CancellationToken));
         policy.Rules[0].Active = false;
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("ClientA", "true")));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("ClientA", "true"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -93,9 +93,9 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         var policy = Native();
         policy.Rules[1].Conditions[0].Value = "001";
         policy.Rules[1].Priority = 100;
-        Assert.Contains("conflicting", Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("001", "true"))).Message);
+        Assert.Contains("conflicting", Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken)).Message);
         policy.Rules[1].Assignments[0].Value = "Map.A";
-        Assert.Equal(2, XmlRuleRuntime.Evaluate(policy, Facts("001", "true")).MatchedRules.Count);
+        Assert.Equal(2, XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken).MatchedRules.Count);
     }
 
     [Theory]
@@ -106,7 +106,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     [InlineData("<IntegrationRules xmlns='urn:test'><GroupID xmlns=''>001</GroupID><IsBatch xmlns=''>invalid</IsBatch><MapName xmlns=''/></IntegrationRules>")]
     public void InvalidFacts_AreRejected(string xml)
     {
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), xml));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), xml, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -115,12 +115,11 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         var policy = Assert.IsType<string>(Assert.Single(Analyze(Export(Policy(1, 2)))).ProposedPolicyJson);
         var first = new IntegrationPayload("a.xml", BinaryData.FromString(Facts("001", "true")), "application/xml", new Dictionary<string, string> { ["sourceId"] = "facts", ["correlationId"] = "synthetic" });
         var other = new IntegrationPayload("b.xml", BinaryData.FromString("unchanged"), "application/xml", new Dictionary<string, string> { ["sourceId"] = "other" });
-        var output = await new XmlRulesAugmentModule().AugmentAsync(new("test", "run", DateTimeOffset.UtcNow), new([first, other]),
-            new ModuleStepDefinition { Settings = new() { ["policyJson"] = policy, ["sourceId"] = "facts" } }, default);
+        var output = await new XmlRulesAugmentModule().AugmentAsync(new("test", "run", DateTimeOffset.UtcNow), new([first, other]), new ModuleStepDefinition { Settings = new() { ["policyJson"] = policy, ["sourceId"] = "facts" } }, TestContext.Current.CancellationToken);
         Assert.Equal("synthetic", output.Payloads[0].Metadata["correlationId"]);
         Assert.Equal("1.2", output.Payloads[0].Metadata["xmlRulesVersion"]);
         Assert.Same(other, output.Payloads[1]);
-        Assert.Equal(XmlRuleRuntime.Evaluate(XmlRuleRuntime.ReadPolicy(policy), first.GetText()).OutputXml, output.Payloads[0].GetText());
+        Assert.Equal(XmlRuleRuntime.Evaluate(XmlRuleRuntime.ReadPolicy(policy), first.GetText(), TestContext.Current.CancellationToken).OutputXml, output.Payloads[0].GetText());
     }
 
     [Fact]
@@ -129,7 +128,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         var path = Write("rules.xml", Export(Policy(1, 2)));
         var project = Write("Generic.btproj", "<Project><PropertyGroup><AssemblyName>Generic</AssemblyName></PropertyGroup><ItemGroup><XLang Include='Process.odx'/></ItemGroup></Project>");
         Write("Process.odx", "<?xml version='1.0'?><om:MetaModel xmlns:om='http://schemas.microsoft.com/BizTalk/2003/DesignerData'><om:Element Type='CallRules'><om:Property Name='PolicyName' Value='Any Policy'/></om:Element></om:MetaModel>");
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalRulePaths = [path, path] }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalRulePaths = [path, path] }, TestContext.Current.CancellationToken);
         Assert.Single(result.RulePolicies);
         Assert.False(result.FlowCandidates.Single().DraftFlow.Enabled);
         Assert.NotNull(result.FlowCandidates.Single().DraftFlow.Migration);
@@ -161,7 +160,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         {
             var policy = XmlRuleRuntime.ReadPolicy(version.ProposedPolicyJson!);
             Assert.Equal("Map.Final", Assert.Single(policy.Rules[0].Assignments).Value);
-            Assert.Equal("Map.Final", XDocument.Parse(XmlRuleRuntime.Evaluate(policy, Facts("001", "true")).OutputXml).Root!.Element("MapName")!.Value);
+            Assert.Equal("Map.Final", XDocument.Parse(XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken).OutputXml).Root!.Element("MapName")!.Value);
             Assert.Contains(version.Diagnostics, issue => issue.Contains("final source action's value", StringComparison.Ordinal));
         }
     }
@@ -176,11 +175,11 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         var policy = XmlRuleRuntime.ReadPolicy(Assert.Single(Analyze(Export(source))).ProposedPolicyJson!);
         Assert.True(policy.Rules[0].Active);
         Assert.False(policy.Rules[0].ConstantCondition);
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("001", "true")));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken));
         comparison.Element(Brl + "rhs")!.ReplaceNodes(Constant("boolean", "true"));
         policy = XmlRuleRuntime.ReadPolicy(Assert.Single(Analyze(Export(source))).ProposedPolicyJson!);
         Assert.True(policy.Rules[0].ConstantCondition);
-        Assert.Contains("Client A", XmlRuleRuntime.Evaluate(policy, Facts("001", "true")).MatchedRules);
+        Assert.Contains("Client A", XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken).MatchedRules);
     }
 
     [Fact]
@@ -195,7 +194,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         source.Descendants(Brl + "compare").First().Element(Brl + "rhs")!.ReplaceNodes(Constant("string", " "));
         policy = XmlRuleRuntime.ReadPolicy(Assert.Single(Analyze(Export(source))).ProposedPolicyJson!);
         Assert.Equal(" ", policy.Rules[0].Conditions[0].Value);
-        Assert.Contains("Client A", XmlRuleRuntime.Evaluate(policy, Facts(" ", "true")).MatchedRules);
+        Assert.Contains("Client A", XmlRuleRuntime.Evaluate(policy, Facts(" ", "true"), TestContext.Current.CancellationToken).MatchedRules);
     }
 
     [Fact]
@@ -214,7 +213,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     {
         foreach (var paths in new[] { new[] { "" }, Enumerable.Repeat("rules.xml", 33).ToArray() })
             await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
-            { SourcePath = "does-not-exist.btproj", AdditionalRulePaths = paths }, default));
+            { SourcePath = "does-not-exist.btproj", AdditionalRulePaths = paths }, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -222,7 +221,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     {
         Assert.Throws<ArgumentException>(() => XmlRuleRuntime.ReadPolicy("{\"unexpected\":true}"));
         Assert.Throws<ArgumentException>(() => XmlRuleRuntime.ReadPolicy(new string(' ', XmlRuleRuntime.MaxPolicyCharacters + 1)));
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), new string(' ', XmlRuleRuntime.MaxXmlCharacters + 1)));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(Native(), new string(' ', XmlRuleRuntime.MaxXmlCharacters + 1), TestContext.Current.CancellationToken));
         Assert.Throws<OperationCanceledException>(() => XmlRuleRuntime.Evaluate(Native(), Facts("001", "true"), new CancellationToken(true)));
         var policy = Native();
         policy.Rules[0].Assignments[0].Type = "integer";
@@ -237,7 +236,7 @@ public sealed class BizTalkRulePolicyTests : IDisposable
     {
         var policy = Native();
         policy.Rules = Enumerable.Repeat(policy.Rules[0], 512).ToList();
-        Assert.Equal(512, XmlRuleRuntime.Evaluate(policy, Facts("001", "true")).MatchedRules.Count);
+        Assert.Equal(512, XmlRuleRuntime.Evaluate(policy, Facts("001", "true"), TestContext.Current.CancellationToken).MatchedRules.Count);
         policy.Rules.Add(policy.Rules[0]);
         Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Validate(policy));
         policy = Native();
@@ -262,16 +261,16 @@ public sealed class BizTalkRulePolicyTests : IDisposable
         var facts = XDocument.Parse(Facts("001", "true"));
         var padding = new XElement("Padding", "x");
         facts.Root!.Add(padding);
-        var initial = XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting)).OutputXml;
+        var initial = XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting), TestContext.Current.CancellationToken).OutputXml;
         padding.Value = new string('x', XmlRuleRuntime.MaxXmlCharacters - initial.Length + 1);
-        Assert.Equal(XmlRuleRuntime.MaxXmlCharacters, XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting)).OutputXml.Length);
+        Assert.Equal(XmlRuleRuntime.MaxXmlCharacters, XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting), TestContext.Current.CancellationToken).OutputXml.Length);
         padding.Value += "x";
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting)));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, facts.ToString(SaveOptions.DisableFormatting), TestContext.Current.CancellationToken));
         facts = XDocument.Parse(Facts("001", "true"));
         facts.Root!.Add(Enumerable.Range(0, 4093).Select(index => new XElement("Extra" + index)));
-        XmlRuleRuntime.Evaluate(policy, facts.ToString());
+        XmlRuleRuntime.Evaluate(policy, facts.ToString(), TestContext.Current.CancellationToken);
         facts.Root.Add(new XElement("Extra4093"));
-        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, facts.ToString()));
+        Assert.Throws<ArgumentException>(() => XmlRuleRuntime.Evaluate(policy, facts.ToString(), TestContext.Current.CancellationToken));
     }
 
     private XmlRulePolicy Native() => XmlRuleRuntime.ReadPolicy(Assert.IsType<string>(Assert.Single(Analyze(Export(Policy(1, 0)))).ProposedPolicyJson));

@@ -50,13 +50,13 @@ public sealed class StorageSettingsTests
         builder.Services.AddSingleton(settings);
         await using var app = builder.Build();
         app.MapStorageEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var client = new MulseApiClient(http);
-            var response = await client.GetStorageAsync(default);
+            var response = await client.GetStorageAsync(TestContext.Current.CancellationToken);
             Assert.Equal(expectedProvider, response.Provider);
             Assert.Equal(expectedProvider != "Json", response.ConnectionConfigured);
             Assert.Equal(expectedMigrations, response.ApplyMigrations);
@@ -68,7 +68,7 @@ public sealed class StorageSettingsTests
                 "Json" => Path.Combine(root, "Data", "legacy.json"),
                 _ => null
             }, response.DataFile);
-            var json = await http.GetStringAsync("/api/workspace/storage");
+            var json = await http.GetStringAsync("/api/workspace/storage", TestContext.Current.CancellationToken);
             Assert.DoesNotContain("connection-password-sentinel", json);
             Assert.DoesNotContain("private-host-sentinel", json);
             Assert.DoesNotContain("private-db-sentinel", json);
@@ -81,13 +81,13 @@ public sealed class StorageSettingsTests
             Assert.Equal(90, response.ShutdownDrainSeconds);
             Assert.Equal(64, response.MaxConcurrentExecutions);
             Assert.Equal(10000, response.MaxPendingMessages);
-            using var change = await http.PutAsync("/api/workspace/storage", new StringContent("{}"));
+            using var change = await http.PutAsync("/api/workspace/storage", new StringContent("{}"), TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.MethodNotAllowed, change.StatusCode);
             Assert.False(Directory.Exists(root));
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 

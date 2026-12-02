@@ -82,7 +82,7 @@ public sealed class RenderPipelineUiTests
             Deliveries = [new() { Render = new() { Module = "render-pipeline", Settings = new() { ["stagesJson"] = saved } }, Delivers = [new() { Deliver = new() { Module = "deliver" } }] }] };
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, new InMemoryFlowOrchestrationStateStore(), new InMemoryFlowRetryStateStore(),
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("scratch", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("scratch", TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal(new[] { "second", "first" }, visited); Assert.Equal("second-output", delivered.Single().Payloads.Single().GetText());
         await (Task)Invoke(editor, "Remove", first)!; Assert.Single(RenderPipelineDefinition.Read(saved));
     }
@@ -138,10 +138,10 @@ public sealed class RenderPipelineUiTests
     {
         var invoker = new FailingInvoker(); var module = new RenderPipelineModule(invoker);
         var step = new ModuleStepDefinition { Module = "render-pipeline", Settings = new() { ["stagesJson"] = "[{\"module\":\"first\",\"settings\":{}},{\"module\":\"second\",\"settings\":{}}]" } };
-        await Assert.ThrowsAsync<IOException>(() => module.RenderAsync(new("scratch", "run", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, default));
+        await Assert.ThrowsAsync<IOException>(() => module.RenderAsync(new("scratch", "run", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, TestContext.Current.CancellationToken));
         Assert.Equal(new[] { "first" }, invoker.Calls);
         step.Settings["stagesJson"] = "[{\"module\":\"render-pipeline\",\"settings\":{}}]";
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(new("scratch", "run", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(new("scratch", "run", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, TestContext.Current.CancellationToken));
         Assert.Single(invoker.Calls);
     }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime

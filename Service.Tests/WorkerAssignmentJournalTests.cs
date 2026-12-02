@@ -15,40 +15,40 @@ public sealed class WorkerAssignmentJournalTests
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
         var completed = Context("orders", "completed");
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
-        await pair.Journal.BeginAsync(new() { Id = completed.FlowId }, completed, default);
-        await pair.Journal.FinishAsync(completed, "Completed", null, default);
+        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = completed.FlowId }, completed, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(completed, "Completed", null, TestContext.Current.CancellationToken);
         var incarnation = Guid.NewGuid();
         var otherIncarnation = Guid.NewGuid();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("invoices", "run-1", incarnation, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "missing", incarnation, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "completed", incarnation, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => pair.Journal.AssignWorkerAsync("orders", "run-1", Guid.Empty, default));
-        var assigned = await pair.Journal.AssignWorkerAsync("ORDERS", "RUN-1", incarnation, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("invoices", "run-1", incarnation, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "missing", incarnation, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "completed", incarnation, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => pair.Journal.AssignWorkerAsync("orders", "run-1", Guid.Empty, TestContext.Current.CancellationToken));
+        var assigned = await pair.Journal.AssignWorkerAsync("ORDERS", "RUN-1", incarnation, TestContext.Current.CancellationToken);
         Assert.NotEqual(Guid.Empty, assigned);
-        var independent = await pair.Journal.AssignWorkerAsync("invoices", "run-2", incarnation, default);
+        var independent = await pair.Journal.AssignWorkerAsync("invoices", "run-2", incarnation, TestContext.Current.CancellationToken);
         Assert.NotEqual(assigned, independent);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", otherIncarnation, assigned, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, independent, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("invoices", "run-1", incarnation, assigned, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", otherIncarnation, assigned, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, independent, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync("invoices", "run-1", incarnation, assigned, TestContext.Current.CancellationToken));
         using (var db = fixture.Factory.CreateDbContext())
         {
-            var saved = await db.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-1");
+            var saved = await db.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-1", cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(incarnation, saved.WorkerIncarnation);
             Assert.Equal(assigned, saved.WorkerAssignment);
         }
 
         var restarted = fixture.Journal();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, default));
-        await restarted.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, assigned, default);
-        var replacement = await restarted.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, TestContext.Current.CancellationToken));
+        await restarted.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, assigned, TestContext.Current.CancellationToken);
+        var replacement = await restarted.Journal.AssignWorkerAsync("orders", "run-1", otherIncarnation, TestContext.Current.CancellationToken);
         Assert.NotEqual(assigned, replacement);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, assigned, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.RevokeWorkerAssignmentAsync("orders", "run-1", incarnation, assigned, TestContext.Current.CancellationToken));
         using var after = fixture.Factory.CreateDbContext();
-        var orderRow = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-1");
-        var invoiceRow = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-2");
+        var orderRow = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-1", cancellationToken: TestContext.Current.CancellationToken);
+        var invoiceRow = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == "run-2", cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(otherIncarnation, orderRow.WorkerIncarnation);
         Assert.Equal(replacement, orderRow.WorkerAssignment);
         Assert.Equal(incarnation, invoiceRow.WorkerIncarnation);
@@ -64,40 +64,40 @@ public sealed class WorkerAssignmentJournalTests
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
         var batch = new IntegrationBatch([new("message", BinaryData.FromString("input"), "text/plain", new Dictionary<string, string>())]);
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
+        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
         var incarnation = Guid.NewGuid();
-        var assignment = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
-        var independent = await pair.Journal.AssignWorkerAsync(invoices.FlowId, invoices.ExecutionId, incarnation, default);
-        await pair.Journal.StageForWorkerAsync(orders, "fetch:a", "Started", batch, null, incarnation, assignment, default);
+        var assignment = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, TestContext.Current.CancellationToken);
+        var independent = await pair.Journal.AssignWorkerAsync(invoices.FlowId, invoices.ExecutionId, incarnation, TestContext.Current.CancellationToken);
+        await pair.Journal.StageForWorkerAsync(orders, "fetch:a", "Started", batch, null, incarnation, assignment, TestContext.Current.CancellationToken);
         using var before = fixture.Factory.CreateDbContext();
-        var original = await before.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == orders.ExecutionId);
-        var events = await before.ExecutionEvents.CountAsync();
-        var snapshots = await before.Messages.CountAsync();
+        var original = await before.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == orders.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
+        var events = await before.ExecutionEvents.CountAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var snapshots = await before.Messages.CountAsync(cancellationToken: TestContext.Current.CancellationToken);
 
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:b", "Started", batch, null, Guid.NewGuid(), assignment, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:b", "Started", batch, null, incarnation, independent, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(Context("invoices", "run-1"), "fetch:b", "Started", batch, null, incarnation, assignment, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageAsync(orders, "fetch:b", "Started", batch, null, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:b", "Started", batch, null, Guid.NewGuid(), assignment, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:b", "Started", batch, null, incarnation, independent, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(Context("invoices", "run-1"), "fetch:b", "Started", batch, null, incarnation, assignment, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageAsync(orders, "fetch:b", "Started", batch, null, TestContext.Current.CancellationToken));
         using (var after = fixture.Factory.CreateDbContext())
         {
-            var execution = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == orders.ExecutionId);
+            var execution = await after.Executions.AsNoTracking().SingleAsync(row => row.ExecutionId == orders.ExecutionId, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(original.Definition, execution.Definition);
-            Assert.Equal(events, await after.ExecutionEvents.CountAsync());
-            Assert.Equal(snapshots, await after.Messages.CountAsync());
+            Assert.Equal(events, await after.ExecutionEvents.CountAsync(cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal(snapshots, await after.Messages.CountAsync(cancellationToken: TestContext.Current.CancellationToken));
         }
-        await pair.Journal.StageForWorkerAsync(invoices, "fetch:independent", "Started", batch, null, incarnation, independent, default);
-        await pair.Journal.RevokeWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, assignment, default);
-        var replacement = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:old", "Started", batch, null, incarnation, assignment, default));
-        await pair.Journal.StageForWorkerAsync(orders, "fetch:new", "Started", batch, null, incarnation, replacement, default);
-        await pair.Journal.FinishForWorkerAsync(orders, "Completed", null, incarnation, replacement, default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:late", "Started", batch, null, incarnation, replacement, default));
+        await pair.Journal.StageForWorkerAsync(invoices, "fetch:independent", "Started", batch, null, incarnation, independent, TestContext.Current.CancellationToken);
+        await pair.Journal.RevokeWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, assignment, TestContext.Current.CancellationToken);
+        var replacement = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:old", "Started", batch, null, incarnation, assignment, TestContext.Current.CancellationToken));
+        await pair.Journal.StageForWorkerAsync(orders, "fetch:new", "Started", batch, null, incarnation, replacement, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishForWorkerAsync(orders, "Completed", null, incarnation, replacement, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(orders, "fetch:late", "Started", batch, null, incarnation, replacement, TestContext.Current.CancellationToken));
         using var final = fixture.Factory.CreateDbContext();
-        Assert.DoesNotContain(await final.ExecutionEvents.ToArrayAsync(), row => row.Stage is "fetch:b" or "fetch:old" or "fetch:late");
-        Assert.Contains(await final.ExecutionEvents.ToArrayAsync(), row => row.Stage == "fetch:new");
-        Assert.Contains(await final.ExecutionEvents.ToArrayAsync(), row => row.Stage == "fetch:independent");
-        Assert.Equal(3, await final.Messages.CountAsync());
+        Assert.DoesNotContain(await final.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage is "fetch:b" or "fetch:old" or "fetch:late");
+        Assert.Contains(await final.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage == "fetch:new");
+        Assert.Contains(await final.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage == "fetch:independent");
+        Assert.Equal(3, await final.Messages.CountAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -108,21 +108,21 @@ public sealed class WorkerAssignmentJournalTests
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
         var incarnation = Guid.NewGuid();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, TestContext.Current.CancellationToken);
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(context, "fetch:source", "Started", null, null, incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(context, "fetch:source", "Started", null, null, incarnation, assignment, TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         var restarted = fixture.Journal();
         using var db = fixture.Factory.CreateDbContext();
-        var events = await db.ExecutionEvents.AsNoTracking().Where(row => row.Stage == "fetch:source").ToArrayAsync();
+        var events = await db.ExecutionEvents.AsNoTracking().Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Single(events);
         Assert.Equal("Started", events[0].State);
-        var execution = await db.Executions.AsNoTracking().SingleAsync();
+        var execution = await db.Executions.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(incarnation, execution.WorkerIncarnation);
         Assert.Equal(assignment, execution.WorkerAssignment);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), default));
-        Assert.Single(await db.ExecutionEvents.AsNoTracking().Where(row => row.Stage == "fetch:source").ToArrayAsync());
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), TestContext.Current.CancellationToken));
+        Assert.Single(await db.ExecutionEvents.AsNoTracking().Where(row => row.Stage == "fetch:source").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -133,8 +133,8 @@ public sealed class WorkerAssignmentJournalTests
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
         var incarnation = Guid.NewGuid();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, TestContext.Current.CancellationToken);
         async Task<bool> Write()
         {
             try
@@ -149,14 +149,14 @@ public sealed class WorkerAssignmentJournalTests
             }
         }
         var write = Write();
-        var revoke = pair.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default);
+        var revoke = pair.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, TestContext.Current.CancellationToken);
         await Task.WhenAll(write, revoke);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(context, "fetch:after", "Started", null, null, incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageForWorkerAsync(context, "fetch:after", "Started", null, null, incarnation, assignment, TestContext.Current.CancellationToken));
         using var db = fixture.Factory.CreateDbContext();
-        var events = await db.ExecutionEvents.AsNoTracking().ToArrayAsync();
+        var events = await db.ExecutionEvents.AsNoTracking().ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(await write ? 1 : 0, events.Count(row => row.Stage == "fetch:race"));
         Assert.DoesNotContain(events, row => row.Stage == "fetch:after");
-        var execution = await db.Executions.AsNoTracking().SingleAsync();
+        var execution = await db.Executions.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Null(execution.WorkerIncarnation);
         Assert.Null(execution.WorkerAssignment);
     }
@@ -168,15 +168,15 @@ public sealed class WorkerAssignmentJournalTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var incarnation = Guid.NewGuid();
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         var restarted = fixture.Journal();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), TestContext.Current.CancellationToken));
         using var db = fixture.Factory.CreateDbContext();
-        var execution = await db.Executions.AsNoTracking().SingleAsync();
+        var execution = await db.Executions.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(incarnation, execution.WorkerIncarnation);
         Assert.NotNull(execution.WorkerAssignment);
         Assert.NotEqual(Guid.Empty, execution.WorkerAssignment);
@@ -191,21 +191,21 @@ public sealed class WorkerAssignmentJournalTests
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
         var incarnation = Guid.NewGuid();
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, TestContext.Current.CancellationToken);
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         var restarted = fixture.Journal();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, TestContext.Current.CancellationToken));
         using (var db = fixture.Factory.CreateDbContext())
         {
-            var execution = await db.Executions.AsNoTracking().SingleAsync();
+            var execution = await db.Executions.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Null(execution.WorkerIncarnation);
             Assert.Null(execution.WorkerAssignment);
             Assert.Equal("Running", execution.State);
         }
-        var replacement = await restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), default);
+        var replacement = await restarted.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, Guid.NewGuid(), TestContext.Current.CancellationToken);
         Assert.NotEqual(assignment, replacement);
     }
 
@@ -216,7 +216,7 @@ public sealed class WorkerAssignmentJournalTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context("orders", "run-1");
-        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         var incarnations = new[] { Guid.NewGuid(), Guid.NewGuid() };
         async Task<Guid?> Assign(Guid incarnation)
         {
@@ -231,7 +231,7 @@ public sealed class WorkerAssignmentJournalTests
         Assert.Single(assignments, assignment => assignment is not null);
         var winner = assignments[0] is not null ? 0 : 1;
         using var db = fixture.Factory.CreateDbContext();
-        var execution = await db.Executions.AsNoTracking().SingleAsync();
+        var execution = await db.Executions.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(incarnations[winner], execution.WorkerIncarnation);
         Assert.Equal(assignments[winner], execution.WorkerAssignment);
     }

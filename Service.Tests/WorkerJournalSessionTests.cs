@@ -16,24 +16,24 @@ public sealed class WorkerJournalSessionTests
         var session = new WorkerJournalSession(pair.Journal, "orders", "run-1", "generation-1");
         var context = Context();
         var flow = new PipelineDefinition { Id = "orders" };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("old-generation", flow, context, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", new() { Id = "invoices" }, context, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", flow, Context("invoices"), default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", flow, Context(execution: "run-2"), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("old-generation", flow, context, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", new() { Id = "invoices" }, context, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", flow, Context("invoices"), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", flow, Context(execution: "run-2"), TestContext.Current.CancellationToken));
         using (var before = fixture.Factory.CreateDbContext()) Assert.Empty(before.Executions);
-        await session.BeginAsync("generation-1", new() { Id = "ORDERS" }, Context("ORDERS", "RUN-1"), default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.FinishAsync("generation-1", Context(execution: "run-2"), "Completed", null, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync("generation-1", Context("invoices"), "fetch:a", "Started", null, null, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ValidateStageResumeAsync("generation-1", new() { FlowId = "orders", ExecutionId = "run-2" }, false, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.PrepareDeliveryIntentAsync("old-generation", context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.DeliveryStateAsync("old-generation", context, "delivery:0:deliver:0", "Succeeded", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "invoices", "run-1", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.EnsureAvailableAsync("old-generation", "orders", "run-1", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", new string('x', 257), "run-1", default));
-        await session.EnsureAvailableAsync("generation-1", "orders", "run-1", default);
+        await session.BeginAsync("generation-1", new() { Id = "ORDERS" }, Context("ORDERS", "RUN-1"), TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.FinishAsync("generation-1", Context(execution: "run-2"), "Completed", null, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync("generation-1", Context("invoices"), "fetch:a", "Started", null, null, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ValidateStageResumeAsync("generation-1", new() { FlowId = "orders", ExecutionId = "run-2" }, false, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.PrepareDeliveryIntentAsync("old-generation", context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.DeliveryStateAsync("old-generation", context, "delivery:0:deliver:0", "Succeeded", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "invoices", "run-1", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.EnsureAvailableAsync("old-generation", "orders", "run-1", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", new string('x', 257), "run-1", TestContext.Current.CancellationToken));
+        await session.EnsureAvailableAsync("generation-1", "orders", "run-1", TestContext.Current.CancellationToken);
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal("Running", (await db.Executions.SingleAsync()).State);
-        Assert.Equal(1, await db.ExecutionEvents.CountAsync());
+        Assert.Equal("Running", (await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Equal(1, await db.ExecutionEvents.CountAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.Empty(db.Deliveries);
     }
 
@@ -47,22 +47,22 @@ public sealed class WorkerJournalSessionTests
         var context = Context();
         var action = new DeliveryActionDefinition { Deliver = new() { Module = "deliver" } };
         var input = Batch("input");
-        await session.BeginAsync("generation-1", new() { Id = "orders" }, context, default);
-        await session.StageAsync("generation-1", context, "delivery:0:deliver:0", "Started", input, null, default);
-        var prepared = await session.PrepareDeliveryIntentAsync("generation-1", context, "delivery:0:deliver:0", action, input, default);
-        await session.DeliveryStateAsync("generation-1", context, "delivery:0:deliver:0", "InFlight", default);
+        await session.BeginAsync("generation-1", new() { Id = "orders" }, context, TestContext.Current.CancellationToken);
+        await session.StageAsync("generation-1", context, "delivery:0:deliver:0", "Started", input, null, TestContext.Current.CancellationToken);
+        var prepared = await session.PrepareDeliveryIntentAsync("generation-1", context, "delivery:0:deliver:0", action, input, TestContext.Current.CancellationToken);
+        await session.DeliveryStateAsync("generation-1", context, "delivery:0:deliver:0", "InFlight", TestContext.Current.CancellationToken);
         context.CaptureResponse(Batch("reply"));
-        await session.DeliveryStateAsync("generation-1", context, "delivery:0:deliver:0", "Succeeded", default);
+        await session.DeliveryStateAsync("generation-1", context, "delivery:0:deliver:0", "Succeeded", TestContext.Current.CancellationToken);
         var resumed = Context();
-        var succeeded = await session.PrepareDeliveryIntentAsync("generation-1", resumed, "delivery:0:deliver:0", action, input, default);
+        var succeeded = await session.PrepareDeliveryIntentAsync("generation-1", resumed, "delivery:0:deliver:0", action, input, TestContext.Current.CancellationToken);
         Assert.Equal(prepared.Id, succeeded.Id);
         Assert.Equal("Succeeded", succeeded.State);
         Assert.Equal("reply", Assert.Single(resumed.CapturedResponses).GetText());
         await session.RevokeAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.FinishAsync("generation-1", context, "Completed", null, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.FinishAsync("generation-1", context, "Completed", null, TestContext.Current.CancellationToken));
         using var db = fixture.Factory.CreateDbContext();
-        Assert.Equal("Running", (await db.Executions.SingleAsync()).State);
-        Assert.Equal("Succeeded", (await db.Deliveries.SingleAsync()).State);
+        Assert.Equal("Running", (await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
+        Assert.Equal("Succeeded", (await db.Deliveries.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
     }
 
     [Fact]
@@ -71,19 +71,19 @@ public sealed class WorkerJournalSessionTests
         var journal = new BlockingJournal();
         var session = new WorkerJournalSession(journal, "orders", "run-1", "generation-1");
         var independent = new WorkerJournalSession(journal, "invoices", "run-2", "generation-2");
-        var started = session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), default);
-        await journal.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "orders", "run-1", default));
+        var started = session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), TestContext.Current.CancellationToken);
+        await journal.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "orders", "run-1", TestContext.Current.CancellationToken));
         var drained = session.RevokeAsync();
         Assert.False(drained.IsCompleted);
         Assert.Same(drained, session.RevokeAsync());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "orders", "run-1", default));
-        Assert.False(await independent.IsBlockedAsync("generation-2", "invoices", "run-2", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.IsBlockedAsync("generation-1", "orders", "run-1", TestContext.Current.CancellationToken));
+        Assert.False(await independent.IsBlockedAsync("generation-2", "invoices", "run-2", TestContext.Current.CancellationToken));
         journal.Release.SetResult();
-        await started.WaitAsync(TimeSpan.FromSeconds(5));
-        await drained.WaitAsync(TimeSpan.FromSeconds(5));
+        await started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await drained.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(1, journal.BeginCalls);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -103,12 +103,12 @@ public sealed class WorkerJournalSessionTests
     {
         var journal = new BlockingJournal { Fail = true };
         var session = new WorkerJournalSession(journal, "orders", "run-1", "generation-1");
-        var started = session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), default);
-        await journal.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var started = session.BeginAsync("generation-1", new() { Id = "orders" }, Context(), TestContext.Current.CancellationToken);
+        await journal.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var drained = session.RevokeAsync();
         journal.Release.SetResult();
         await Assert.ThrowsAsync<IOException>(() => started);
-        await drained.WaitAsync(TimeSpan.FromSeconds(5));
+        await drained.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(1, journal.BeginCalls);
     }
 

@@ -66,8 +66,8 @@ public sealed class NativeMapMultiInputTests
     [Fact]
     public void InlineAggregateWrapper_IsAnalyzedWithThePartSchemas()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd]);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input)).Root!;
+        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken);
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("H1", result.Element(Out + "Code")!.Value);
         Assert.Equal("O9", result.Element(Out + "OrderId")!.Value);
         Assert.Equal(["a", "b"], result.Elements(Out + "Row").Select(row => row.Element(Out + "Sku")!.Value));
@@ -79,7 +79,7 @@ public sealed class NativeMapMultiInputTests
     [Fact]
     public void ConvertedMap_KeepsTheWrapperWhenSchemasAreEmbedded()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken);
         Assert.Contains("InputMessagePart_1", conversion.MappingJson, StringComparison.Ordinal);
         Assert.Contains("urn:head", conversion.MappingJson, StringComparison.Ordinal);
     }
@@ -87,40 +87,47 @@ public sealed class NativeMapMultiInputTests
     [Fact]
     public async Task PartsRenderOutput_FeedsTheConvertedMapAsDocumentedInTheWarning()
     {
-        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd]);
-        var step = new ModuleStepDefinition { Module = "xml-parts-render", Settings = new()
+        var conversion = BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken);
+        var step = new ModuleStepDefinition
         {
-            ["rootName"] = "Root", ["rootNamespace"] = AggregateNs, ["partNames"] = "InputMessagePart_0,InputMessagePart_1", ["outputName"] = "parts.xml"
-        } };
+            Module = "xml-parts-render",
+            Settings = new()
+            {
+                ["rootName"] = "Root",
+                ["rootNamespace"] = AggregateNs,
+                ["partNames"] = "InputMessagePart_0,InputMessagePart_1",
+                ["outputName"] = "parts.xml"
+            }
+        };
         var parts = new IntegrationBatch([
             new IntegrationPayload("0.xml", BinaryData.FromString("<Header xmlns='urn:head'><Code>H1</Code></Header>"), "application/xml", new Dictionary<string, string>()),
             new IntegrationPayload("1.xml", BinaryData.FromString("<Order xmlns='urn:body'><Id>O9</Id><Line><Sku>a</Sku></Line></Order>"), "application/xml", new Dictionary<string, string>())]);
-        var aggregate = Assert.Single((await new XmlPartsRenderModule().RenderAsync(new FlowExecutionContext("parts", "synthetic", DateTimeOffset.UtcNow), parts, step, default)).Payloads);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(aggregate.GetText())).Root!;
+        var aggregate = Assert.Single((await new XmlPartsRenderModule().RenderAsync(new FlowExecutionContext("parts", "synthetic", DateTimeOffset.UtcNow), parts, step, TestContext.Current.CancellationToken)).Payloads);
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(aggregate.GetText(), cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("H1", result.Element(Out + "Code")!.Value);
         Assert.Equal("a", result.Element(Out + "Row")!.Element(Out + "Sku")!.Value);
     }
 
     [Fact]
     public void MissingPartSchema_IsRefused()
-        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [BodyXsd], [TargetXsd]));
+        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, Wrapper), [BodyXsd], [TargetXsd], TestContext.Current.CancellationToken));
 
     [Fact]
     public void InlineSchemaThatIsNotTheAggregateWrapper_IsRefused()
     {
         var other = Wrapper.Replace(AggregateNs, "urn:other", StringComparison.Ordinal);
-        var exception = Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, other), [HeaderXsd, BodyXsd], [TargetXsd]));
+        var exception = Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, other), [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken));
         Assert.Contains("aggregate wrapper", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void InlineSchemaBesideAReference_IsRefused()
-        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, Wrapper + "<Reference Location=\"X\" />"), [HeaderXsd, BodyXsd], [TargetXsd]));
+        => Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(Map(Links, Wrapper + "<Reference Location=\"X\" />"), [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken));
 
     [Fact]
     public void InlineTargetSchema_IsStillUnsupported()
     {
         var map = Map(Links, string.Empty).Replace("<TrgTree RootNode_Name=\"Result\"/>", $"<TrgTree RootNode_Name=\"Result\">{Wrapper}</TrgTree>", StringComparison.Ordinal);
-        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [HeaderXsd, BodyXsd], [TargetXsd]));
+        Assert.Throws<ArgumentException>(() => BizTalkNativeMapConverter.Convert(map, [HeaderXsd, BodyXsd], [TargetXsd], TestContext.Current.CancellationToken));
     }
 }

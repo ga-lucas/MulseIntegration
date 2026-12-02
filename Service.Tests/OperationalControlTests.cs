@@ -26,7 +26,7 @@ public sealed class OperationalControlTests
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
         var store = fixture.Store();
-        await store.SetMaintenanceAsync(true, default);
+        await store.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         using var lifetime = new ProcessingCoordinatorTests.TestLifetime();
         using var coordinator = new ProcessingCoordinator(store, lifetime, Options.Create(new ProcessingOptions()),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ProcessingCoordinator>.Instance);
@@ -62,7 +62,7 @@ public sealed class OperationalControlTests
             foreach (var state in new[] { "Unknown", "Unknown", "InFlight", "Succeeded" })
                 session.Db.Deliveries.Add(new() { Key = WorkspaceDocument.Identity(state, Guid.NewGuid().ToString()), Id = Guid.NewGuid(), ExecutionKey = key, State = state });
             return Task.FromResult(true);
-        }, true, default);
+        }, true, TestContext.Current.CancellationToken);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -72,13 +72,13 @@ public sealed class OperationalControlTests
         builder.Services.AddSingleton<ProcessingCoordinator>();
         await using var app = builder.Build();
         app.MapProcessingEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var client = new MulseApiClient(http);
-            var response = await client.GetProcessingBacklogAsync(default);
+            var response = await client.GetProcessingBacklogAsync(TestContext.Current.CancellationToken);
             Assert.True(response.DurableInboxSupported);
             Assert.Equal(4, response.UnfinishedMessages);
             Assert.Equal(2, response.PendingMessages);
@@ -88,13 +88,13 @@ public sealed class OperationalControlTests
             Assert.Equal(2, response.UnknownDeliveries);
             Assert.Equal(1, response.InFlightDeliveries);
             Assert.Equal(17, response.MaxPendingMessages);
-            using var raw = await http.GetAsync("/api/workspace/processing/backlog");
+            using var raw = await http.GetAsync("/api/workspace/processing/backlog", TestContext.Current.CancellationToken);
             Assert.True(raw.Headers.CacheControl!.NoStore);
-            var json = await raw.Content.ReadAsStringAsync();
+            var json = await raw.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.DoesNotContain("private-definition-sentinel", json);
             Assert.DoesNotContain("private-message-sentinel", json);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Theory]

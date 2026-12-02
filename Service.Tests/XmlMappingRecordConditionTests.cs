@@ -13,20 +13,22 @@ public sealed class XmlMappingRecordConditionTests
 
     private static XmlMappingDefinition Singleton(string target = "Meta", XmlValueExpression? condition = null) => new()
     {
-        Version = 2, TargetRoot = "Out",
+        Version = 2,
+        TargetRoot = "Out",
         Fields = [new() { SourcePath = "/In/A", TargetPath = "Meta/A" }],
         RecordConditions = [new() { TargetPath = target, Condition = condition ?? Gt("/In/N", "0") }]
     };
 
     private static XmlMappingDefinition Repeating() => new()
     {
-        Version = 2, TargetRoot = "Out",
+        Version = 2,
+        TargetRoot = "Out",
         Repeats = [new() { SourcePath = "/In/Item", TargetPath = "Row" }],
         Fields = [new() { SourcePath = "/In/Item/V", TargetPath = "Row/V" }],
         RecordConditions = [new() { TargetPath = "Row", Condition = Gt("/In/Item/Q", "0") }]
     };
 
-    private static XDocument Run(XmlMappingDefinition map, string xml) => XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(xml));
+    private static XDocument Run(XmlMappingDefinition map, string xml) => XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform(xml, cancellationToken: TestContext.Current.CancellationToken));
     private static string Message(XmlMappingDefinition map) => Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(map))).Message;
 
     [Theory]

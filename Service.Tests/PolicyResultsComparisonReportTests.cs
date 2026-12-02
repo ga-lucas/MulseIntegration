@@ -27,7 +27,7 @@ public sealed class PolicyResultsComparisonReportTests
         var name = Environment.GetEnvironmentVariable("POLICY_NAME");
         var version = Environment.GetEnvironmentVariable("POLICY_VERSION");
         if (new[] { rulesPath, results, output, name, version }.Any(string.IsNullOrWhiteSpace)) return;
-        var response = BizTalkRulePolicyAnalyzer.Analyze(rulesPath!).Where(policy => policy.Name == name && $"{policy.MajorVersion}.{policy.MinorVersion}" == version).ToArray();
+        var response = BizTalkRulePolicyAnalyzer.Analyze(rulesPath!, TestContext.Current.CancellationToken).Where(policy => policy.Name == name && $"{policy.MajorVersion}.{policy.MinorVersion}" == version).ToArray();
         var proposal = Assert.IsType<string>(Assert.Single(response).ProposedPolicyJson);
         var policy = XmlRuleRuntime.ReadPolicy(proposal);
         var booleanFields = policy.Rules.SelectMany(rule => rule.Assignments).Where(field => field.Type == "boolean").Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
@@ -50,7 +50,7 @@ public sealed class PolicyResultsComparisonReportTests
             string status, detail;
             try
             {
-                var evaluated = XDocument.Parse(XmlRuleRuntime.Evaluate(policy, root.ToString()).OutputXml).Root!;
+                var evaluated = XDocument.Parse(XmlRuleRuntime.Evaluate(policy, root.ToString(), TestContext.Current.CancellationToken).OutputXml).Root!;
                 var differences = expected.Where(pair => (evaluated.Element(pair.Key)?.Value ?? "") != pair.Value).Select(pair => pair.Key).ToArray();
                 (status, detail) = differences.Length == 0 ? ("MATCH", "") : ("MISMATCH", string.Join(",", differences));
             }

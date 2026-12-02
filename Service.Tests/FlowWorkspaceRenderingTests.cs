@@ -260,7 +260,7 @@ public sealed class FlowWorkspaceRenderingTests
     public async Task Dashboard_ShowsMissingDependenciesAndBlocksEnableAndRun()
     {
         var html = await RenderAsync<Mulse.Ui.Components.Pages.Flows>(missingModules: true);
-        Assert.Contains("Unknown or unloaded modules", html);
+        Assert.Contains("Unavailable module dependencies: Fetch: missing-plugin", html);
         Assert.Contains("Fetch: missing-plugin", html);
         Assert.Contains("href=\"/module-packages\"", html);
         Assert.Contains("Resolve missing modules and config/secret references before enabling this flow", html);

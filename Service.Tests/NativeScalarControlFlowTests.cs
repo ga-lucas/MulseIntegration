@@ -97,11 +97,11 @@ public sealed class NativeScalarControlFlowTests : IDisposable
         var module = new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock);
         var payload = new IntegrationPayload("input.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string> { ["group"] = "A", ["messageId"] = "1", ["channel"] = "input" });
         var context = new FlowExecutionContext("native", "run", clock.Now);
-        var result = await module.AugmentAsync(context, new([payload]), step, default);
+        var result = await module.AugmentAsync(context, new([payload]), step, TestContext.Current.CancellationToken);
         if (durable)
         {
             Assert.Equal(FlowExecutionDisposition.Suspended, context.Disposition);
-            var waiting = Assert.Single(await Store().GetAllAsync("native", default));
+            var waiting = Assert.Single(await Store().GetAllAsync("native", TestContext.Current.CancellationToken));
             Assert.Equal("3", waiting.Native!.State.Variables["count"].Value);
             Assert.Equal("{}", Assert.Single(waiting.Native.State.Messages["request"]).Restore().GetText());
             Assert.Equal("1", Assert.Single(waiting.Native.State.AcceptedMessageIds));
@@ -109,8 +109,8 @@ public sealed class NativeScalarControlFlowTests : IDisposable
             clock.Now = clock.Now.AddSeconds(5);
             context = new("native", "resumed", clock.Now);
             context.SetOrchestrationInstance(waiting.InstanceId, waiting.CorrelationKey, waiting.Bookmark, true);
-            result = await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(context, IntegrationBatch.Empty, step, default);
-            var completed = Assert.Single(await Store().GetAllAsync("native", default));
+            result = await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
+            var completed = Assert.Single(await Store().GetAllAsync("native", TestContext.Current.CancellationToken));
             Assert.Equal("4", completed.Native!.State.Variables["count"].Value);
             Assert.Equal("Completed", completed.Native.State.Status);
         }
@@ -130,14 +130,14 @@ public sealed class NativeScalarControlFlowTests : IDisposable
         var module = new NativeControlFlowAugmentModule(invoker, invoker, store, clock);
         var metadata = new Dictionary<string, string> { ["group"] = "A", ["messageId"] = "1", ["channel"] = "wrong" };
         IntegrationBatch Input() => new([new("input.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string>(metadata))]);
-        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => module.AugmentAsync(new("native", "rejected", clock.Now), Input(), step, default));
-        Assert.Empty(await store.GetAllAsync("native", default));
+        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => module.AugmentAsync(new("native", "rejected", clock.Now), Input(), step, TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("native", TestContext.Current.CancellationToken));
         Assert.Empty(invoker.Calls);
         metadata["channel"] = "input";
         var accepted = new FlowExecutionContext("native", "accepted", clock.Now);
-        await module.AugmentAsync(accepted, Input(), step, default);
+        await module.AugmentAsync(accepted, Input(), step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, accepted.Disposition);
-        var saved = Assert.Single(await store.GetAllAsync("native", default));
+        var saved = Assert.Single(await store.GetAllAsync("native", TestContext.Current.CancellationToken));
         Assert.Equal("1", Assert.Single(saved.Native!.State.AcceptedMessageIds));
         Assert.Equal("3", saved.Native.State.Variables["count"].Value);
     }
@@ -146,10 +146,8 @@ public sealed class NativeScalarControlFlowTests : IDisposable
     public async Task MissingVariableDeclarationAndTypeChangesFailWithoutModuleCalls()
     {
         var invoker = new NoEffects(); var module = new NativeControlFlowAugmentModule(invoker, invoker);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty,
-            Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.SetVariable, Variable = "missing", Expression = Literal(1) }] }), default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty,
-            Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.DeclareVariable, Variable = "count", VariableType = NativeScalarType.Int32, Expression = Literal("wrong") }] }), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty, Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.SetVariable, Variable = "missing", Expression = Literal(1) }] }), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty, Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.DeclareVariable, Variable = "count", VariableType = NativeScalarType.Int32, Expression = Literal("wrong") }] }), TestContext.Current.CancellationToken));
         Assert.Empty(invoker.Calls);
     }
 
@@ -173,7 +171,7 @@ public sealed class NativeScalarControlFlowTests : IDisposable
         var native = NativeFlowDefinition.Read(saved);
         Assert.Equal(NativeExpressionKind.Equal, native.Nodes[1].Expression!.Kind);
         Assert.Contains("case-sensitive", await Render(saved));
-        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects()).AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty, Step(native), default);
+        await new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects()).AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), IntegrationBatch.Empty, Step(native), TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -194,9 +192,8 @@ public sealed class NativeScalarControlFlowTests : IDisposable
         var store = new InMemoryFlowOrchestrationStateStore();
         var module = new NativeControlFlowAugmentModule(new NoEffects(), new NoEffects(), store, TimeProvider.System);
         var payload = new IntegrationPayload("input", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string> { ["group"] = "A", ["messageId"] = "1" });
-        await module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([payload]),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = previousJson } }, default);
-        Assert.Equal(expected, Assert.Single(await store.GetAllAsync("native", default)).Native!.State.DefinitionHash);
+        await module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([payload]), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = previousJson } }, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, Assert.Single(await store.GetAllAsync("native", TestContext.Current.CancellationToken)).Native!.State.DefinitionHash);
     }
 
     [Fact]

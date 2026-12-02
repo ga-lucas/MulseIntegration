@@ -39,7 +39,7 @@ public sealed class NativeMapSchemaValueTests
     public void RequiredFixedTarget_WithoutALink_IsWrittenAsConstant_AndWarns()
     {
         var conversion = Convert(Direct(1, "Order/Note", "Result/Note"), "<xs:element name=\"Kind\" type=\"xs:string\" fixed=\"K\" />" + Note);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("K", result.Element(Ns + "Kind")!.Value);
         Assert.Equal("n", result.Element(Ns + "Note")!.Value);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("fixed schema value", StringComparison.Ordinal));
@@ -65,7 +65,7 @@ public sealed class NativeMapSchemaValueTests
     {
         var conversion = Convert(Direct(1, "Order/Note", "Result/Note"),
             "<xs:element name=\"Meta\" minOccurs=\"0\"><xs:complexType><xs:sequence><xs:element name=\"Kind\" type=\"xs:string\" fixed=\"K\" /></xs:sequence></xs:complexType></xs:element>" + Note);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Null(result.Element(Ns + "Meta"));
     }
 
@@ -79,7 +79,7 @@ public sealed class NativeMapSchemaValueTests
             """;
         var conversion = Convert(Direct(1, "Order/Item", "Result/Line") + Direct(2, "Order/Item/Id", "Result/Line/Id"), body);
         var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(
-            "<Order xmlns='urn:val'><Item><Id>a</Id></Item><Item><Id>b</Id></Item></Order>")).Root!;
+            "<Order xmlns='urn:val'><Item><Id>a</Id></Item><Item><Id>b</Id></Item></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(["a", "b"], result.Elements(Ns + "Line").Select(line => line.Element(Ns + "Id")!.Value));
         Assert.Contains(conversion.Warnings, warning => warning.Contains("repeating group", StringComparison.Ordinal));
     }
@@ -91,7 +91,7 @@ public sealed class NativeMapSchemaValueTests
         var to = Path("Result/A").Replace("/*[local-name()='A']", "/*[local-name()='<Sequence>' and position()='1']/*[local-name()='A']", StringComparison.Ordinal);
         var link = $"<Link LinkID=\"1\" LinkFrom=\"{SecurityElement.Escape(Path("Order/Note"))}\" LinkTo=\"{SecurityElement.Escape(to)}\" />";
         var conversion = Convert(link, body);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("n", result.Element(Ns + "A")!.Value);
     }
 
@@ -101,7 +101,7 @@ public sealed class NativeMapSchemaValueTests
         const string body = "<xs:sequence><xs:element name=\"A\" type=\"xs:string\" /></xs:sequence>";
         var to = Path("Result/A").Replace("/*[local-name()='A']", "/*[local-name()='<Sequence>']/*[local-name()='A']", StringComparison.Ordinal);
         var link = $"<Link LinkID=\"1\" LinkFrom=\"{SecurityElement.Escape(Path("Order/Note"))}\" LinkTo=\"{SecurityElement.Escape(to)}\" />";
-        var result = XDocument.Parse(new XmlMappingEngine(Convert(link, body).MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(Convert(link, body).MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("n", result.Element(Ns + "A")!.Value);
     }
 
@@ -119,7 +119,7 @@ public sealed class NativeMapSchemaValueTests
             </xs:sequence>
             """;
         var conversion = Convert(Direct(1, "Order/Note", "Result/A"), body);
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:val'><Note>n</Note></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("n", result.Element(Ns + "A")!.Value);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("optional group", StringComparison.Ordinal));
     }

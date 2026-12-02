@@ -31,7 +31,7 @@ public sealed class OperationalPersistenceTests
         var registry = new HttpInboundRegistry();
         var source = new HttpInboundFetchModule(registry, NullLogger<HttpInboundFetchModule>.Instance, pair.Journal);
         var step = new ModuleStepDefinition { Module = "http-inbound-fetch", Settings = new() { ["route"] = route } };
-        await using var subscription = await source.RegisterTriggerAsync(new("orders", "http-inbound-fetch", _ => { }), step, default);
+        await using var subscription = await source.RegisterTriggerAsync(new("orders", "http-inbound-fetch", _ => { }), step, TestContext.Current.CancellationToken);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -43,17 +43,17 @@ public sealed class OperationalPersistenceTests
         app.UseExceptionHandler();
         app.MapHttpInboundEndpoints();
         app.MapHistoryEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             http.DefaultRequestHeaders.Add("Idempotency-Key", "one-request");
-            using var accepted = await http.PostAsync("/api/inbound/" + route, new StringContent("accepted-before-restart"));
+            using var accepted = await http.PostAsync("/api/inbound/" + route, new StringContent("accepted-before-restart"), TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
-            using var duplicate = await http.PostAsync("/api/inbound/" + route, new StringContent("accepted-before-restart"));
+            using var duplicate = await http.PostAsync("/api/inbound/" + route, new StringContent("accepted-before-restart"), TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Accepted, duplicate.StatusCode);
-            using var conflict = await http.PostAsync("/api/inbound/" + route, new StringContent("different-body"));
+            using var conflict = await http.PostAsync("/api/inbound/" + route, new StringContent("different-body"), TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
             using (var db = fixture.Factory.CreateDbContext())
             {
@@ -63,7 +63,7 @@ public sealed class OperationalPersistenceTests
                 Assert.Null(message.ExecutionId);
             }
             var restarted = fixture.Journal();
-            await restarted.Journal.RecoverAsync(default);
+            await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
             var received = new List<IntegrationBatch>();
             var catalog = new FakeExecutableModuleCatalog()
                 .AddFetch(new HttpInboundFetchModule(registry, NullLogger<HttpInboundFetchModule>.Instance, restarted.Journal))
@@ -79,7 +79,7 @@ public sealed class OperationalPersistenceTests
             };
             var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, new FlowOrchestrationStateStore(restarted.Store),
                 new FlowRetryStateStore(restarted.Store), new ConfigValueResolver(restarted.Store), TimeProvider.System, NullLogger<FlowRuntime>.Instance, restarted.Journal);
-            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("orders", default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("orders", TestContext.Current.CancellationToken)).Outcome);
             Assert.Equal("accepted-before-restart", Assert.Single(Assert.Single(received).Payloads).GetText());
             using (var db = fixture.Factory.CreateDbContext())
             {
@@ -99,28 +99,28 @@ public sealed class OperationalPersistenceTests
             await using var historyApp = clientBuilder.Build();
             historyApp.UseExceptionHandler();
             historyApp.MapHistoryEndpoints();
-            await historyApp.StartAsync();
+            await historyApp.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 var historyAddress = historyApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
                 using var historyHttp = new HttpClient { BaseAddress = new Uri(historyAddress) };
                 var client = new MulseApiClient(historyHttp);
-                var run = Assert.Single(await client.GetHistoryExecutionsAsync("ORDERS", default));
+                var run = Assert.Single(await client.GetHistoryExecutionsAsync("ORDERS", TestContext.Current.CancellationToken));
                 Assert.Equal("Completed", run.State);
-                var detail = await client.GetHistoryExecutionAsync(run.Id, default);
+                var detail = await client.GetHistoryExecutionAsync(run.Id, TestContext.Current.CancellationToken);
                 Assert.Single(detail.Messages);
                 Assert.Single(detail.Deliveries);
-                using var list = await historyHttp.GetAsync("/api/history/executions");
+                using var list = await historyHttp.GetAsync("/api/history/executions", TestContext.Current.CancellationToken);
                 Assert.True(list.Headers.CacheControl?.NoStore);
-                Assert.DoesNotContain("accepted-before-restart", await list.Content.ReadAsStringAsync());
-                using var invalidLimit = await historyHttp.GetAsync("/api/history/executions?take=0");
+                Assert.DoesNotContain("accepted-before-restart", await list.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+                using var invalidLimit = await historyHttp.GetAsync("/api/history/executions?take=0", TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.BadRequest, invalidLimit.StatusCode);
-                using var missing = await historyHttp.GetAsync("/api/history/executions/missing");
+                using var missing = await historyHttp.GetAsync("/api/history/executions/missing", TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             }
-            finally { await historyApp.StopAsync(); }
+            finally { await historyApp.StopAsync(TestContext.Current.CancellationToken); }
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Theory]
@@ -129,21 +129,21 @@ public sealed class OperationalPersistenceTests
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var first = fixture.Journal();
-        await first.Journal.EnqueueAsync("flow-link:handoff", null, Guid.NewGuid(), Batch("durable-handoff"), default);
+        await first.Journal.EnqueueAsync("flow-link:handoff", null, Guid.NewGuid(), Batch("durable-handoff"), TestContext.Current.CancellationToken);
         var next = fixture.Journal();
         var source = new FlowLinkFetchModule(next.Journal);
         var context = new FlowExecutionContext("consumer", "consume-one", DateTimeOffset.UtcNow);
         var step = new ModuleStepDefinition { Module = "flow-link-fetch", Settings = new() { ["channel"] = "handoff" } };
-        await next.Journal.BeginAsync(new() { Id = "consumer" }, context, default);
-        var batch = await source.FetchAsync(context, IntegrationBatch.Empty, step, default);
+        await next.Journal.BeginAsync(new() { Id = "consumer" }, context, TestContext.Current.CancellationToken);
+        var batch = await source.FetchAsync(context, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.Equal("durable-handoff", Assert.Single(batch.Payloads).GetText());
         Assert.NotNull(batch.SourceReceipt);
         var receipt = new FetchProcessingReceipt("receipt", "source", step, new Dictionary<string, string>(batch.SourceReceipt));
         using (var db = fixture.Factory.CreateDbContext()) Assert.Equal("Claimed", Assert.Single(db.Messages).State);
-        await source.OnProcessingCompletedAsync(context, receipt, new(true), default);
-        await source.OnProcessingCompletedAsync(context, receipt, new(true), default);
+        await source.OnProcessingCompletedAsync(context, receipt, new(true), TestContext.Current.CancellationToken);
+        await source.OnProcessingCompletedAsync(context, receipt, new(true), TestContext.Current.CancellationToken);
         using (var db = fixture.Factory.CreateDbContext()) Assert.Equal("Completed", Assert.Single(db.Messages).State);
-        Assert.Empty((await source.FetchAsync(new("consumer", "consume-two", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, default)).Payloads);
+        Assert.Empty((await source.FetchAsync(new("consumer", "consume-two", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, TestContext.Current.CancellationToken)).Payloads);
     }
 
     [Theory]
@@ -153,21 +153,21 @@ public sealed class OperationalPersistenceTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = new FlowExecutionContext("orders", "held", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(new() { Id = "orders" }, context, default);
-        await pair.Journal.EnqueueAsync("http:held", "orders", Guid.NewGuid(), Batch("must-not-replay"), default);
-        await pair.Journal.ClaimAsync("http:held", context, default);
-        await pair.Journal.RecoverAsync(default);
-        await Assert.ThrowsAsync<ArgumentException>(() => pair.Journal.CloseHeldAsync("held", "guess", default));
-        await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "held", StageId = "fetch:f" }, default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.CloseHeldAsync("held", "Reviewed all available destination evidence.", default));
-        await pair.Store.DeleteAllRetryStateForExecutionAsync("orders", "held", default);
-        await pair.Journal.CloseHeldAsync("held", "Operator reviewed outcomes and explicitly abandoned the held input.", default);
-        Assert.False(await pair.Journal.IsBlockedAsync("orders", default));
+        await pair.Journal.BeginAsync(new() { Id = "orders" }, context, TestContext.Current.CancellationToken);
+        await pair.Journal.EnqueueAsync("http:held", "orders", Guid.NewGuid(), Batch("must-not-replay"), TestContext.Current.CancellationToken);
+        await pair.Journal.ClaimAsync("http:held", context, TestContext.Current.CancellationToken);
+        await pair.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<ArgumentException>(() => pair.Journal.CloseHeldAsync("held", "guess", TestContext.Current.CancellationToken));
+        await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "held", StageId = "fetch:f" }, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.CloseHeldAsync("held", "Reviewed all available destination evidence.", TestContext.Current.CancellationToken));
+        await pair.Store.DeleteAllRetryStateForExecutionAsync("orders", "held", TestContext.Current.CancellationToken);
+        await pair.Journal.CloseHeldAsync("held", "Operator reviewed outcomes and explicitly abandoned the held input.", TestContext.Current.CancellationToken);
+        Assert.False(await pair.Journal.IsBlockedAsync("orders", TestContext.Current.CancellationToken));
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal("Closed", Assert.Single(db.Executions).State);
         Assert.Equal("Abandoned", Assert.Single(db.Messages).State);
-        Assert.Empty((await pair.Journal.ClaimAsync("http:held", new("orders", "new-run", DateTimeOffset.UtcNow), default)).Payloads);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.CloseHeldAsync("held", "Try to close it again without inspection.", default));
+        Assert.Empty((await pair.Journal.ClaimAsync("http:held", new("orders", "new-run", DateTimeOffset.UtcNow), TestContext.Current.CancellationToken)).Payloads);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.CloseHeldAsync("held", "Try to close it again without inspection.", TestContext.Current.CancellationToken));
     }
 
     private static PipelineDefinition DeliveryPipeline() => new()
@@ -191,17 +191,17 @@ public sealed class OperationalPersistenceTests
         var flow = DeliveryPipeline();
         var context = new FlowExecutionContext("orders", "prepared", DateTimeOffset.UtcNow);
         var batch = Batch("already-rendered");
-        await pair.Journal.BeginAsync(flow, context, default);
+        await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
         await pair.Store.UpsertRetryStateAsync(new()
         {
             FlowId = "orders", ExecutionId = "prepared", StageId = "delivery:0:deliver:0", PipelineSnapshot = flow,
             ExecutionStartedAt = context.StartedAt, NextAttemptAt = context.StartedAt,
             InputPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList(),
             PostAugmentPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList()
-        }, default);
-        await pair.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", flow.Deliveries[0].Delivers[0].Deliver, batch, default);
+        }, TestContext.Current.CancellationToken);
+        await pair.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", flow.Deliveries[0].Delivers[0].Deliver, batch, TestContext.Current.CancellationToken);
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
         var delivered = new List<IntegrationBatch>();
         var catalog = new FakeExecutableModuleCatalog()
             .AddFetch(new DelegateFetchModule("fetch", (_, _, _, _) => throw new InvalidOperationException("Must not refetch.")))
@@ -209,7 +209,7 @@ public sealed class OperationalPersistenceTests
             .AddRender(new DelegateRenderModule("render", (_, _, _, _) => throw new InvalidOperationException("Must not rerender.")))
             .AddDeliver(DelegateModuleFactory.Deliver("deliver", delivered));
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal("already-rendered", Assert.Single(Assert.Single(delivered).Payloads).GetText());
         Assert.Empty(restarted.Store.GetState().PendingRetries);
         using var db = fixture.Factory.CreateDbContext();
@@ -234,13 +234,13 @@ public sealed class OperationalPersistenceTests
                 fixture.CommitFailure.Fail = true;
                 return Task.CompletedTask;
             }));
-        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", default));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         using (var db = fixture.Factory.CreateDbContext()) Assert.Equal("Succeeded", Assert.Single(db.Deliveries).State);
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal(1, calls);
         Assert.Empty(restarted.Store.GetState().PendingRetries);
     }
@@ -253,12 +253,12 @@ public sealed class OperationalPersistenceTests
         var pair = fixture.Journal();
         var id = Guid.NewGuid();
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.EnqueueAsync("http:orders", "orders", id, Batch("saved"), default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.EnqueueAsync("http:orders", "orders", id, Batch("saved"), TestContext.Current.CancellationToken));
         Assert.Throws<InvalidOperationException>(() => pair.Store.GetState());
         fixture.CommitFailure.Fail = false;
         var restarted = fixture.Journal();
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal(id, Assert.Single(db.Messages).Id);
-        Assert.Single(await restarted.Journal.PendingChannelsAsync(default));
+        Assert.Single(await restarted.Journal.PendingChannelsAsync(TestContext.Current.CancellationToken));
     }
 }

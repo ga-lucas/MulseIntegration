@@ -52,7 +52,7 @@ public sealed class OdxOutboundRuntimeTests
             await File.WriteAllTextAsync(map, """
                 <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="xml" omit-xml-declaration="yes"/>
                 <xsl:template match="/"><Wire><xsl:value-of select="/Input/Value"/></Wire></xsl:template></xsl:stylesheet>
-                """);
+                """, TestContext.Current.CancellationToken);
             var program = Program(); var step = Step(program, map); var stages = new List<string>(); var calls = 0;
             var catalog = new FakeExecutableModuleCatalog().AddRender(new XsltRenderModule())
                 .AddRender(new DelegateRenderModule("observe", (_, batch, settings, _) =>
@@ -80,19 +80,19 @@ public sealed class OdxOutboundRuntimeTests
             var initial = Context("first");
             if (ambiguousDelivery)
             {
-                await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => Module().AugmentAsync(initial, Input("first"), step, default));
-                await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => Module().AugmentAsync(Context("retry"), Input("first"), step, default));
-                Assert.True(Assert.Single(await Store().GetAllAsync("outbound-odx", default)).Odx!.RecoveryPending);
+                await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => Module().AugmentAsync(initial, Input("first"), step, TestContext.Current.CancellationToken));
+                await Assert.ThrowsAsync<OdxAmbiguousEffectException>(() => Module().AugmentAsync(Context("retry"), Input("first"), step, TestContext.Current.CancellationToken));
+                Assert.True(Assert.Single(await Store().GetAllAsync("outbound-odx", TestContext.Current.CancellationToken)).Odx!.RecoveryPending);
             }
             else
             {
-                await Module().AugmentAsync(initial, Input("first"), step, default);
+                await Module().AugmentAsync(initial, Input("first"), step, TestContext.Current.CancellationToken);
                 Assert.Equal(FlowExecutionDisposition.Suspended, initial.Disposition);
-                Assert.Empty(initial.CapturedResponses); Assert.Single((await Store().GetAllAsync("outbound-odx", default)).Single().SourceReceipts);
+                Assert.Empty(initial.CapturedResponses); Assert.Single((await Store().GetAllAsync("outbound-odx", TestContext.Current.CancellationToken)).Single().SourceReceipts);
                 // A restart must resume at the following receive, not re-read/re-render the outbound pipeline.
-                await File.WriteAllTextAsync(map, "This must never be rendered again.");
+                await File.WriteAllTextAsync(map, "This must never be rendered again.", TestContext.Current.CancellationToken);
                 var completed = Context("ack");
-                var output = await Module().AugmentAsync(completed, Input("ack"), step, default);
+                var output = await Module().AugmentAsync(completed, Input("ack"), step, TestContext.Current.CancellationToken);
                 Assert.Equal(FlowExecutionDisposition.Continue, completed.Disposition);
                 Assert.Equal("Input", XDocument.Parse(Assert.Single(output.Payloads).GetText()).Root!.Name.LocalName);
                 Assert.Equal("first.xml", output.Payloads[0].Name);
@@ -143,10 +143,10 @@ public sealed class OdxOutboundRuntimeTests
         var context = new FlowExecutionContext("response", "run", DateTimeOffset.UtcNow);
         var frame = new OdxExecutionFrame(program, context, IntegrationBatch.Empty, new()); frame.Messages["request"] = Input("request");
         var binding = new OdxSendBinding { NodeId = send.Id, Module = "two-way", Settings = new() { ["expectsResponse"] = "true" } };
-        await OdxSendBindings.Bind(send, binding, new Service.Modules.RenderModuleInvoker(provider), invoker)(send, frame, default);
+        await OdxSendBindings.Bind(send, binding, new Service.Modules.RenderModuleInvoker(provider), invoker)(send, frame, TestContext.Current.CancellationToken);
         Assert.Equal(1, response.Calls); Assert.Equal("response.xml", Assert.Single(context.CapturedResponses).Name);
         binding.Module = "one-way";
-        await Assert.ThrowsAsync<NotSupportedException>(() => OdxSendBindings.Bind(send, binding, new Service.Modules.RenderModuleInvoker(provider), invoker)(send, frame, default));
+        await Assert.ThrowsAsync<NotSupportedException>(() => OdxSendBindings.Bind(send, binding, new Service.Modules.RenderModuleInvoker(provider), invoker)(send, frame, TestContext.Current.CancellationToken));
         Assert.Equal(0, oneWayCalls);
     }
 

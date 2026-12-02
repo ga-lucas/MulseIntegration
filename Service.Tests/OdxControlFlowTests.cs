@@ -52,7 +52,7 @@ public sealed class OdxControlFlowTests
         bindings.Activities[Find(program, "MapItem").Id] = (n, f, ct) => { f.Variables["index"] = f.Variables["index"]!.GetValue<int>() + 1; visits.Add(n.Name); return Task.CompletedTask; };
         bindings.Activities[Find(program, "Fail").Id] = (n, f, ct) => throw new InvalidOperationException("synthetic failure");
         bindings.Activities[Find(program, "RecordFailure").Id] = (n, f, ct) => { Assert.Equal("synthetic failure", f.CurrentException!.Message); visits.Add(n.Name); return Task.CompletedTask; };
-        await Run(program, bindings, frame);
+        await Run(program, bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "Initialize", "Normalize", "MapItem", "MapItem", "MapItem", "RecordFailure", "Final" }, visits);
         Assert.Equal(3, frame.Variables["index"]!.GetValue<int>()); Assert.Same(frame.Batch, frame.Messages["normalized"]); Assert.Null(frame.CurrentException);
     }
@@ -72,7 +72,7 @@ public sealed class OdxControlFlowTests
         bindings.Conditions[Find(program, "A").Id] = (n, f, ct) => Task.FromResult(first);
         bindings.Conditions[Find(program, "B").Id] = (n, f, ct) => Task.FromResult(second);
         bindings.Conditions[Find(program, "Zero").Id] = (n, f, ct) => Task.FromResult(false);
-        await Run(program, bindings, Frame(program));
+        await Run(program, bindings, Frame(program), TestContext.Current.CancellationToken);
         Assert.Equal(first ? "sendA" : second ? "sendB" : "sendElse", Assert.Single(visited));
     }
 
@@ -83,7 +83,7 @@ public sealed class OdxControlFlowTests
         var bindings = new OdxExecutionBindings(); var called = false;
         bindings.Activities[Find(program, "first").Id] = (n, f, ct) => { called = true; return Task.CompletedTask; };
         bindings.Conditions[Find(program, "If").Id] = (n, f, ct) => Task.FromResult(false);
-        var error = await Assert.ThrowsAsync<NotSupportedException>(() => Run(program, bindings, Frame(program)));
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => Run(program, bindings, Frame(program), TestContext.Current.CancellationToken));
         Assert.Contains("Listen", error.Message); Assert.False(called);
     }
 
@@ -93,10 +93,10 @@ public sealed class OdxControlFlowTests
         var program = Program(Node("Scope", "Transaction", Node("AtomicTransaction", "Atomic"), Node("Send", "inside")));
         var frame = Frame(program); var bindings = new OdxExecutionBindings(); var visits = new List<string>();
         bindings.Activities[Find(program, "inside").Id] = (n, f, ct) => { visits.Add("send"); return Task.CompletedTask; };
-        await Assert.ThrowsAsync<NotSupportedException>(() => Run(program, bindings, frame)); Assert.Empty(visits);
-        await Assert.ThrowsAsync<ArgumentException>(() => new OdxProgramExecutor().ExecuteAsync(program, Find(program, "inside"), bindings, frame, default));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Run(program, bindings, frame, TestContext.Current.CancellationToken)); Assert.Empty(visits);
+        await Assert.ThrowsAsync<ArgumentException>(() => new OdxProgramExecutor().ExecuteAsync(program, Find(program, "inside"), bindings, frame, TestContext.Current.CancellationToken));
         bindings.Transactions[Find(program, "Transaction").Id] = async (n, f, body, ct) => { visits.Add("begin"); await body(ct); visits.Add("commit"); };
-        await Run(program, bindings, frame);
+        await Run(program, bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "begin", "send", "commit" }, visits);
     }
 
@@ -109,30 +109,30 @@ public sealed class OdxControlFlowTests
         foreach (var node in Flatten(program.Roots).Where(node => node.ShapeType == "Send"))
             bindings.Activities[node.Id] = (n, f, ct) => { called = true; return Task.CompletedTask; };
         bindings.Conditions[Find(program, "Forever").Id] = (n, f, ct) => Task.FromResult(true);
-        await Assert.ThrowsAsync<OdxExecutionLimitException>(() => Run(program, bindings, Frame(program))); Assert.False(called);
+        await Assert.ThrowsAsync<OdxExecutionLimitException>(() => Run(program, bindings, Frame(program), TestContext.Current.CancellationToken)); Assert.False(called);
         bindings.Conditions[Find(program, "Forever").Id] = (n, f, ct) => throw new OperationCanceledException();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(program, bindings, Frame(program))); Assert.False(called);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(program, bindings, Frame(program), TestContext.Current.CancellationToken)); Assert.False(called);
         var suspend = Program(Node("Receive", "wait"), Node("Send", "later"));
         bindings = new();
         bindings.Activities[Find(suspend, "wait").Id] = (n, f, ct) => { f.Context.Suspend("explicit application-owned continuation"); return Task.CompletedTask; };
         bindings.Activities[Find(suspend, "later").Id] = (n, f, ct) => throw new InvalidOperationException("must not run");
-        var frame = Frame(suspend); await Run(suspend, bindings, frame); Assert.Equal(FlowExecutionDisposition.Suspended, frame.Context.Disposition);
+        var frame = Frame(suspend); await Run(suspend, bindings, frame, TestContext.Current.CancellationToken); Assert.Equal(FlowExecutionDisposition.Suspended, frame.Context.Disposition);
     }
 
     [Fact]
     public async Task InvalidProgramAndInvalidBranchOrderFailWithoutActivities()
     {
         var program = Program(Node("Decision", "bad", Node("DecisionBranch", "Else"), Node("DecisionBranch", "AfterElse", Prop("Expression", "true"))));
-        await Assert.ThrowsAsync<ArgumentException>(() => Run(program, new(), Frame(program)));
+        await Assert.ThrowsAsync<ArgumentException>(() => Run(program, new(), Frame(program), TestContext.Current.CancellationToken));
         var body = program.Roots[0].Children[0];
         var malformed = program with { Roots = [program.Roots[0] with { Children = [body, body] }] };
-        await Assert.ThrowsAsync<ArgumentException>(() => Run(malformed, new(), Frame(malformed)));
+        await Assert.ThrowsAsync<ArgumentException>(() => Run(malformed, new(), Frame(malformed), TestContext.Current.CancellationToken));
         foreach (var invalid in new[] { Node("Catch", "misplaced", Prop("ExceptionType", "System.Exception")), Node("DecisionBranch", "misplaced") })
         {
             var misplaced = Program(Node("Send", "first"), invalid);
             var bindings = new OdxExecutionBindings();
             bindings.Activities[Find(misplaced, "first").Id] = (n, f, ct) => throw new InvalidOperationException("preflight must happen first");
-            await Assert.ThrowsAsync<ArgumentException>(() => Run(misplaced, bindings, Frame(misplaced)));
+            await Assert.ThrowsAsync<ArgumentException>(() => Run(misplaced, bindings, Frame(misplaced), TestContext.Current.CancellationToken));
         }
     }
 
@@ -151,10 +151,10 @@ public sealed class OdxControlFlowTests
         bindings.Activities[Find(program, "failInner").Id] = (n, f, ct) => throw new IOException("inner");
         bindings.Activities[Find(program, "handleInner").Id] = (n, f, ct) => { Assert.Equal("inner", f.CurrentException!.Message); visits.Add("inner"); return Task.CompletedTask; };
         bindings.Activities[Find(program, "handleOuter").Id] = (n, f, ct) => { Assert.Equal("outer", f.CurrentException!.Message); visits.Add("outer"); return Task.CompletedTask; };
-        var frame = Frame(program); await Run(program, bindings, frame);
+        var frame = Frame(program); await Run(program, bindings, frame, TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "declare", "inner", "outer" }, visits); Assert.Null(frame.CurrentException);
         bindings.Activities[Find(program, "handleInner").Id] = (n, f, ct) => throw new ArgumentException("handler failure");
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => Run(program, bindings, frame));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Run(program, bindings, frame, TestContext.Current.CancellationToken));
         Assert.Equal("handler failure", error.Message); Assert.Null(frame.CurrentException);
     }
 
@@ -165,13 +165,13 @@ public sealed class OdxControlFlowTests
         var bindings = new OdxExecutionBindings(); var counter = 0;
         bindings.Conditions[Find(program, "Outer").Id] = (n, f, ct) => { counter = 0; return Task.FromResult(true); };
         bindings.Conditions[Find(program, "Inner").Id] = (n, f, ct) => Task.FromResult(counter++ < 100);
-        var error = await Assert.ThrowsAsync<OdxExecutionLimitException>(() => Run(program, bindings, Frame(program)));
+        var error = await Assert.ThrowsAsync<OdxExecutionLimitException>(() => Run(program, bindings, Frame(program), TestContext.Current.CancellationToken));
         Assert.Contains("100000", error.Message);
         var suspended = Program(Node("Decision", "D", Node("DecisionBranch", "First", Prop("Expression", "first")), Node("DecisionBranch", "Later", Prop("Expression", "later"))));
         bindings = new();
         bindings.Conditions[Find(suspended, "First").Id] = (n, f, ct) => { f.Context.Suspend("application-owned wait"); return Task.FromResult(false); };
         bindings.Conditions[Find(suspended, "Later").Id] = (n, f, ct) => throw new InvalidOperationException("must not evaluate after suspension");
-        await Run(suspended, bindings, Frame(suspended));
+        await Run(suspended, bindings, Frame(suspended), TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class OdxControlFlowTests
         var file = Path.GetTempFileName();
         try
         {
-            await File.WriteAllTextAsync(file, "cancelled");
+            await File.WriteAllTextAsync(file, "cancelled", TestContext.Current.CancellationToken);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OdxProgramReader.ReadFileAsync(file, new CancellationToken(true)));
         }
         finally { File.Delete(file); }
@@ -221,7 +221,7 @@ public sealed class OdxControlFlowTests
         };
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), catalog, new InMemoryFlowOrchestrationStateStore(), new InMemoryFlowRetryStateStore(),
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("odx", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("odx", TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal("Build", Assert.Single(Assert.Single(delivered).Payloads).GetText());
     }
 }
