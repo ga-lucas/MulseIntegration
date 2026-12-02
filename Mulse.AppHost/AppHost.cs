@@ -6,7 +6,7 @@ var keycloakPort = builder.Configuration.GetValue("LocalAuth:Port", 8081);
 var keycloakUrl = $"http://localhost:{keycloakPort}";
 var authority = $"{keycloakUrl}/realms/mulse";
 
-var service = builder.AddProject<Projects.Service>("service", "Service")
+var service = builder.AddDotnetProject("service", "../Service/Service.csproj", options => options.LaunchProfileName = "Service")
     .WithEnvironment("Authentication__Authority", authority);
 
 if (builder.Configuration.GetValue("LocalAuth:UseExternalKeycloak", false))
@@ -45,7 +45,7 @@ else
     service.WaitFor(keycloak);
 }
 
-builder.AddProject<Projects.Mulse_Ui>("ui", "https")
+builder.AddDotnetProject("ui", "../Mulse.Ui/Mulse.Ui.csproj", options => options.LaunchProfileName = "https")
     .WithReference(service)
     .WithEnvironment("Authentication__Authority", authority)
     .WithEnvironment("MulseApi__BaseUrl", service.GetEndpoint("http"))
