@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.AI;
@@ -81,40 +81,42 @@ public sealed class GitHubCopilotAuthoringTests
         var client = CopilotAuthoringRuntime.CreateClientOptions(Settings(), directory);
         await using var sdk = new CopilotClient(client);
         Assert.Equal(CopilotClientMode.Empty, client.Mode);
-        Assert.IsType<StdioRuntimeConnection>(client.Connection);
-        Assert.Equal(directory, client.BaseDirectory);
-        Assert.Equal(directory, client.WorkingDirectory);
-        Assert.False(client.UseLoggedInUser);
-        Assert.Equal("github_pat_test-only", client.GitHubToken);
-        Assert.Equal(CopilotLogLevel.None, client.LogLevel);
-        Assert.Equal(directory, client.Environment!["HOME"]);
-        Assert.Equal("true", client.Environment["COPILOT_TELEMETRY_DISABLED"]);
+        var runtime = Assert.IsType<SpawnedStdioRuntimeConnection>(client.Runtime);
+        Assert.Equal(directory, runtime.BaseDirectory);
+        Assert.Equal(directory, runtime.WorkingDirectory);
+        Assert.False(client.GitHub!.UseLoggedInUser);
+        Assert.Equal("github_pat_test-only", client.GitHub.Token);
+        Assert.Equal(CopilotLogLevel.None, client.Observability!.LogLevel);
+        Assert.Equal(directory, runtime.Environment!["HOME"]);
+        Assert.Equal("true", runtime.Environment["COPILOT_TELEMETRY_DISABLED"]);
         foreach (var name in new[] { "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "COPILOT_API_URL", "COPILOT_CLI_PATH", "OPENAI_API_KEY", "NODE_OPTIONS" })
-            Assert.False(client.Environment.ContainsKey(name));
+            Assert.False(runtime.Environment.ContainsKey(name));
 
         var session = CopilotAuthoringRuntime.CreateSessionConfig(Settings(), [new(ChatRole.System, "Only draft flows."), new(ChatRole.User, "hello")], 512, directory);
         Assert.Equal("copilot-test-model", session.Model);
-        Assert.Equal("github_pat_test-only", session.GitHubToken);
-        Assert.Empty(session.AvailableTools!);
-        Assert.Empty(session.Tools!);
-        Assert.Empty(session.McpServers!);
-        Assert.Empty(session.IncludedBuiltInAgents!);
+        Assert.Equal("github_pat_test-only", session.GitHub!.Token);
+        Assert.Empty(session.Tools!.AvailableTools!);
+        Assert.Empty(session.Tools.Definitions!);
+        Assert.Empty(session.Mcp!.Servers!);
+        Assert.Empty(session.Agents!.IncludedBuiltInAgents!);
+        Assert.Empty(session.Agents.Definitions!);
         Assert.False(session.EnableConfigDiscovery);
-        Assert.True(session.SkipCustomInstructions);
-        Assert.False(session.EnableOnDemandInstructionDiscovery);
-        Assert.False(session.EnableFileHooks);
-        Assert.False(session.EnableHostGitOperations);
-        Assert.False(session.EnableSkills);
-        Assert.False(session.EnableSessionStore);
-        Assert.False(session.EnableSessionTelemetry);
-        Assert.False(session.InfiniteSessions!.Enabled);
+        Assert.True(session.Instructions!.SkipCustomInstructions);
+        Assert.False(session.Instructions.OnDemandDiscovery);
+        Assert.False(session.Hooks!.EnableHostHooks);
+        Assert.False(session.Hooks.EnableRepositoryHooks);
+        Assert.False(session.Git!.EnableHostGitOperations);
+        Assert.False(session.Skills!.Enabled);
+        Assert.False(session.State!.EnableCrossSessionStore);
+        Assert.False(session.GitHub.TelemetryEnabled);
+        Assert.False(session.State.InfiniteSessions!.Enabled);
         Assert.Equal(SystemMessageMode.Replace, session.SystemMessage!.Mode);
         Assert.StartsWith("Only draft flows.", session.SystemMessage.Content);
-#pragma warning disable GHCP001 // Inspect the same pinned experimental safeguards used by the adapter.
-        Assert.Equal(512, session.ModelCapabilities!.Limits!.MaxOutputTokens);
-        var decision = await session.OnPermissionRequest!(null!, null!);
+#pragma warning disable MCPSDK001 // Inspect the same experimental safeguards used by the adapter.
+        Assert.Equal(512, session.Inference!.Capabilities!.Limits!.MaxOutputTokens);
+        var decision = await session.Permissions!.OnRequest!(null!, null!);
         Assert.Equal("reject", decision.Kind);
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
     }
 
     [Fact]

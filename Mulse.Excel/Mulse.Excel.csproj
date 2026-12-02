@@ -8,8 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
 	<ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
-	<PackageReference Include="NPOI" Version="2.7.5" />
+	<PackageReference Include="NPOI" Version="2.8.1" />
 	<PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.0" />
-	<PackageReference Include="SixLabors.ImageSharp" Version="3.2.0" />
+	<PackageReference Include="SixLabors.ImageSharp" Version="4.1.4" />
   </ItemGroup>
 </Project>

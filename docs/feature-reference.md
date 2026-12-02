@@ -2350,7 +2350,7 @@ AG-UI remote-agent hosting or persistent/resumable agent sessions. No live model
 
 ### GitHub Copilot provider
 
-Mulse uses the official `GitHub.Copilot.SDK` (pinned to 1.0.33), not an OpenAI endpoint or an extracted
+Mulse uses the official `Microsoft.Copilot.SDK` v2, not an OpenAI endpoint or an extracted
 Visual Studio credential. To use your Copilot access:
 
 **Default: device-code sign-in for private installations.** UI hostnames can differ freely: no public inbound
