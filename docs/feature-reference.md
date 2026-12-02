@@ -2109,7 +2109,8 @@ menu** restores the labels. The page and Flow Designer reclaim the freed width. 
 collapsing hides the navigation below the header instead. The choice lasts while navigating in the
 current UI session; reloading the page restores the expanded menu.
 
-Appearance follows your system's light/dark preference until you use **Dark mode** in the navigation.
+Use **Theme** in the navigation to choose System, Light, Dark, Purple, Green, Blue, or High contrast.
+System follows your device's light/dark preference; it is the default and can be selected again at any time.
 Your selection is saved in this browser and applies to all pages, including the designer canvas.
 No external fonts, styles, or theme services are required.
 
