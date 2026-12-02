@@ -383,3 +383,4 @@ FodyWeavers.xsd
 /mulse-design.db*
 /Mulse.Ui/Data/github-copilot
 /Service/Data/ai-authoring
+/session-state/
