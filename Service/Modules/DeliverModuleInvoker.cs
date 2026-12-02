@@ -9,14 +9,17 @@ internal sealed class DeliverModuleInvoker(IServiceProvider services) : IDeliver
     {
         var step = new ModuleStepDefinition { Module = moduleId, Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase) };
         var expectsResponse = Mulse.Modules.Sdk.ModuleSettingReader.GetBoolean(step.Settings, "expectsResponse", false, moduleId);
-        await using var lease = await services.GetRequiredService<IModuleCatalog>().LeaseDeliverAsync(moduleId, cancellationToken).ConfigureAwait(false);
-        if (expectsResponse)
+        var lease = await services.GetRequiredService<IModuleCatalog>().LeaseDeliverAsync(moduleId, cancellationToken).ConfigureAwait(false);
+        return await NestedModuleWork.InvokeAsync(lease, context, async module =>
         {
-            if (lease.Module is not IRequestResponseDeliverModule requestResponse)
-                throw new NotSupportedException($"Delivery module '{moduleId}' does not implement the requested response contract.");
-            return await requestResponse.DeliverAndCaptureResponseAsync(context, batch, step, cancellationToken).ConfigureAwait(false);
-        }
-        await lease.Module.DeliverAsync(context, batch, step, cancellationToken).ConfigureAwait(false);
-        return IntegrationBatch.Empty;
+            if (expectsResponse)
+            {
+                if (module is not IRequestResponseDeliverModule requestResponse)
+                    throw new NotSupportedException($"Delivery module '{moduleId}' does not implement the requested response contract.");
+                return await requestResponse.DeliverAndCaptureResponseAsync(context, batch, step, cancellationToken).ConfigureAwait(false);
+            }
+            await module.DeliverAsync(context, batch, step, cancellationToken).ConfigureAwait(false);
+            return IntegrationBatch.Empty;
+        }, cancellationToken).ConfigureAwait(false);
     }
 }

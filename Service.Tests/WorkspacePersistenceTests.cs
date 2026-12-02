@@ -383,11 +383,11 @@ public sealed class WorkspacePersistenceTests
         var recovered = fixture.Journal();
         await recovered.Journal.RecoverAsync(default);
         Assert.True(await recovered.Journal.IsBlockedAsync("ORDERS", default));
-        Assert.Empty((await recovered.Journal.ClaimAsync("http:orders", new("orders", "another", DateTimeOffset.UtcNow), default)).Payloads);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => recovered.Journal.ClaimAsync("http:orders", new("orders", "another", DateTimeOffset.UtcNow), default));
         using (var db = fixture.Factory.CreateDbContext())
         {
             Assert.Equal("Held", Assert.Single(db.Messages).State);
-            Assert.Equal("Held", Assert.Single(db.Executions).State);
+            Assert.Equal("OwnershipUncertain", Assert.Single(db.Executions).State);
         }
         await recovered.Store.SetEncryptionAsync(false, default);
         var plaintext = await recovered.Journal.ReadMessageAsync(id, default);
@@ -563,7 +563,9 @@ public sealed class WorkspacePersistenceTests
             _opened = true;
             var database = new WorkspaceDatabase(Factory, new DatabasePayloadCodec("primary", KeyVariable), applyMigrations: true);
             var store = new RuntimeConfigurationStore(Microsoft.Extensions.Options.Options.Create(Options(encrypted)), new FakeHostEnvironment(), database: database);
-            return (store, new FlowJournal(database, store, Microsoft.Extensions.Options.Options.Create(history ?? new()), clock ?? TimeProvider.System));
+            var journal = new FlowJournal(database, store, Microsoft.Extensions.Options.Options.Create(history ?? new()), clock ?? TimeProvider.System);
+            LegacyWorkerAssignmentFixture.Register(journal, database);
+            return (store, journal);
         }
 
         public RuntimeConfigurationStore Legacy() => new(Microsoft.Extensions.Options.Options.Create(Options(false)), new FakeHostEnvironment());

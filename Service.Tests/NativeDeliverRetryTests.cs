@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Mulse.Modules.Abstractions;
 using Mulse.Modules.BuiltIn.Augment;
 using Mulse.Modules.ControlFlow;
+using Service.Modules;
 
 namespace Service.Tests;
 
@@ -148,6 +149,57 @@ public sealed class NativeDeliverRetryTests
     }
 
     [Fact]
+    public async Task AmbiguousRetryCannotReleaseUncertainWorkOrScheduleAnotherSend()
+    {
+        var clock = new Clock();
+        var deliveries = new FakeDeliveries(_ => new FlowDurabilityException("Work did not drain."));
+        var (module, store, step) = Setup(new() { Attempts = 3, IntervalSeconds = 0, RetryAmbiguous = true }, deliveries, clock);
+        var context = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
+
+        var error = await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, default));
+        Assert.IsType<FlowDurabilityException>(error.InnerException);
+        Assert.Equal(1, deliveries.Calls);
+        Assert.NotEqual(FlowExecutionDisposition.Suspended, context.Disposition);
+        var checkpoint = Assert.Single(store.Checkpoints).Native!;
+        Assert.True(checkpoint.RecoveryPending);
+        Assert.Null(checkpoint.DeadlineUtc);
+        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Resume(module, step, clock, context));
+        Assert.Equal(1, deliveries.Calls);
+    }
+
+    [Fact]
+    public async Task NestedDrainAndCleanupFailuresCannotScheduleAnAmbiguousRetry()
+    {
+        var calls = 0;
+        var catalog = new FakeExecutableModuleCatalog { NestedRelease = () => throw new IOException("Cleanup failed.") };
+        catalog.AddDeliver(new DelegateDeliverModule("fake-deliver", (context, _, _, _) =>
+        {
+            calls++;
+            context.Work.RegisterExternalEffect().MarkUncertain();
+            return Task.CompletedTask;
+        }));
+        using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
+        var clock = new Clock();
+        var store = new InMemoryFlowOrchestrationStateStore();
+        var module = new NativeControlFlowAugmentModule(null!, null!, store, clock, new DeliverModuleInvoker(services));
+        var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId,
+            Settings = new() { ["flowJson"] = Json(Flow(new() { Attempts = 3, IntervalSeconds = 0, RetryAmbiguous = true })) } };
+        var context = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
+
+        var error = await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => module.AugmentAsync(context, Input(), step, default));
+        var durability = Assert.IsType<FlowDurabilityException>(error.InnerException);
+        var failures = Assert.IsType<AggregateException>(durability.InnerException);
+        Assert.Contains(failures.InnerExceptions, failure => failure is FlowDurabilityException);
+        Assert.Contains(failures.InnerExceptions, failure => failure is IOException);
+        Assert.Equal(1, calls);
+        var checkpoint = Assert.Single(store.Checkpoints).Native!;
+        Assert.True(checkpoint.RecoveryPending);
+        Assert.Null(checkpoint.DeadlineUtc);
+        await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Resume(module, step, clock, context));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public async Task ANodeWithoutRetryNeverRetriesEvenWhenTheFailureIsProvenNotSent()
     {
         var clock = new Clock();
@@ -182,7 +234,8 @@ public sealed class NativeDeliverRetryTests
         Assert.False(DeliveryFailureClassifier.IsConnectPhaseFailure(new TaskCanceledException("timeout")));
         Assert.False(DeliveryFailureClassifier.IsConnectPhaseFailure(new TimeoutException()));
         Assert.False(DeliveryFailureClassifier.IsConnectPhaseFailure(new SmtpFailedRecipientException("rejected")));
-        Assert.True(DeliveryFailureClassifier.IsConnectPhaseFailure(new SmtpException(SmtpStatusCode.ClientNotPermitted)));
+        Assert.False(DeliveryFailureClassifier.IsConnectPhaseFailure(new SmtpException(SmtpStatusCode.ClientNotPermitted)));
+        Assert.False(DeliveryFailureClassifier.IsConnectPhaseFailure(new SmtpException(SmtpStatusCode.MustIssueStartTlsFirst)));
     }
 
     [Fact]

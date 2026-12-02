@@ -50,6 +50,7 @@ public sealed class ConfirmedDeliveryTests
         var restarted = fixture.Journal();
         await restarted.Journal.RecoverAsync(default);
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
+        Assert.True(retry.DeliverySettingsCaseInsensitive);
         Assert.False(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, default));
         if (completes)
         {

@@ -63,6 +63,38 @@ public sealed class WorkerBatchProtocolTests
     }
 
     [Fact]
+    public async Task OversizedSerializedEnvelopeFailsPreflightAndWritesNothing()
+    {
+        var metadata = Enumerable.Range(0, WorkerBatchProtocol.MaxMetadataEntries)
+            .ToDictionary(index => $"key-{index}", _ => new string('x', WorkerBatchProtocol.MaxMetadataValueLength));
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "text/plain", 0, metadata)]);
+        Assert.Throws<InvalidDataException>(() => WorkerBatchProtocol.ValidateEnvelope(envelope));
+        await using var output = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() => WorkerBatchProtocol.WriteEnvelopeAsync(output, envelope, default));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public async Task MetadataComparerRoundTripsAndCaseConflictsAreRejected()
+    {
+        var descriptor = new WorkerPayloadDescriptor("input", "text/plain", 0,
+            new Dictionary<string, string> { ["sourceId"] = "records" }, MetadataCaseInsensitive: true);
+        var envelope = new WorkerBatchEnvelope([descriptor]);
+        await using var stream = new MemoryStream();
+        await WorkerBatchProtocol.WriteEnvelopeAsync(stream, envelope, default);
+        stream.Position = 0;
+        var decoded = await WorkerBatchProtocol.ReadEnvelopeAsync(stream, default);
+        Assert.True(Assert.Single(decoded.Payloads).MetadataCaseInsensitive);
+        Assert.True(WorkerBatchProtocol.AreEquivalent(envelope, decoded));
+        Assert.False(WorkerBatchProtocol.AreEquivalent(envelope, new([descriptor with { MetadataCaseInsensitive = false }])));
+        var conflicting = new WorkerBatchEnvelope([descriptor with
+        {
+            Metadata = new Dictionary<string, string> { ["sourceId"] = "one", ["SOURCEID"] = "two" }
+        }]);
+        Assert.Throws<InvalidDataException>(() => WorkerBatchProtocol.ValidateEnvelope(conflicting));
+    }
+
+    [Fact]
     public async Task DescriptorLengthMismatchIsRejectedBeforePayloadIsWritten()
     {
         var envelope = new WorkerBatchEnvelope(

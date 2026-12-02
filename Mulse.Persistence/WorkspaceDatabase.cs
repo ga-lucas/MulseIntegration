@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mulse.Persistence;
@@ -113,6 +114,40 @@ public sealed partial class WorkspaceDatabase(IDbContextFactory<MulseDbContext> 
             throw;
         }
 
+        var changedRetries = _documents.Values.Where(document => document.Kind == WorkspaceDocumentKind.Retry
+                && (!incoming.TryGetValue((document.Kind, document.Key), out var next) || next != document))
+            .Concat(incoming.Values.Where(document => document.Kind == WorkspaceDocumentKind.Retry
+                && (!_documents.TryGetValue((document.Kind, document.Key), out var previous) || previous != document))).ToArray();
+        foreach (var executionKey in changedRetries.Select(document => document.ExecutionKey).Distinct(StringComparer.Ordinal))
+        {
+            var execution = await db.Executions.FindAsync([executionKey], cancellationToken).ConfigureAwait(false);
+            if (execution is not null && (execution.WorkerAssignment is not null || execution.WorkerIncarnation is not null || execution.State == "OwnershipUncertain"))
+                throw new InvalidOperationException("A retry belongs to an execution with a recorded worker assignment or unresolved local ownership. No workspace changes were saved; resolve ownership before changing retry state.");
+        }
+        foreach (var flowKey in changedRetries.Select(document => document.FlowKey).Distinct(StringComparer.Ordinal))
+        {
+            if (await db.Executions.AnyAsync(execution => execution.FlowKey == flowKey
+                    && (execution.WorkerAssignment != null || execution.WorkerIncarnation != null || execution.State == "OwnershipUncertain"), cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("A flow has a recorded worker assignment or unresolved local ownership. No workspace changes were saved; resolve ownership before changing retry state.");
+        }
+
+        var changedCheckpointFlows = _documents.Values.Where(document => document.Kind == WorkspaceDocumentKind.Checkpoint
+                && (!incoming.TryGetValue((document.Kind, document.Key), out var next) || next != document))
+            .Concat(incoming.Values.Where(document => document.Kind == WorkspaceDocumentKind.Checkpoint
+                && (!_documents.TryGetValue((document.Kind, document.Key), out var previous) || previous != document)))
+            .Select(document => document.FlowKey);
+        var checkpointFlows = changedCheckpointFlows.Distinct(StringComparer.Ordinal).ToArray();
+        await EnsureLocalExecutionWritesAsync(db, changedRetries, checkpointFlows, cancellationToken).ConfigureAwait(false);
+        var deletedFlows = _documents.Values.Where(document => document.Kind == WorkspaceDocumentKind.Flow
+                && !incoming.ContainsKey((document.Kind, document.Key)))
+            .Select(document => document.Key);
+        foreach (var flowKey in checkpointFlows.Concat(deletedFlows).Distinct(StringComparer.Ordinal))
+        {
+            if (await db.Executions.AnyAsync(execution => execution.FlowKey == flowKey
+                    && (execution.WorkerAssignment != null || execution.WorkerIncarnation != null || execution.State == "OwnershipUncertain"), cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("A flow has a recorded worker assignment or unresolved local ownership. No workspace changes were saved; resolve ownership before deleting the flow or changing its checkpoints.");
+        }
+
         if (reencrypt)
         {
             foreach (var revision in await db.FlowRevisions.ToListAsync(cancellationToken).ConfigureAwait(false))
@@ -185,6 +220,32 @@ public sealed partial class WorkspaceDatabase(IDbContextFactory<MulseDbContext> 
         _encrypted = encrypted;
         _keyId = workspace.KeyId;
         _documents = incoming;
+    }
+
+    private async Task EnsureLocalExecutionWritesAsync(MulseDbContext db, IReadOnlyList<WorkspaceDocument> retries,
+        IReadOnlyList<string> checkpointFlows, CancellationToken cancellationToken)
+    {
+        if (retries.Count == 0 && checkpointFlows.Count == 0) return;
+        var owner = LocalExecutionOwnerScope.Current;
+        if (owner is not null)
+        {
+            if (retries.Any(retry => retry.FlowKey != owner.FlowKey || retry.ExecutionKey != owner.ExecutionKey)
+                || checkpointFlows.Any(flowKey => flowKey != owner.FlowKey))
+                throw new InvalidOperationException("Execution-bound retry or checkpoint changes do not match the admitted local owner.");
+            var execution = await db.Executions.FindAsync([owner.ExecutionKey], cancellationToken).ConfigureAwait(false);
+            if (execution is null || execution.FlowKey != owner.FlowKey || execution.State != "Running"
+                || execution.WorkerAssignment is not null || execution.WorkerIncarnation is not null)
+                throw new InvalidOperationException("The local execution owner is no longer running; no retry or checkpoint changes were saved.");
+            using var definition = JsonDocument.Parse(codec.Unprotect(execution.Definition, "execution:" + execution.Key, _encrypted, _keyId));
+            if (!definition.RootElement.TryGetProperty("runtimeOwner", out var token)
+                || token.ValueKind != JsonValueKind.String || token.GetString() != owner.Token.ToString("N"))
+                throw new InvalidOperationException("The local execution owner is stale; no retry or checkpoint changes were saved.");
+            return;
+        }
+        var flows = retries.Select(retry => retry.FlowKey).Concat(checkpointFlows).Distinct(StringComparer.Ordinal).ToArray();
+        if (await db.Executions.AnyAsync(execution => flows.Contains(execution.FlowKey) && execution.State == "Running"
+                && execution.WorkerAssignment == null && execution.WorkerIncarnation == null, cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("A flow has an active local execution. Its retry and checkpoint changes require the admitted owner.");
     }
 
     private async Task<T> UpsertAsync<T>(MulseDbContext db, WorkspaceDocument document, bool encrypted, CancellationToken cancellationToken) where T : class, IPayloadRecord, new()

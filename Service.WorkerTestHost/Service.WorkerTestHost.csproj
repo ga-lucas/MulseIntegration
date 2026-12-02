@@ -10,7 +10,11 @@
 
   <ItemGroup>
 	<Compile Include="..\Service\Execution\WorkerProcess.cs" Link="WorkerProcess.cs" />
+	<Compile Include="..\Service\Execution\WorkerPackageGeneration.cs" Link="WorkerPackageGeneration.cs" />
+	<Compile Include="..\Service\Execution\WorkerPackageStager.cs" Link="WorkerPackageStager.cs" />
+	<Compile Include="..\Mulse.FlowWorker\WorkerStageContextMapper.cs" Link="WorkerStageContextMapper.cs" />
 	<ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
+	<ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,2 @@
+# Use available processors for command-line MSBuild builds; override with -maxcpucount:<N>.
+-maxcpucount

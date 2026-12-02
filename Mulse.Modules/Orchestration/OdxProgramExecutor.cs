@@ -128,7 +128,7 @@ public sealed class OdxProgramExecutor
             {
                 await Sequence(ScopeChildren(scope), token).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not (OperationCanceledException or OdxExecutionLimitException) && !Suspended())
+            catch (Exception exception) when (exception is not (OperationCanceledException or OdxExecutionLimitException or FlowDurabilityException) && !Suspended())
             {
                 var handler = scope.Children.FirstOrDefault(child => child.ShapeType == "Catch" && Matches(exception, child.Properties.GetValueOrDefault("ExceptionType")!));
                 if (handler is null) throw;

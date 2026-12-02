@@ -147,12 +147,27 @@ The **Modules** page and `GET /api/modules` expose the loaded catalog, setting d
 formats/protocols/capabilities and package ownership. They are the reference for each module's accepted
 settings; unloaded packages do not provide their module catalog until loaded.
 
+An SMTP send already in progress is allowed to finish before cancellation is observed, which can delay
+shutdown indefinitely if the operation does not finish. A lost or ambiguous SMTP outcome remains uncertain
+and requires investigation; cancellation or an SMTP status code alone does not prove that the recipient
+server did not receive the message. An execution with uncertain ownership cannot currently be released
+through an operator action.
+
 For custom modules, reference `Mulse.Modules`, implement the relevant contract, and register it in an
 `IModuleInstaller` using `AddFetch`, `AddParse`, `AddOrchestrationAugment`, `AddRender`, `AddDeliver` or
 `AddTransform`. Optional SDK base classes (`TypedFetchModule<TOut>`, `TypedParseModule<TOut>`,
 `TypedAugmentModule<TIn,TOut>`, `TypedRenderModule<TIn>`, `TypedDeliverModule<TIn>`) handle the structured
 JSON payload convention. Publish all plugin dependencies beside its DLL and keep SDK/host contracts
 compatible. Modules execute with the Service process's permissions; loading is not sandboxing.
+
+Modules that start additional work must register it with `FlowExecutionContext.Work` before starting it.
+Register external effects separately and confirm settlement only with definitive destination evidence;
+cancellation or disposal alone is not evidence. Nested augment, render, transform and delivery invocations
+drain registered work before returning to the calling module. Cancellation of a drain wait can release the
+module lease while work continues and leaves database-backed ownership uncertain; later completion does not
+automatically release that hold. The tracker cannot discover unregistered work or verify plugin claims and
+does not make a plugin eligible for worker handoff. Durability failures bypass native and ODX application
+catch handlers, and native delivery's opt-in ambiguous retry does not retry an uncertain drain or storage failure.
 
 ## Execution, triggers and retries
 
@@ -1596,6 +1611,11 @@ Treat event details, headers and payloads as sensitive; these runtime events do 
 retains its resolved definition, including settings/secrets; queued messages use the flow definition
 resolved when first processed, not necessarily the definition at acceptance time.
 
+History flags a recorded worker assignment, including on a terminal execution. This is persisted ownership,
+not proof that a process is alive. A retained assignment blocks admission and operator reconciliation; safe
+manual assignment recovery is not yet available. Do not clear the assignment or replay work based solely on
+this indicator. Isolated production routing remains disabled.
+
 `Persistence:History:CaptureStagePayloads` (environment `Persistence__History__CaptureStagePayloads`) defaults
 to **false**. Enable it to retain stage input/output snapshots for file and other sources as well as inbox
 messages. Required inbox/outbox payloads are always stored for recovery, regardless of optional capture.
@@ -1673,6 +1693,17 @@ manager/container termination grace period above that. On expiry the Service log
 remaining work; it does **not** report a safe drain. Ordinary host shutdown does not persist a permanent
 maintenance pause. Power loss, forced kill, uncooperative plugins and insufficient OS grace time cannot
 be made into a guaranteed graceful shutdown; existing journal/reconciliation rules still apply.
+
+Due retries for different flows are dispatched independently, bounded by `Processing:MaxConcurrentExecutions`;
+only one retry per flow is dispatched at a time, and due flows are visited in rotation when capacity is limited.
+Admission still applies and a full capacity limit can delay other flows. Shutdown tracks dispatched retries; an
+uncooperative in-process module can still prevent a safe drain. Retries with a recorded worker assignment are
+not automatically resumed until ownership is resolved. Database workspace changes that would alter or remove
+such retries are rejected transactionally, including indirect deletion through flow or workspace operations.
+For a flow with a recorded assignment, checkpoint changes and flow deletion are also rejected, including after
+an execution finishes until ownership is safely reconciled. Checkpoints are fenced by flow, so even a checkpoint
+unrelated to the assigned execution cannot be changed while that assignment remains. Unrelated flows can still
+be changed. This does not provide an operator action to release an assignment or enable isolated production execution.
 
 `Processing:MaxConcurrentExecutions` (`Processing__MaxConcurrentExecutions`) defaults to **64**, range
 1-10000. `Processing:MaxConcurrentExecutionsPerFlow` (`Processing__MaxConcurrentExecutionsPerFlow`)

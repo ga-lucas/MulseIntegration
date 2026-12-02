@@ -34,6 +34,11 @@ internal static class BizTalkNativeMapChoiceDeriver
         return "biztalk-map." + (label.Length == 0 ? "map" : label) + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..10].ToLowerInvariant();
     }
 
+    /// <param name="projectPaths">Projects containing source maps.</param>
+    /// <param name="literals">Map names found in policy source.</param>
+    /// <param name="schemas">Schemas available for conversion.</param>
+    /// <param name="explicitCasesJson">Existing choices to preserve, if supplied.</param>
+    /// <param name="cancellationToken">Cancels the derivation.</param>
     /// <param name="storedValues">When supplied, each converted map is written here under <see cref="StoredName"/> and the case keeps only a <c>{{config:...}}</c> reference, so many large maps fit one dispatch.</param>
     public static DerivedMapChoices Derive(IEnumerable<string> projectPaths, IReadOnlyList<PolicyMapNameLiteral> literals,
         BizTalkSchemaSourceCatalog schemas, string? explicitCasesJson, CancellationToken cancellationToken, IDictionary<string, string>? storedValues = null)

@@ -7,10 +7,10 @@ internal sealed class AugmentModuleInvoker(IServiceProvider services) : IAugment
     public async Task<IntegrationBatch> AugmentAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
         IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
     {
-        await using var lease = await services.GetRequiredService<IModuleCatalog>().LeaseOrchestrationAugmentAsync(moduleId, cancellationToken).ConfigureAwait(false);
-        return await lease.Module.AugmentAsync(context, batch, new ModuleStepDefinition
+        var lease = await services.GetRequiredService<IModuleCatalog>().LeaseOrchestrationAugmentAsync(moduleId, cancellationToken).ConfigureAwait(false);
+        return await NestedModuleWork.InvokeAsync(lease, context, module => module.AugmentAsync(context, batch, new ModuleStepDefinition
         {
             Module = moduleId, Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase)
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 }

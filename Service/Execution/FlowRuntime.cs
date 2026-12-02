@@ -152,7 +152,7 @@ public sealed partial class FlowRuntime(
                     invoke: async ct =>
                     {
                         await using var fetch = await moduleCatalog.LeaseFetchAsync(fetchStep.Module, ct).ConfigureAwait(false);
-                        var fetched = await fetch.Module.FetchAsync(context, fetchInput, fetchStep, ct).ConfigureAwait(false);
+                        var fetched = await InvokeAndDrainStageAsync(context, () => fetch.Module.FetchAsync(context, fetchInput, fetchStep, ct), ct).ConfigureAwait(false);
                         if (fetch.Module is IFetchOutcomeModule && fetched.SourceReceipt is { } receipt)
                         {
                             context.RegisterSourceReceipt(new FetchProcessingReceipt($"{context.ExecutionId}:{fetchNode.Id}", fetchNode.Id,
@@ -197,7 +197,8 @@ public sealed partial class FlowRuntime(
                         {
                             await using var parse = await moduleCatalog.LeaseParseAsync(parseStep.Module, ct).ConfigureAwait(false);
                             parsedBatches.Add(await ProcessConditionalStepAsync(
-                                rawBatch, parseStep, applicableBatch => parse.Module.ParseAsync(context, applicableBatch, parseStep, ct), ct).ConfigureAwait(false));
+                                rawBatch, parseStep, applicableBatch => InvokeAndDrainStageAsync(context,
+                                    () => parse.Module.ParseAsync(context, applicableBatch, parseStep, ct), ct), ct).ConfigureAwait(false));
                         }
 
                         return MergeBatches(parsedBatches);
@@ -303,9 +304,10 @@ public sealed partial class FlowRuntime(
                 await using var augmentModule = await moduleCatalog.LeaseOrchestrationAugmentAsync(augment.Module, ct).ConfigureAwait(false);
                 if (batch.Count == 0 && context.IsResumedOrchestration
                     && (augment.Module.Equals(Mulse.Modules.BuiltIn.Augment.OdxProgramAugmentModule.ModuleId, StringComparison.OrdinalIgnoreCase) || IsNativeDurable(augment)))
-                    return await augmentModule.Module.AugmentAsync(context, batch, augment, ct).ConfigureAwait(false);
+                    return await InvokeAndDrainStageAsync(context, () => augmentModule.Module.AugmentAsync(context, batch, augment, ct), ct).ConfigureAwait(false);
                 return await ProcessConditionalStepAsync(
-                    batch, augment, applicableBatch => augmentModule.Module.AugmentAsync(context, applicableBatch, augment, ct), ct).ConfigureAwait(false);
+                    batch, augment, applicableBatch => InvokeAndDrainStageAsync(context,
+                        () => augmentModule.Module.AugmentAsync(context, applicableBatch, augment, ct), ct), ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -396,7 +398,8 @@ public sealed partial class FlowRuntime(
                         invoke: async ct =>
                         {
                             await using var renderModule = await moduleCatalog.LeaseRenderAsync(delivery.Render.Module, ct).ConfigureAwait(false);
-                            return await renderModule.Module.RenderAsync(context, renderApplicableBatch, delivery.Render, ct).ConfigureAwait(false);
+                            return await InvokeAndDrainStageAsync(context,
+                                () => renderModule.Module.RenderAsync(context, renderApplicableBatch, delivery.Render, ct), ct).ConfigureAwait(false);
                         },
                         cancellationToken).ConfigureAwait(false);
                 }
@@ -541,7 +544,8 @@ public sealed partial class FlowRuntime(
                         try
                         {
                             journal.EnsureAvailable();
-                            verification = await confirmed.ConfirmAsync(intent.Id, context, deliverApplicableBatch, deliverStep, ct).ConfigureAwait(false);
+                            verification = await InvokeAndDrainStageAsync(context,
+                                () => confirmed.ConfirmAsync(intent.Id, context, deliverApplicableBatch, deliverStep, ct), ct).ConfigureAwait(false);
                         }
                         catch (Exception exception) { throw new FlowDurabilityException("Destination confirmation failed; delivery remains held.", exception); }
                         if (verification.Status == DeliveryConfirmationStatus.Confirmed)
@@ -559,7 +563,8 @@ public sealed partial class FlowRuntime(
                     try
                     {
                         journal.EnsureAvailable();
-                        var result = await confirmed.DeliverOnceAsync(intent.Id, context, deliverApplicableBatch, deliverStep, ct).ConfigureAwait(false);
+                        var result = await InvokeAndDrainStageAsync(context,
+                            () => confirmed.DeliverOnceAsync(intent.Id, context, deliverApplicableBatch, deliverStep, ct), ct).ConfigureAwait(false);
                         if (result.Status != DeliveryConfirmationStatus.Confirmed)
                             throw new FlowDurabilityException("Destination did not confirm delivery; verification is required before retry.");
                         if (ExpectsResponse(deliverStep) && result.Responses is null)
@@ -580,9 +585,14 @@ public sealed partial class FlowRuntime(
                     {
                         journal?.EnsureAvailable();
                         if (ExpectsResponse(deliverStep) && deliverModule.Module is IRequestResponseDeliverModule requestResponseModule)
-                            context.CaptureResponse(await requestResponseModule.DeliverAndCaptureResponseAsync(context, deliverApplicableBatch, deliverStep, ct).ConfigureAwait(false));
+                            context.CaptureResponse(await InvokeAndDrainStageAsync(context,
+                                () => requestResponseModule.DeliverAndCaptureResponseAsync(context, deliverApplicableBatch, deliverStep, ct), ct).ConfigureAwait(false));
                         else
-                            await deliverModule.Module.DeliverAsync(context, deliverApplicableBatch, deliverStep, ct).ConfigureAwait(false);
+                            await InvokeAndDrainStageAsync(context, async () =>
+                            {
+                                await deliverModule.Module.DeliverAsync(context, deliverApplicableBatch, deliverStep, ct).ConfigureAwait(false);
+                                return true;
+                            }, ct).ConfigureAwait(false);
                     }
                     catch (Exception exception) when (journal is not null)
                     {
@@ -642,6 +652,11 @@ public sealed partial class FlowRuntime(
         {
             FlowId = pipeline.Id, ExecutionId = context.ExecutionId, PipelineSnapshot = pipeline, StageId = stageId,
             AttemptsMade = attempts, NextAttemptAt = next, LastError = error, ExecutionStartedAt = executionStartedAt, ReplaySafeStage = replaySafeStage,
+            DeliverySettingsCaseInsensitive = stageId == "delivery:0:deliver:0" && pipeline.Deliveries.Count > 0 && pipeline.Deliveries[0].Delivers.Count > 0
+                ? pipeline.Deliveries[0].Delivers[0].Deliver.Settings.Comparer.Equals(StringComparer.OrdinalIgnoreCase) ? true
+                    : pipeline.Deliveries[0].Delivers[0].Deliver.Settings.Comparer.Equals(StringComparer.Ordinal)
+                        || pipeline.Deliveries[0].Delivers[0].Deliver.Settings.Comparer.Equals(EqualityComparer<string>.Default) ? false : null
+                : null,
             InputPayloads = SnapshotBatch(inputBatch), ResolvedFetchPayloads = SnapshotResolvedBatches(resolvedFetchesForSnapshot),
             ResolvedParsePayloads = SnapshotResolvedBatches(resolvedParsesForSnapshot),
             PostAugmentPayloads = postAugmentBatchForSnapshot is null ? null : SnapshotBatch(postAugmentBatchForSnapshot),
@@ -658,7 +673,7 @@ public sealed partial class FlowRuntime(
             if (journal is not null) await journal.StageAsync(context, stageId, "Started", inputBatch, null, cancellationToken, replaySafeStage).ConfigureAwait(false);
             if (durableDelivery)
                 await flowRetryStateStore.UpsertAsync(SnapshotRetry(attemptsAlreadyMade, timeProvider.GetUtcNow(), "Prepared delivery continuation; outcome journal controls safe resumption."), cancellationToken).ConfigureAwait(false);
-            output = await invoke(cancellationToken).ConfigureAwait(false);
+            output = await InvokeAndDrainStageAsync(context, () => invoke(cancellationToken), cancellationToken).ConfigureAwait(false);
             if (journal is not null) await journal.StageAsync(context, stageId, "Succeeded", output, null, cancellationToken, replaySafeStage).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or FlowDurabilityException or Mulse.Modules.Orchestration.OdxAmbiguousEffectException or Mulse.Modules.Orchestration.OdxPersistenceException

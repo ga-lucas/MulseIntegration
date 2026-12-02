@@ -89,7 +89,7 @@ public sealed class DashboardSummary
             var group = last?.State switch
             {
                 "Failed" => FlowHealth.Failing,
-                "Held" or "Retrying" => FlowHealth.NeedsAttention,
+                "Held" or "Retrying" or "OwnershipUncertain" => FlowHealth.NeedsAttention,
                 _ when setupReason is not null => FlowHealth.NeedsSetup,
                 "Completed" or "Running" => FlowHealth.Healthy,
                 null => FlowHealth.NotRunRecently,
@@ -101,7 +101,12 @@ public sealed class DashboardSummary
             if (group == FlowHealth.Failing)
                 attention.Add((0, new(flow.Id, name, "The last run failed. It is not retried automatically.", history)));
             else if (group == FlowHealth.NeedsAttention)
-                attention.Add((1, new(flow.Id, name, last!.State == "Held" ? "The last run is held and needs a person to look at it." : "The last run is retrying.", history)));
+                attention.Add((1, new(flow.Id, name, last!.State switch
+                {
+                    "Held" => "The last run is held and needs a person to look at it.",
+                    "OwnershipUncertain" => "The last run's previous owner has not been proven stopped and drained.",
+                    _ => "The last run is retrying."
+                }, history)));
             if (setupReason is not null)
                 attention.Add((2, new(flow.Id, name, setupReason, "/designer/" + Uri.EscapeDataString(flow.Id))));
         }

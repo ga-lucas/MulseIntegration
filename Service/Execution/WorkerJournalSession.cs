@@ -64,6 +64,18 @@ internal sealed class WorkerJournalSession
     public Task ValidateStageResumeAsync(string generation, FlowRetryState retry, bool replaySafeAvailable, CancellationToken cancellationToken)
         => InvokeAsync(generation, retry.FlowId, retry.ExecutionId, () => _journal.ValidateStageResumeAsync(retry, replaySafeAvailable, cancellationToken), cancellationToken);
 
+    internal Task ValidatePrototypeDefinitionAsync(string generation, PipelineDefinition pipeline, FlowExecutionContext context, CancellationToken cancellationToken)
+        => InvokeAsync(generation, context.FlowId, context.ExecutionId,
+            () => FencedJournal().ValidatePrototypeDefinitionAsync(pipeline, context, cancellationToken), cancellationToken);
+
+    internal Task<WorkerDeliveryContinuation> LoadPrototypeDeliveryContinuationAsync(string generation, string flowId, string executionId, Action<FlowRetryState> validate, CancellationToken cancellationToken)
+        => InvokeAsync(generation, flowId, executionId,
+            () => FencedJournal().LoadPrototypeDeliveryContinuationAsync(flowId, executionId, validate, cancellationToken), cancellationToken);
+
+    internal Task CompletePrototypeDeliveryContinuationAsync(string generation, FlowRetryState retry, CancellationToken cancellationToken)
+        => InvokeAsync(generation, retry.FlowId, retry.ExecutionId,
+            () => FencedJournal().CompletePrototypeDeliveryContinuationAsync(retry, cancellationToken), cancellationToken);
+
     public Task<FlowDeliveryIntent> PrepareDeliveryIntentAsync(string generation, FlowExecutionContext context, string stage,
         DeliveryActionDefinition action, IntegrationBatch batch, CancellationToken cancellationToken)
         => InvokeAsync(generation, context.FlowId, context.ExecutionId, () => _journal.PrepareDeliveryIntentAsync(context, stage, action, batch, cancellationToken), cancellationToken);

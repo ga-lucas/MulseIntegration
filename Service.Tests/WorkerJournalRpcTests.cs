@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using Mulse.Persistence;
 using Mulse.WorkerProtocol;
 
 namespace Service.Tests;
@@ -33,7 +34,7 @@ public sealed class WorkerJournalRpcTests
         var context = Context();
         await journal.BeginAsync(new() { Id = Flow }, context, default);
         var incarnation = Guid.NewGuid();
-        var assignment = await journal.AssignWorkerAsync(Flow, Execution, incarnation, default);
+        var assignment = await journal.SeedLegacyWorkerAssignmentAsync(Flow, Execution, incarnation, default);
         return new WorkerJournalSession(new FencedWorkerExecutionJournal(journal, incarnation, assignment), Flow, Execution, Generation);
     }
 
@@ -56,6 +57,205 @@ public sealed class WorkerJournalRpcTests
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal(new[] { "Started", "Succeeded" }, (await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").OrderBy(row => row.CreatedUtcTicks).ToArrayAsync()).Select(row => row.State));
         Assert.NotNull((await db.Executions.SingleAsync()).WorkerAssignment);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task DeliveryIntentAndStateTransitionsAreFencedAndNeverReplayed(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var bytes = System.Text.Encoding.UTF8.GetBytes("delivery payload");
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("delivery.txt", "text/plain", bytes.Length,
+            new Dictionary<string, string> { ["source"] = "worker" })]);
+        var action = new WorkerDeliveryAction("file-system-deliver", "Target", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["path"] = "outbox", ["mode"] = "replace"
+        }, true, new WorkerReceiptRetry(3, TimeSpan.FromSeconds(2).Ticks, 2, TimeSpan.FromSeconds(8).Ticks), false);
+        await using var payload = new MemoryStream(bytes, writable: false);
+        var prepared = await client.PrepareDeliveryIntentAsync("delivery:0:deliver:0", action, envelope, [payload], timeout.Token);
+        Assert.NotEqual(Guid.Empty, prepared.Id);
+        Assert.Equal("Prepared", prepared.State);
+        await client.DeliveryStateAsync("delivery:0:deliver:0", "InFlight", timeout.Token);
+        await client.DeliveryStateAsync("delivery:0:deliver:0", "Succeeded", timeout.Token);
+        payload.Position = 0;
+        var completed = await client.PrepareDeliveryIntentAsync("delivery:0:deliver:0", action, envelope, [payload], timeout.Token);
+        Assert.Equal(prepared.Id, completed.Id);
+        Assert.Equal("Succeeded", completed.State);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        using var db = fixture.Factory.CreateDbContext();
+        var delivery = Assert.Single(await db.Deliveries.ToArrayAsync());
+        Assert.Equal("Succeeded", delivery.State);
+        Assert.Equal(WorkspaceDocument.Identity(Execution, "delivery:0:deliver:0"), delivery.Key);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task LostDeliveryIntentAcknowledgementIsNotRetried(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        fixture.CommitFailure.OnCommitted = clientPipe.Dispose;
+        var bytes = System.Text.Encoding.UTF8.GetBytes("delivery payload");
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("delivery.txt", "text/plain", bytes.Length, new Dictionary<string, string>())]);
+        await using var payload = new MemoryStream(bytes, writable: false);
+        var action = new WorkerDeliveryAction("file-system-deliver", null, new Dictionary<string, string>(), false, null, false);
+        try
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() => client.PrepareDeliveryIntentAsync(
+                "delivery:lost-ack", action, envelope, [payload], timeout.Token));
+            Assert.Contains("not retried", failure.Message);
+        }
+        finally { fixture.CommitFailure.OnCommitted = null; }
+        await Assert.ThrowsAnyAsync<IOException>(() => serving);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Equal("Prepared", Assert.Single(await db.Deliveries.ToArrayAsync()).State);
+    }
+
+    [Fact]
+    public async Task ResponseCapturingDeliveryIsRejectedBeforeIntentIsCreated()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        await using var client = clientPipe;
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await WorkerJournalProtocol.WriteAsync(client, new("hello", WorkerJournalProtocol.Version, 0, token, Flow, Execution, Generation), timeout.Token);
+        Assert.Equal("ready", (await WorkerJournalProtocol.ReadAsync(client, timeout.Token)).Type);
+        var action = new WorkerDeliveryAction("request-response", "reply", new Dictionary<string, string>(), false, null, false);
+        await WorkerJournalProtocol.WriteAsync(client, new("delivery-prepare", WorkerJournalProtocol.Version, 1,
+            FlowId: Flow, ExecutionId: Execution, Generation: Generation, Stage: "delivery:response",
+            HasBatch: true, DeliveryAction: action, ExpectsResponse: true), timeout.Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => serving);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.Deliveries.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task BatchIsNotPersistedWhenStageCaptureIsDisabled()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal(history: new FlowHistoryOptions { CaptureStagePayloads = false });
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "text/plain", 3, new Dictionary<string, string>())]);
+        await using var payload = new MemoryStream([1, 2, 3]);
+        await client.StageWithBatchAsync("parse:input", "Started", null, false, envelope, [payload], timeout.Token);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "parse:input").ToArrayAsync());
+        Assert.Empty(await db.Messages.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task LargeBatchSnapshotUsesHostEncryption()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal(history: new FlowHistoryOptions { CaptureStagePayloads = true });
+        await pair.Store.SetEncryptionAsync(true, default);
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var bytes = new byte[10 * 1024 * 1024];
+        RandomNumberGenerator.Fill(bytes);
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "application/octet-stream", bytes.Length, new Dictionary<string, string>())]);
+        await using var payload = new MemoryStream(bytes, writable: false);
+        await client.StageWithBatchAsync("parse:large", "Started", null, false, envelope, [payload], timeout.Token);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        using (var encrypted = fixture.Factory.CreateDbContext())
+        {
+            var saved = await encrypted.Messages.SingleAsync();
+            Assert.DoesNotContain(Convert.ToBase64String(bytes.AsSpan(0, 100)), System.Text.Encoding.UTF8.GetString(saved.Payload));
+        }
+        await pair.Store.SetEncryptionAsync(false, timeout.Token);
+        using var db = fixture.Factory.CreateDbContext();
+        var snapshot = System.Text.Json.JsonSerializer.Deserialize<Mulse.Modules.Execution.FlowOrchestrationPayloadSnapshot[]>(
+            (await db.Messages.SingleAsync()).Payload, System.Text.Json.JsonSerializerOptions.Web)!;
+        Assert.Equal(bytes, Assert.Single(snapshot).Restore().Content.ToArray());
+    }
+
+    [Fact]
+    public async Task CorruptBatchCannotWriteStageOrSnapshot()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal(history: new FlowHistoryOptions { CaptureStagePayloads = true });
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        await using var client = clientPipe;
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await WorkerJournalProtocol.WriteAsync(client, new("hello", WorkerJournalProtocol.Version, 0, token, Flow, Execution, Generation), timeout.Token);
+        Assert.Equal("ready", (await WorkerJournalProtocol.ReadAsync(client, timeout.Token)).Type);
+        await WorkerJournalProtocol.WriteAsync(client, new("stage", WorkerJournalProtocol.Version, 1, FlowId: Flow, ExecutionId: Execution,
+            Generation: Generation, Stage: "parse:corrupt", State: "Started", HasBatch: true), timeout.Token);
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "text/plain", 3, new Dictionary<string, string>())]);
+        await WorkerBatchProtocol.WriteEnvelopeAsync(client, envelope, timeout.Token);
+        await using var payload = new MemoryStream([1, 2, 3]);
+        await using var frame = new MemoryStream();
+        await WorkerPayloadTransfer.WriteAsync(frame, payload, 3, timeout.Token);
+        var corrupted = frame.ToArray();
+        corrupted[^1] ^= 1;
+        await client.WriteAsync(corrupted, timeout.Token);
+        await client.FlushAsync(timeout.Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => serving);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "parse:corrupt").ToArrayAsync());
+        Assert.Empty(await db.Messages.ToArrayAsync());
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task BatchCommitWithoutReplyIsNotRetried(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal(history: new FlowHistoryOptions { CaptureStagePayloads = true });
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var envelope = new WorkerBatchEnvelope([new WorkerPayloadDescriptor("input", "text/plain", 3, new Dictionary<string, string>())]);
+        await using var payload = new MemoryStream([1, 2, 3]);
+        fixture.CommitFailure.OnCommitted = clientPipe.Dispose;
+        try
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() => client.StageWithBatchAsync("parse:input", "Started", null, false, envelope, [payload], timeout.Token));
+            Assert.Contains("outcome is unknown", failure.Message);
+        }
+        finally { fixture.CommitFailure.OnCommitted = null; }
+        await Assert.ThrowsAnyAsync<IOException>(() => serving);
+        payload.Position = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.StageWithBatchAsync("parse:input", "Started", null, false, envelope, [payload], timeout.Token));
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "parse:input").ToArrayAsync());
+        Assert.Single(await db.Messages.Where(row => row.Channel == "parse:input:Started").ToArrayAsync());
     }
 
     [Theory]
@@ -198,8 +398,8 @@ public sealed class WorkerJournalRpcTests
         var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
         var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
         await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
-        await pair.Journal.RevokeWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, default);
-        var replacement = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, default);
+        await pair.Journal.ClearLegacyWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, default);
+        var replacement = await pair.Journal.SeedLegacyWorkerAssignmentAsync(Flow, Execution, incarnation, default);
         await Assert.ThrowsAsync<IOException>(() => client.StageAsync("stale", "Started", null, false, timeout.Token));
         await Assert.ThrowsAsync<FlowDurabilityException>(() => serving);
         await pair.Journal.StageForWorkerAsync(Context(), "current", "Started", null, null, incarnation, replacement, default);

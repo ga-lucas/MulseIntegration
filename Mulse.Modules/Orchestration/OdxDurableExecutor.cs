@@ -310,7 +310,7 @@ public sealed class OdxDurableExecutor(IFlowOrchestrationStateStore store, TimeP
                         break;
                 }
             }
-            catch (Exception exception) when (exception is not (OperationCanceledException or OdxExecutionLimitException or OdxAmbiguousEffectException or OdxPersistenceException) && state.EffectNodeId is null)
+            catch (Exception exception) when (exception is not (OperationCanceledException or OdxExecutionLimitException or OdxAmbiguousEffectException or OdxPersistenceException or FlowDurabilityException) && state.EffectNodeId is null)
             {
                 if (!Handle(exception)) { state.Status = "Faulted"; state.Failure = exception.GetType().FullName + ": " + exception.Message; await Save().ConfigureAwait(false); throw; }
                 await Save().ConfigureAwait(false);

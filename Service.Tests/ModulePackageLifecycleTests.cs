@@ -26,6 +26,18 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         new FakeHostEnvironment { ContentRootPath = _directory }, TimeProvider.System, NullLogger<ModuleCatalog>.Instance);
 
     [Fact]
+    public void BuiltInPackagePathUsesAssemblyLocationOrBundledExecutable()
+    {
+        Assert.Equal("assembly.dll", ModuleCatalog.ResolveBuiltInAssemblyPath("assembly.dll", "service.exe"));
+        Assert.Equal("service.exe", ModuleCatalog.ResolveBuiltInAssemblyPath("", "service.exe"));
+        Assert.Throws<InvalidOperationException>(() => ModuleCatalog.ResolveBuiltInAssemblyPath("", null));
+
+        var packages = Catalog(Store()).GetPackages();
+        Assert.Equal(typeof(BuiltInModuleInstaller).Assembly.Location, packages.Single(package => package.Id == "builtin.core").AssemblyPath);
+        Assert.Equal(typeof(Mulse.CompatibilityPack.CompatibilityPackInstaller).Assembly.Location, packages.Single(package => package.Id == "builtin.compatibility").AssemblyPath);
+    }
+
+    [Fact]
     public async Task BuiltInPackages_CannotBeOverwrittenOrDisabledAndStateRemainsUnchanged()
     {
         var store = Store();

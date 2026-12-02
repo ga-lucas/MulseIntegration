@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+	<FrameworkReference Include="Microsoft.AspNetCore.App" />
 	<ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
 	<ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
   </ItemGroup>

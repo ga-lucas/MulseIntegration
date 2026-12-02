@@ -148,5 +148,5 @@ public static class AssistFailurePatterns
 
     private static bool IsTrouble(AssistRunEventInput item)
         => item.State.Contains("fail", StringComparison.OrdinalIgnoreCase) || item.State.Contains("error", StringComparison.OrdinalIgnoreCase)
-            || item.State is "Held" or "Unknown";
+            || item.State is "Held" or "Unknown" or "OwnershipUncertain";
 }

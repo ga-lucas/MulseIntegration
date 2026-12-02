@@ -152,6 +152,22 @@ public sealed class OdxDurableContinuationTests
     }
 
     [Fact]
+    public async Task DurabilityFailureFromFrameLocalActivityBypassesSourceCatch()
+    {
+        var program = Program(Node("Scope", "Scope", Node("MessageAssignment", "Fail"),
+            Node("Catch", "Catch", Prop("ExceptionType", "System.Exception"), Node("Send", "Handler"))), Node("Send", "After"));
+        var bindings = Bind(program);
+        var visited = new List<string>();
+        var fail = Find(program, "Fail");
+        bindings.FrameLocalActivities.Add(fail.Id);
+        bindings.Execution.Activities[fail.Id] = (_, _, _) => throw new FlowDurabilityException("Work did not drain.");
+        foreach (var name in new[] { "Handler", "After" })
+            bindings.Execution.Activities[Find(program, name).Id] = (node, _, _) => { visited.Add(node.Name); return Task.CompletedTask; };
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Run(new InMemoryFlowOrchestrationStateStore(), new Clock(), program, bindings, Frame(program)));
+        Assert.Empty(visited);
+    }
+
+    [Fact]
     public async Task AmbiguousExternalEffectIsNeverAutomaticallyReplayedOrCaughtBySourceHandlers()
     {
         var program = Program(Node("Scope", "Scope", Node("Send", "External"),

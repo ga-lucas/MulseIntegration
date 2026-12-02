@@ -52,8 +52,9 @@ public sealed class WorkerRecoveryJournalTests
         Assert.Single(await after.Deliveries.ToArrayAsync());
 
         var matchingOwner = Context("ORDERS", "SHARED-RUN");
-        await pair.Journal.DeliveryStateAsync(matchingOwner, stage, "Succeeded", default);
-        await pair.Journal.FinishAsync(matchingOwner, "Completed", null, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateAsync(matchingOwner, stage, "Succeeded", default));
+        await pair.Journal.DeliveryStateAsync(owner, stage, "Succeeded", default);
+        await pair.Journal.FinishAsync(owner, "Completed", null, default);
         using var completed = fixture.Factory.CreateDbContext();
         Assert.Equal("Completed", (await completed.Executions.SingleAsync()).State);
         Assert.Equal("Succeeded", (await completed.Deliveries.SingleAsync()).State);
@@ -81,9 +82,10 @@ public sealed class WorkerRecoveryJournalTests
             Assert.Equal("Pending", (await db.Messages.SingleAsync(row => row.Id == pendingId)).State);
         }
         var matchingOwner = Context("ORDERS", "SHARED-RUN");
-        Assert.Single((await pair.Journal.ClaimAsync("flow-link:pending", matchingOwner, default)).Payloads);
-        await pair.Journal.CompleteAsync(matchingOwner, "flow-link:claimed", true, default);
-        await pair.Journal.CompleteAsync(matchingOwner, "flow-link:pending", true, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ClaimAsync("flow-link:pending", matchingOwner, default));
+        Assert.Single((await pair.Journal.ClaimAsync("flow-link:pending", owner, default)).Payloads);
+        await pair.Journal.CompleteAsync(owner, "flow-link:claimed", true, default);
+        await pair.Journal.CompleteAsync(owner, "flow-link:pending", true, default);
 
         var standaloneOwner = Context("orders", "standalone-run");
         var standaloneOther = Context("invoices", "STANDALONE-RUN");
@@ -184,12 +186,15 @@ public sealed class WorkerRecoveryJournalTests
         await pair.Journal.PrepareDeliveryIntentAsync(owner, "delivery:0:deliver:0",
             new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default);
         await pair.Journal.DeliveryStateAsync(owner, "delivery:0:deliver:0", "InFlight", default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(owner.FlowId, owner.ExecutionId, incarnation, default);
         using (var db = fixture.Factory.CreateDbContext())
         {
             (await db.Messages.SingleAsync(row => row.Id == messageId)).FlowId = "invoices";
             await db.SaveChangesAsync();
         }
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RecoverInterruptedExecutionAsync(owner.FlowId, owner.ExecutionId, default));
+        var error = await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ReconcileStoppedWorkerAsync(owner.FlowId, owner.ExecutionId, incarnation, assignment, default));
+        Assert.Contains("conflicting flow ownership", error.Message);
         await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.CompleteAsync(owner, "flow-link:input", true, default));
         using var after = fixture.Factory.CreateDbContext();
         Assert.All(await after.Executions.AsNoTracking().ToArrayAsync(), execution => Assert.Equal("Running", execution.State));
@@ -226,7 +231,7 @@ public sealed class WorkerRecoveryJournalTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
-    public async Task InterruptedExecutionRecoveryHoldsUncertainEffectWithoutTouchingOtherRunningFlow(string provider)
+    public async Task SyntheticStoppedWorkerRecoveryHoldsUncertainEffectWithoutTouchingOtherRunningFlow(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
@@ -243,9 +248,12 @@ public sealed class WorkerRecoveryJournalTests
                 new() { Deliver = new() { Module = "deliver" } }, Batch(context.FlowId), default);
             await pair.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "InFlight", default);
         }
-        await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "orders-run", StageId = "delivery:0:deliver:0" }, default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RecoverInterruptedExecutionAsync("invoices", "orders-run", default));
-        await pair.Journal.RecoverInterruptedExecutionAsync("ORDERS", "orders-run", default);
+        using (FlowJournal.EnterLocalOwnerScope(interrupted))
+            await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "orders-run", StageId = "delivery:0:deliver:0" }, default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(interrupted.FlowId, interrupted.ExecutionId, incarnation, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ReconcileStoppedWorkerAsync("invoices", "orders-run", incarnation, assignment, default));
+        await pair.Journal.ReconcileStoppedWorkerAsync("ORDERS", "orders-run", incarnation, assignment, default);
         using var db = fixture.Factory.CreateDbContext();
         var executions = await db.Executions.AsNoTracking().ToArrayAsync();
         Assert.Equal("Held", executions.Single(row => row.ExecutionId == "orders-run").State);
@@ -258,13 +266,13 @@ public sealed class WorkerRecoveryJournalTests
         Assert.Equal("Claimed", messages.Single(row => row.ExecutionId == "invoices-run").State);
         Assert.Equal(1, await db.ExecutionEvents.CountAsync(row => row.Stage == "recovery"));
         Assert.Single(pair.Store.GetState().PendingRetries);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RecoverInterruptedExecutionAsync("orders", "orders-run", default));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => pair.Journal.RecoverInterruptedExecutionAsync("orders", "missing", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ReconcileStoppedWorkerAsync("orders", "orders-run", incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ReconcileStoppedWorkerAsync("orders", "missing", incarnation, assignment, default));
     }
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
-    public async Task InterruptedExecutionWithSavedRetryAndNoUncertainDeliveryRemainsRetryable(string provider)
+    public async Task SyntheticStoppedWorkerWithSavedRetryAndNoUncertainDeliveryRemainsRetryable(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
@@ -273,8 +281,11 @@ public sealed class WorkerRecoveryJournalTests
         await pair.Journal.EnqueueAsync("http:orders", "orders", Guid.NewGuid(), Batch("input"), default);
         await pair.Journal.ClaimAsync("http:orders", context, default);
         await pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default);
-        await pair.Store.UpsertRetryStateAsync(new() { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "delivery:0:deliver:0" }, default);
-        await pair.Journal.RecoverInterruptedExecutionAsync(context.FlowId, context.ExecutionId, default);
+        using (FlowJournal.EnterLocalOwnerScope(context))
+            await pair.Store.UpsertRetryStateAsync(new() { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "delivery:0:deliver:0" }, default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.ReconcileStoppedWorkerAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default);
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal("Retrying", (await db.Executions.SingleAsync()).State);
         Assert.Equal("Prepared", (await db.Deliveries.SingleAsync()).State);
@@ -284,13 +295,15 @@ public sealed class WorkerRecoveryJournalTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
-    public async Task InterruptedExecutionWithoutSavedRetryIsHeld(string provider)
+    public async Task SyntheticStoppedWorkerWithoutSavedRetryIsHeld(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var context = Context("orders", "no-retry");
         await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        await pair.Journal.RecoverInterruptedExecutionAsync(context.FlowId, context.ExecutionId, default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.ReconcileStoppedWorkerAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default);
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal("Held", (await db.Executions.SingleAsync()).State);
         Assert.Empty(db.Retries);
@@ -306,11 +319,13 @@ public sealed class WorkerRecoveryJournalTests
         await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
         await pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", new() { Deliver = new() { Module = "deliver" } }, Batch("input"), default);
         await pair.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "InFlight", default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, default);
         fixture.CommitFailure.Fail = true;
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.RecoverInterruptedExecutionAsync(context.FlowId, context.ExecutionId, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ReconcileStoppedWorkerAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default));
         fixture.CommitFailure.Fail = false;
         var restarted = fixture.Journal();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.RecoverInterruptedExecutionAsync(context.FlowId, context.ExecutionId, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.ReconcileStoppedWorkerAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default));
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal("Held", (await db.Executions.SingleAsync()).State);
         Assert.Equal("Unknown", (await db.Deliveries.SingleAsync()).State);

@@ -12,6 +12,8 @@ public sealed class InboxFlowService(FlowJournal journal, IFlowRuntime runtime, 
             var assignments = await journal.RecoverAsync(cancellationToken).ConfigureAwait(false);
             foreach (var (flowId, executionId) in assignments)
                 logger.LogWarning("Flow {FlowId} execution {ExecutionId} retains a worker assignment; recovery and new executions are blocked until worker termination and host-call drainage are confirmed and ownership is reconciled.", flowId, executionId);
+            foreach (var (flowId, executionId) in await journal.UncertainOwnersAsync(cancellationToken).ConfigureAwait(false))
+                logger.LogWarning("Flow {FlowId} execution {ExecutionId} has unresolved local ownership; recovery and new executions are blocked. The previous owner has not been proven stopped and drained.", flowId, executionId);
         }
         else logger.LogWarning("Migration-sealed source opened for management/finalization only; execution recovery was not performed.");
         await base.StartAsync(cancellationToken).ConfigureAwait(false);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Mail;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using Mulse.Modules;
 
@@ -96,11 +97,24 @@ public sealed class SmtpEmailDeliverModule : IDeliverModule
                 message.Attachments.Add(attachment);
             }
 
-            try { await client.SendMailAsync(message).WaitAsync(cancellationToken).ConfigureAwait(false); }
-            catch (Exception exception) when (!messageSent && exception is not OperationCanceledException && DeliveryFailureClassifier.IsConnectPhaseFailure(exception))
-            { throw new DeliveryNotSentException($"SMTP connection or authentication failed before any message was sent: {exception.Message}", exception); }
+            using var effect = context.Work.RegisterExternalEffect();
+            try { await client.SendMailAsync(message).ConfigureAwait(false); }
+            catch (Exception exception) when (!messageSent && IsProvenSocketConnectFailure(exception))
+            {
+                effect.ConfirmExternalEffectSettled();
+                throw new DeliveryNotSentException($"SMTP connection failed before any message was sent: {exception.Message}", exception);
+            }
+            effect.ConfirmExternalEffectSettled();
             messageSent = true;
+            cancellationToken.ThrowIfCancellationRequested();
         }
+    }
+
+    private static bool IsProvenSocketConnectFailure(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+            if (current is SocketException socket && DeliveryFailureClassifier.IsConnectPhaseFailure(socket)) return true;
+        return false;
     }
 
     private static string ResolveBody(string template, bool usePayloadAsBody, FlowExecutionContext context, IntegrationPayload payload)

@@ -1,0 +1,38 @@
+name: Worker publish smoke
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker-publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Test worker lifecycle and isolation
+        shell: pwsh
+        run: dotnet test (Join-Path 'Service.Tests' 'Service.Tests.csproj') -c Debug --filter 'FullyQualifiedName~Service.Tests.WorkerProcessTests|FullyQualifiedName~Service.Tests.WorkerJournalChannelIntegrationTests|FullyQualifiedName~Service.Tests.WorkerJournalRpcTests|FullyQualifiedName~Service.Tests.WorkerSourceReceiptProtocolTests'
+      - name: Verify published workers
+        shell: pwsh
+        run: '& (Join-Path "deploy" "test-worker-publish.ps1")'
+      - name: Verify non-root service container worker
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          docker build -f (Join-Path 'Service' 'Dockerfile') -t mulse-worker-ci .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hostDirectory = Join-Path (Get-Location).Path 'Service.WorkerTestHost\bin\Debug\net11.0'
+          docker run --rm --init --mount "type=bind,src=$hostDirectory,dst=/smoke,readonly" --entrypoint dotnet mulse-worker-ci /smoke/Service.WorkerTestHost.dll published-smoke /app/flow-worker/Mulse.FlowWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

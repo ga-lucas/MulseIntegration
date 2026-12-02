@@ -1,4 +1,3 @@
-using System.Net.Mail;
 using System.Net.Sockets;
 
 namespace Mulse.Modules.Abstractions;
@@ -28,8 +27,6 @@ public static class DeliveryFailureClassifier
                     or SocketError.NoData or SocketError.AddressNotAvailable:
                     return true;
                 case HttpRequestException http when http.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError:
-                    return true;
-                case SmtpException { StatusCode: SmtpStatusCode.ClientNotPermitted or SmtpStatusCode.MustIssueStartTlsFirst } and not SmtpFailedRecipientException:
                     return true;
             }
         }

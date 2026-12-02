@@ -23,14 +23,14 @@ internal sealed class ModuleInvoker(IServiceProvider serviceProvider) : IModuleI
         IReadOnlyDictionary<string, string> settings,
         CancellationToken cancellationToken)
     {
-        var moduleCatalog = serviceProvider.GetRequiredService<IModuleCatalog>();
-        await using var lease = await moduleCatalog.LeaseTransformAsync(moduleId, cancellationToken).ConfigureAwait(false);
         var step = new ModuleStepDefinition
         {
             Module = moduleId,
             Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase)
         };
-
-        return await lease.Module.InvokeAsync(context, inputs, step, cancellationToken).ConfigureAwait(false);
+        var moduleCatalog = serviceProvider.GetRequiredService<IModuleCatalog>();
+        var lease = await moduleCatalog.LeaseTransformAsync(moduleId, cancellationToken).ConfigureAwait(false);
+        return await NestedModuleWork.InvokeAsync(lease, context,
+            module => module.InvokeAsync(context, inputs, step, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 }

@@ -1,6 +1,7 @@
 namespace Mulse.Ui.Models;
 
-public sealed record HistoryExecutionViewModel(string Id, string FlowId, string State, long StartedUtcTicks, long UpdatedUtcTicks);
+public sealed record HistoryExecutionViewModel(string Id, string FlowId, string State, long StartedUtcTicks, long UpdatedUtcTicks,
+    bool? WorkerAssignmentRecorded = null);
 
 public sealed record HistoryExecutionDetailViewModel(
     HistoryExecutionViewModel Execution,

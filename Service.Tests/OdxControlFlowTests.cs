@@ -120,6 +120,20 @@ public sealed class OdxControlFlowTests
     }
 
     [Fact]
+    public async Task DurabilityFailureBypassesSourceCatchAndLaterActivities()
+    {
+        var program = Program(Node("Scope", "Scope", Node("Send", "Fail"),
+            Node("Catch", "Catch", Prop("ExceptionType", "System.Exception"), Node("Send", "Handler"))), Node("Send", "After"));
+        var bindings = new OdxExecutionBindings();
+        var visited = new List<string>();
+        bindings.Activities[Find(program, "Fail").Id] = (_, _, _) => throw new FlowDurabilityException("Work did not drain.");
+        foreach (var name in new[] { "Handler", "After" })
+            bindings.Activities[Find(program, name).Id] = (node, _, _) => { visited.Add(node.Name); return Task.CompletedTask; };
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Run(program, bindings, Frame(program)));
+        Assert.Empty(visited);
+    }
+
+    [Fact]
     public async Task InvalidProgramAndInvalidBranchOrderFailWithoutActivities()
     {
         var program = Program(Node("Decision", "bad", Node("DecisionBranch", "Else"), Node("DecisionBranch", "AfterElse", Prop("Expression", "true"))));

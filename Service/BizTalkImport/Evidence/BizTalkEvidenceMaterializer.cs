@@ -53,7 +53,7 @@ public sealed partial class BizTalkEvidenceMaterializer : IDisposable
         if (items.Count > MaxItems) throw new ArgumentException($"Supply at most {MaxItems} evidence items.");
         foreach (var item in items)
         {
-            if (item is null || !IdPattern().IsMatch(item.Id ?? "")) throw new ArgumentException("Each evidence item needs an id of 1-64 letters, digits, dot, dash or underscore.");
+            if (item is null || item.Id is null || !IdPattern().IsMatch(item.Id)) throw new ArgumentException("Each evidence item needs an id of 1-64 letters, digits, dot, dash or underscore.");
             if (_paths.ContainsKey(item.Id)) throw new ArgumentException($"Evidence id '{item.Id}' is used more than once.");
             _paths[item.Id] = item.Origin switch
             {

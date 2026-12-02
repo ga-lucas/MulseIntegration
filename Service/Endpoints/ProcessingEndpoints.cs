@@ -29,7 +29,7 @@ public static class ProcessingEndpoints
                 await session.Db.Messages.CountAsync(row => row.State == "Pending", token),
                 await session.Db.Messages.CountAsync(row => row.State == "Claimed", token),
                 await session.Db.Messages.CountAsync(row => row.State == "Held", token),
-                await session.Db.Executions.CountAsync(row => row.State == "Held", token),
+                await session.Db.Executions.CountAsync(row => row.State == "Held" || row.State == "OwnershipUncertain", token),
                 await session.Db.Deliveries.CountAsync(row => row.State == "Unknown", token),
                 await session.Db.Deliveries.CountAsync(row => row.State == "InFlight", token), capacity), false, token).ConfigureAwait(false));
         }).WithTags("Operations");

@@ -31,7 +31,7 @@ public static class AssistOperationalDigest
         double? rate = completed + failed == 0 ? null : (double)completed / (completed + failed);
 
         // A held run needs a person whenever it started, so it is listed even when it began before the period.
-        var held = runs.Where(run => run.State == "Held").OrderByDescending(run => run.StartedUtcTicks).ToArray();
+        var held = runs.Where(run => run.State is "Held" or "OwnershipUncertain").OrderByDescending(run => run.StartedUtcTicks).ToArray();
 
         var names = flows.ToDictionary(flow => flow.Id, flow => flow.DisplayName, StringComparer.OrdinalIgnoreCase);
         var slow = FindSlow(inPeriod, names);
@@ -45,7 +45,10 @@ public static class AssistOperationalDigest
                     + string.Join(", ", byState.Select(pair => $"{pair.Value} {pair.Key.ToLowerInvariant()}")) + "."
         };
         if (rate is { } value) facts.Add(string.Create(CultureInfo.InvariantCulture, $"{completed} of {completed + failed} finished run(s) completed ({Math.Round(value * 100):0}%)."));
-        if (held.Length > 0) facts.Add($"{held.Length} run(s) are held and need a person to check the destination first.");
+        var ordinaryHeld = held.Count(run => run.State == "Held");
+        var ownershipUncertain = held.Length - ordinaryHeld;
+        if (ordinaryHeld > 0) facts.Add($"{ordinaryHeld} run(s) are held and need a person to check the destination first.");
+        if (ownershipUncertain > 0) facts.Add($"{ownershipUncertain} run(s) have unresolved ownership and must not be replayed.");
         if (slow.Length > 0) facts.Add($"{slow.Length} flow(s) ran slower than usual: " + string.Join(", ", slow.Take(MaxListed).Select(item => item.DisplayName)) + ".");
         if (stopped.Length > 0) facts.Add($"{stopped.Length} interval flow(s) look like they stopped running: " + string.Join(", ", stopped.Take(MaxListed).Select(item => item.DisplayName)) + ".");
         if (held.Length == 0 && slow.Length == 0 && stopped.Length == 0 && failed == 0) facts.Add("Nothing needs attention.");

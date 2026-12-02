@@ -15,10 +15,10 @@ internal sealed class RenderModuleInvoker(IServiceProvider services) : IRenderMo
             var store = services.GetService<IRuntimeConfigurationStore>();
             settings = ConfigValueResolver.ResolveStoredDefinitions(settings, reference => store?.TryGetConfigValue(reference));
         }
-        await using var lease = await services.GetRequiredService<IModuleCatalog>().LeaseRenderAsync(moduleId, cancellationToken).ConfigureAwait(false);
-        return await lease.Module.RenderAsync(context, batch, new ModuleStepDefinition
+        var lease = await services.GetRequiredService<IModuleCatalog>().LeaseRenderAsync(moduleId, cancellationToken).ConfigureAwait(false);
+        return await NestedModuleWork.InvokeAsync(lease, context, module => module.RenderAsync(context, batch, new ModuleStepDefinition
         {
             Module = moduleId, Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase)
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 }

@@ -411,6 +411,24 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         }
     }
 
+    internal async Task ConsumeWorkerRetryAsync(FlowRetryState retry, Func<OperationalSession, Task> complete, CancellationToken cancellationToken)
+    {
+        if (_database is null) throw new InvalidOperationException("Worker continuation requires database storage.");
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var key = WorkspaceDocument.Identity(retry.FlowId, retry.ExecutionId, retry.StageId);
+            var requested = RuntimeDatabaseMapping.ToDatabase(new RuntimeMulseState { PendingRetries = [retry] }).Documents.Single();
+            var current = RuntimeDatabaseMapping.ToDatabase(_state).Documents.SingleOrDefault(document => document.Kind == WorkspaceDocumentKind.Retry && document.Key == key);
+            if (current != requested) throw new InvalidOperationException("The runtime retry differs from the continuation; no completion was recorded.");
+            var updated = Clone(_state);
+            updated.PendingRetries.RemoveAll(candidate => WorkspaceDocument.Identity(candidate.FlowId, candidate.ExecutionId, candidate.StageId) == key);
+            await _database.ConsumeRetryAsync(requested, complete, cancellationToken).ConfigureAwait(false);
+            _state = updated;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<RuntimeMulseState> DeleteRetryStateAsync(string flowId, string executionId, string stageId, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

@@ -33,6 +33,15 @@ internal sealed class FencedWorkerExecutionJournal : IFlowExecutionJournal
     public Task ValidateStageResumeAsync(FlowRetryState retry, bool replaySafeAvailable, CancellationToken cancellationToken)
         => _journal.ValidateStageResumeForWorkerAsync(retry, replaySafeAvailable, _incarnation, _assignment, cancellationToken);
 
+    internal Task ValidatePrototypeDefinitionAsync(PipelineDefinition pipeline, FlowExecutionContext context, CancellationToken cancellationToken)
+        => _journal.ValidatePrototypeDefinitionForWorkerAsync(pipeline, context, _incarnation, _assignment, cancellationToken);
+
+    internal Task<WorkerDeliveryContinuation> LoadPrototypeDeliveryContinuationAsync(string flowId, string executionId, Action<FlowRetryState> validate, CancellationToken cancellationToken)
+        => _journal.LoadPrototypeDeliveryContinuationAsync(flowId, executionId, _incarnation, _assignment, validate, cancellationToken);
+
+    internal Task CompletePrototypeDeliveryContinuationAsync(FlowRetryState retry, CancellationToken cancellationToken)
+        => _journal.CompletePrototypeDeliveryContinuationAsync(retry, _incarnation, _assignment, cancellationToken);
+
     public async Task<FlowDeliveryIntent> PrepareDeliveryIntentAsync(FlowExecutionContext context, string stage,
         DeliveryActionDefinition action, IntegrationBatch batch, CancellationToken cancellationToken)
     {

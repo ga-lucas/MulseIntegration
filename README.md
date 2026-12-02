@@ -26,6 +26,12 @@ Aspire starts Service, UI, Keycloak, and Keycloak's PostgreSQL database. Open [M
 
 For faster restarts, [keep Keycloak running in Docker](docs/feature-reference.md#run-with-an-existing-keycloak) and use **Mulse (Aspire, existing Keycloak)**. This profile starts only Service and UI.
 
+### Parallel builds
+
+`Directory.Build.rsp` enables MSBuild project parallelism for command-line builds. From the repository root, run `dotnet build .\Mulse.slnx`; use `dotnet build .\Mulse.slnx -maxcpucount:4` to limit the number of build nodes, or `-maxcpucount:1` to troubleshoot serially. Avoid running multiple builds against the same checkout simultaneously because plugin outputs are shared.
+
+Visual Studio does not use this response file. In **Tools > Options > All Settings > Projects and Solutions > Build and Run**, set **Maximum number of parallel project builds** to a suitable value (the IDE defaults to the CPU count). This setting is local to Visual Studio. The C++ `/MP` compiler switch does not enable C# project parallelism.
+
 ## Run with Docker Compose
 
 [Run Service and UI as separate containers](docs/docker-compose.md) without Visual Studio or Aspire. Use bundled Keycloak or connect to an existing HTTPS OIDC provider.

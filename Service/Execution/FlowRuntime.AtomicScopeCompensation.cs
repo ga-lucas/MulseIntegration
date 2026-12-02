@@ -42,12 +42,16 @@ public sealed partial class FlowRuntime
                 };
                 var deliveredBatch = RestoreBatch(committed.DeliveredPayloads);
                 await using var compensationModule = await moduleCatalog.LeaseDeliverAsync(committed.CompensationModule, CancellationToken.None).ConfigureAwait(false);
-                await compensationModule.Module.DeliverAsync(context, deliveredBatch, compensationStep, CancellationToken.None).ConfigureAwait(false);
+                await InvokeAndDrainStageAsync(context, async () =>
+                {
+                    await compensationModule.Module.DeliverAsync(context, deliveredBatch, compensationStep, CancellationToken.None).ConfigureAwait(false);
+                    return true;
+                }, CancellationToken.None).ConfigureAwait(false);
                 logger.LogInformation(
                     "Flow {FlowId} execution {ExecutionId} compensated delivery route {RouteIndex} deliver action {DeliverIndex} in atomic scope {Scope} using {CompensationModule}.",
                     pipeline.Id, context.ExecutionId, committed.RouteIndex, committed.DeliverIndex, atomicScope, committed.CompensationModule);
             }
-            catch (Exception compensationException)
+            catch (Exception compensationException) when (!HasUncertainWork(compensationException))
             {
                 logger.LogError(
                     compensationException,

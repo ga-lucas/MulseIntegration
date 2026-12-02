@@ -67,9 +67,10 @@ public sealed partial class FlowRuntime
                 FlowModuleDependencies.EnsureAvailable(pipeline, moduleCatalog.GetAll());
             }
             using var moduleUsage = moduleCatalog.PinFlowModules(pipeline);
-            if (journal is not null && retryState.SourceCompletion is null)
-                await journal.ValidateStageResumeAsync(retryState,
-                    await IsReplaySafeStageAsync(pipeline, retryState.StageId, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            var replaySafeAvailable = journal is not null && retryState.SourceCompletion is null
+                && await IsReplaySafeStageAsync(pipeline, retryState.StageId, cancellationToken).ConfigureAwait(false);
+            if (journal is not null && journal is not IFlowRetryAdmissionJournal && retryState.SourceCompletion is null)
+                await journal.ValidateStageResumeAsync(retryState, replaySafeAvailable, cancellationToken).ConfigureAwait(false);
             var context = new FlowExecutionContext(pipeline.Id, retryState.ExecutionId, retryState.ExecutionStartedAt)
             {
                 PendingSourceReceipts = await orchestrationStateStore.GetPendingSourceReceiptsAsync(pipeline.Id, cancellationToken).ConfigureAwait(false)
@@ -138,9 +139,9 @@ public sealed partial class FlowRuntime
                         };
                     return await TrackExecutionAsync(pipeline, context, () => CompleteSourcesAsync(pipeline, context, completion,
                         restartSourceNotifications ? 0 : retryState.SourceReceiptIndex,
-                        restartSourceNotifications ? 0 : retryState.AttemptsMade, cancellationToken), cancellationToken).ConfigureAwait(false);
+                        restartSourceNotifications ? 0 : retryState.AttemptsMade, cancellationToken), cancellationToken, retryState, replaySafeAvailable).ConfigureAwait(false);
                 }
-                return await RunWithSourceOutcomesAsync(pipeline, context, ResumeStagesAsync, cancellationToken).ConfigureAwait(false);
+                return await RunWithSourceOutcomesAsync(pipeline, context, ResumeStagesAsync, cancellationToken, retryState, replaySafeAvailable).ConfigureAwait(false);
             }
             catch (FlowRetryScheduledSignal signal)
             {

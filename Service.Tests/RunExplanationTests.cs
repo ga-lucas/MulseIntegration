@@ -22,11 +22,12 @@ public sealed class RunExplanationTests
     [InlineData("Running", false)]
     [InlineData("Retrying", false)]
     [InlineData("Held", true)]
+    [InlineData("OwnershipUncertain", true)]
     [InlineData("Completed", false)]
     [InlineData("Failed", false)]
     [InlineData("Closed", false)]
     [InlineData("Surprising", false)]
-    public void EveryStateGetsAMeaningAndOnlyHeldNeedsAPerson(string state, bool needsPerson)
+    public void EveryStateGetsAMeaningAndExpectedAttention(string state, bool needsPerson)
     {
         var explanation = AssistRunExplainer.Explain(Source(state));
         Assert.Equal(state, explanation.State);
@@ -55,6 +56,18 @@ public sealed class RunExplanationTests
         Assert.Contains("1 event(s) carry detail text", all);
         foreach (var banned in new[] { "retry this", "resend this", "click retry", "Retry now" })
             Assert.DoesNotContain(banned, all, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void UncertainOwnershipDoesNotRecommendReconciliationOrReplay()
+    {
+        var explanation = AssistRunExplainer.Explain(Source("OwnershipUncertain", deliveries: [new("deliver:0", "Unknown")]));
+        Assert.True(explanation.NeedsPerson);
+        var advice = string.Join(" ", explanation.WhatToCheck);
+        Assert.Contains("previous owner must be proven stopped and drained", advice);
+        Assert.Contains("no release action is available", advice);
+        Assert.DoesNotContain("Confirm independently verified delivery", advice);
+        Assert.DoesNotContain("Close held execution without replay", advice);
     }
 
     [Fact]

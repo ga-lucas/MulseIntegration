@@ -40,7 +40,9 @@ public static class AssistRunExplainer
         var inFlight = deliveries.Count(delivery => delivery.State == "InFlight");
         if (unknown + inFlight > 0)
             check.Add($"Start with the {unknown + inFlight} delivery(ies) in state Unknown or InFlight. Look at the destination yourself (for example the folder, queue, endpoint or database it sends to) and find out whether each one arrived.");
-        if (unknown > 0)
+        if (string.Equals(run.State, "OwnershipUncertain", StringComparison.Ordinal))
+            check.Add("Do not replay work or manually change persisted state. The previous owner must be proven stopped and drained; no release action is available yet.");
+        else if (unknown > 0 && !string.Equals(run.State, "Running", StringComparison.Ordinal))
             check.Add("If it did arrive, use 'Confirm independently verified delivery' on that delivery. That only records your finding; it does not send anything. If it did not arrive, Mulse does not resend it from here: decide with the owner of the destination how to get it sent.");
         if (string.Equals(run.State, "Held", StringComparison.Ordinal))
             check.Add("When every uncertain delivery is settled, either let the run continue (after you have confirmed what arrived) or use 'Close held execution without replay' if the input should be abandoned. Closing does not undo anything that already happened.");
@@ -55,9 +57,10 @@ public static class AssistRunExplainer
 
     private static (string Meaning, bool NeedsPerson) StateMeaning(string state) => state switch
     {
-        "Running" => ("The run is in progress, or it was when the service stopped. When the service starts again, Mulse moves such runs to Held or Retrying and does not repeat anything uncertain.", false),
+        "Running" => ("The run is in progress, or it was when the service stopped. On restart, unassigned running work is held with uncertain ownership; recorded worker assignments remain blocked for reconciliation.", false),
         "Retrying" => ("A step failed and the flow's retry settings call for another attempt. Mulse is waiting to make it. It only repeats work that cannot duplicate an effect.", false),
         "Held" => ("Mulse stopped this run on purpose. It cannot tell whether repeating a step would duplicate an effect (for example a send whose result was never recorded), so it is waiting for a person.", true),
+        "OwnershipUncertain" => ("The previous execution owner has not been proven stopped and drained. Automatic recovery and replay are blocked.", true),
         "Completed" => ("The run finished and every step succeeded.", false),
         "Failed" => ("The run ended with an error and is not retried automatically.", false),
         "Closed" => ("A person closed this held run without replaying it. Its input was abandoned. Effects that had already happened were not undone.", false),
@@ -75,5 +78,5 @@ public static class AssistRunExplainer
 
     private static bool IsTrouble(AssistRunEventInput item)
         => item.State.Contains("fail", StringComparison.OrdinalIgnoreCase) || item.State.Contains("error", StringComparison.OrdinalIgnoreCase)
-            || item.State is "Held" or "Unknown";
+            || item.State is "Held" or "Unknown" or "OwnershipUncertain";
 }

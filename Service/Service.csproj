@@ -26,6 +26,7 @@
     <ProjectReference Include="..\Mulse.ServiceDefaults\Mulse.ServiceDefaults.csproj" />
     <ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
     <ProjectReference Include="..\Mulse.WorkerProtocol\Mulse.WorkerProtocol.csproj" />
+    <ProjectReference Include="..\Mulse.FlowWorker\Mulse.FlowWorker.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\Mulse.CompatibilityPack\Mulse.CompatibilityPack.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.Sqlite\Mulse.Persistence.Sqlite.csproj" />
     <ProjectReference Include="..\Mulse.Persistence.SqlServer\Mulse.Persistence.SqlServer.csproj" />
@@ -34,5 +35,32 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Service.Tests" />
+    <Compile Include="..\Mulse.FlowWorker\WorkerStageContextMapper.cs" Link="Execution\WorkerStageContextMapper.cs" />
   </ItemGroup>
+
+  <Target Name="KeepCopilotRuntimeOutsideBundle" AfterTargets="_RegisterCopilotCliForCopy" Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ContentWithTargetPath Update="$(_CopilotCliBinaryPath);$(_CopilotRuntimeNodePath);@(_CopilotRuntimeRootAsset);@(_CopilotRuntimePrebuildAsset)">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PublishFlowWorker" BeforeTargets="ComputeFilesToPublish">
+    <PropertyGroup>
+      <_FlowWorkerPublishDir>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)worker-publish\$(Configuration)\$(RuntimeIdentifier)\$(SelfContained)\'))</_FlowWorkerPublishDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_FlowWorkerPublishDir)" />
+    <MSBuild Projects="..\Mulse.FlowWorker\Mulse.FlowWorker.csproj" Targets="Publish"
+             RemoveProperties="PublishProfile;ContainerArchiveOutputPath"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=$(SelfContained);UseAppHost=true;PublishSingleFile=false;PublishTrimmed=false;PublishAot=false;PublishDir=$(_FlowWorkerPublishDir)" />
+    <ItemGroup>
+      <_FlowWorkerPublishFile Include="$(_FlowWorkerPublishDir)**\*" />
+      <ResolvedFileToPublish Include="@(_FlowWorkerPublishFile)">
+        <RelativePath>flow-worker\%(_FlowWorkerPublishFile.RecursiveDir)%(_FlowWorkerPublishFile.Filename)%(_FlowWorkerPublishFile.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 </Project>

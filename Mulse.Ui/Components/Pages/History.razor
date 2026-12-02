@@ -43,7 +43,7 @@
                     @foreach (var execution in _executions)
                     {
                         <tr>
-                            <td>@execution.Id</td><td>@execution.FlowId</td><td>@execution.State</td>
+                            <td>@execution.Id</td><td>@execution.FlowId</td><td>@execution.State@if (execution.WorkerAssignmentRecorded == true) { <span> (worker assignment recorded)</span> }</td>
                             <td>@FormatUtc(execution.StartedUtcTicks)</td><td>@FormatUtc(execution.UpdatedUtcTicks)</td>
                             <td><button class="secondary-button" disabled="@IsBusy" @onclick="() => SelectExecutionAsync(execution.Id)" aria-label="@($"Inspect execution {execution.Id}")">Details</button></td>
                         </tr>
@@ -105,9 +105,18 @@
                 <div class="overview-stat"><dt>Execution ID</dt><dd>@_detail.Execution.Id</dd></div>
                 <div class="overview-stat"><dt>Flow ID</dt><dd>@_detail.Execution.FlowId</dd></div>
                 <div class="overview-stat"><dt>State</dt><dd>@_detail.Execution.State</dd></div>
+                <div class="overview-stat"><dt>Worker assignment</dt><dd>@(_detail.Execution.WorkerAssignmentRecorded switch { true => "Recorded", false => "None recorded", null => "Not reported" })</dd></div>
                 <div class="overview-stat"><dt>Started (UTC)</dt><dd>@FormatUtc(_detail.Execution.StartedUtcTicks)</dd></div>
                 <div class="overview-stat"><dt>Updated (UTC)</dt><dd>@FormatUtc(_detail.Execution.UpdatedUtcTicks)</dd></div>
             </dl>
+            @if (_detail.Execution.WorkerAssignmentRecorded == true)
+            {
+                <p role="alert">A worker assignment is recorded. This does not establish whether the worker is alive. Recovery and reconciliation remain blocked until ownership is safely resolved; do not replay work or manually clear the assignment.</p>
+            }
+            @if (_detail.Execution.State == "OwnershipUncertain")
+            {
+                <p role="alert">The previous execution owner has not been proven stopped and drained. Automatic retry, delivery confirmation and closure are blocked. Do not replay work or manually alter its persisted state.</p>
+            }
 
             <button class="secondary-button" disabled="@(IsBusy || _isExplainingRun)" @onclick="ExplainRunAsync" data-testid="run-explain">Explain this run</button>
             @if (_runExplainError is not null) { <p class="status-banner error" role="alert" data-testid="run-explain-error">@_runExplainError</p> }
@@ -203,7 +212,7 @@
                             <tr>
                                 <td>@delivery.Id</td><td>@delivery.Stage</td><td>@delivery.State</td><td>@FormatUtc(delivery.UpdatedUtcTicks)</td>
                                 <td>
-                                    @if (delivery.State == "Unknown")
+                                    @if (delivery.State == "Unknown" && _detail.Execution.State is not ("Running" or "OwnershipUncertain") && _detail.Execution.WorkerAssignmentRecorded != true)
                                     {
                                         <button class="secondary-button" disabled="@IsBusy" @onclick="() => BeginDeliveryConfirmation(delivery.Id)">Confirm independently verified delivery</button>
                                     }
@@ -213,7 +222,7 @@
                     </tbody>
                 </table>
             }
-            @if (_confirmDeliveryId is not null)
+            @if (_confirmDeliveryId is not null && _detail.Execution.State is not ("Running" or "OwnershipUncertain") && _detail.Execution.WorkerAssignmentRecorded != true)
             {
                 <form @onsubmit="ConfirmDeliveryAsync" @onsubmit:preventDefault>
                     <h3>Admin reconciliation for delivery @_confirmDeliveryId</h3>

@@ -5,6 +5,8 @@ public sealed class FlowExecutionContext
     private readonly Dictionary<string, string> _orchestrationState = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FetchProcessingReceipt> _sourceReceipts = [];
     private readonly List<string> _deliveryFailures = [];
+    private readonly AsyncLocal<FlowWorkTracker?> _stageWork = new();
+    private readonly FlowWorkTracker _executionWork = new();
 
     public IReadOnlyList<FetchProcessingReceipt> SourceReceipts => _sourceReceipts;
     public IReadOnlyList<string> DeliveryFailures => _deliveryFailures;
@@ -31,6 +33,28 @@ public sealed class FlowExecutionContext
     public string ExecutionId { get; }
 
     public DateTimeOffset StartedAt { get; }
+
+    /// <summary>
+    /// Cooperative work registered by plugins. Register before launching work and capture this tracker when
+    /// execution context propagation is suppressed. Unregistered work and destination outcomes are not independently verified.
+    /// </summary>
+    public FlowWorkTracker Work => _stageWork.Value ?? _executionWork;
+
+    internal StageWorkScope BeginStageWork()
+    {
+        var previous = _stageWork.Value;
+        var tracker = new FlowWorkTracker();
+        _stageWork.Value = tracker;
+        return new StageWorkScope(this, tracker, previous);
+    }
+
+    internal sealed class StageWorkScope(FlowExecutionContext context, FlowWorkTracker tracker, FlowWorkTracker? previous) : IDisposable
+    {
+        public FlowWorkTracker Tracker { get; } = tracker;
+        public void Dispose() => context._stageWork.Value = previous;
+    }
+
+    internal void MarkStageWorkUncertain() => _executionWork.RegisterWork().MarkUncertain();
 
     public FlowExecutionDisposition Disposition { get; private set; } = FlowExecutionDisposition.Continue;
 

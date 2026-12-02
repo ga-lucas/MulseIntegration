@@ -180,7 +180,7 @@ public sealed class NativeDurableExecutor(IFlowOrchestrationStateStore store, Ti
         // and loops that would lose their per-item batch (ForEach) are never caught.
         int CatchTarget(Exception exception)
         {
-            if (exception is NativePersistenceException or NativeUnmatchedMessageException or NativeAmbiguousEffectException or NativeTerminationException or OperationCanceledException
+            if (exception is NativePersistenceException or NativeUnmatchedMessageException or NativeAmbiguousEffectException or NativeTerminationException or OperationCanceledException or FlowDurabilityException
                 || state.EffectNodeId is not null || state.Status != "Running") return -1;
             for (var index = state.Stack.Count - 1; index > 0; index--)
             {
@@ -421,7 +421,7 @@ public sealed class NativeDurableExecutor(IFlowOrchestrationStateStore store, Ti
                                 };
                             }
                             catch (Exception failure) when (node.Kind == NativeFlowNodeKind.Deliver && node.Retry is { } retry && cursor.Iterations < retry.Attempts
-                                && failure is not (OperationCanceledException or NativePersistenceException or NativeAmbiguousEffectException)
+                                && failure is not (OperationCanceledException or NativePersistenceException or NativeAmbiguousEffectException or FlowDurabilityException)
                                 && (failure is DeliveryNotSentException || retry.RetryAmbiguous))
                             {
                                 // Only a failure the module proves sent nothing is safe to repeat; an opted-in ambiguous retry may duplicate the send.

@@ -11,17 +11,17 @@ public sealed class WorkerSupervisorJournalTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
-    public async Task AssignmentRequiresPersistedRunningExecutionOwnedByWorkerFlow(string provider)
+    public async Task UnfencedAssignmentRejectsPersistedExecutions(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
         var orders = Context();
         var invoices = new FlowExecutionContext("invoices", "run-2", DateTimeOffset.UtcNow);
         var finished = new FlowExecutionContext("orders", "finished", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(new() { Id = "orders" }, orders, default);
-        await pair.Journal.BeginAsync(new() { Id = "invoices" }, invoices, default);
         await pair.Journal.BeginAsync(new() { Id = "orders" }, finished, default);
         await pair.Journal.FinishAsync(finished, "Completed", null, default);
+        await pair.Journal.BeginAsync(new() { Id = "orders" }, orders, default);
+        await pair.Journal.BeginAsync(new() { Id = "invoices" }, invoices, default);
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             (_, _) => Task.FromResult<IWorkerProcess>(new FakeWorker()));
         var status = await supervisor.EnsureStartedAsync("orders", default);
@@ -32,9 +32,8 @@ public sealed class WorkerSupervisorJournalTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.AssignJournalAsync("orders", status.Generation!, "run-1", pair.Journal, cancellation.Token));
-        var session = await supervisor.AssignJournalAsync("ORDERS", status.Generation!, "RUN-1", pair.Journal, default);
-        await session.StageAsync(status.Generation!, orders, "fetch:source", "Started", null, null, default);
-        await supervisor.ReleaseJournalAsync("orders", status.Generation!, session, default);
+        var error = await Assert.ThrowsAsync<FlowDurabilityException>(() => supervisor.AssignJournalAsync("ORDERS", status.Generation!, "RUN-1", pair.Journal, default));
+        Assert.Contains("unfenced worker", error.Message);
         var executions = await pair.Journal.ListAsync(null, 10, default);
         Assert.Equal("Running", executions.Single(row => row.ExecutionId == "run-1").State);
         Assert.Equal("Running", executions.Single(row => row.ExecutionId == "run-2").State);

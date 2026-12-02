@@ -67,6 +67,16 @@ public sealed class OperationalDigestTests
     }
 
     [Fact]
+    public void UncertainOwnershipIsAttentionWithoutDeliveryConfirmationAdvice()
+    {
+        var digest = Build([Run("old", "orders", "OwnershipUncertain", TimeSpan.FromDays(3))]);
+        Assert.Equal(1, digest.HeldTotal);
+        Assert.Equal("old", Assert.Single(digest.HeldRuns).ExecutionId);
+        Assert.Contains("unresolved ownership and must not be replayed", string.Join(" ", digest.Facts));
+        Assert.DoesNotContain("check the destination first", string.Join(" ", digest.Facts));
+    }
+
+    [Fact]
     public void ASlowFlowIsOneWhoseLatestRunTookMuchLongerThanUsualAndHasEnoughHistory()
     {
         var digest = Build(

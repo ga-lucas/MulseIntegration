@@ -25,6 +25,7 @@
 **/obj
 **/secrets.dev.yaml
 **/values.dev.yaml
+session-state
 Service/Data
 Service/Runtime
 Service/plugins

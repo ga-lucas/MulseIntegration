@@ -12,7 +12,8 @@ internal sealed record WorkerSupervisorOptions(
     TimeSpan StablePeriod);
 
 internal sealed record WorkerStatus(string FlowId, string State, int? ProcessId, string? Generation,
-    int ConsecutiveFailures, DateTimeOffset? RetryAfter, string? Error);
+    int ConsecutiveFailures, DateTimeOffset? RetryAfter, string? Error, string? ActiveOperation = null,
+    string? ActiveExecutionId = null, string? ActiveStage = null, DateTimeOffset? StageStartedAtUtc = null);
 
 internal sealed class WorkerSupervisor : IAsyncDisposable
 {
@@ -44,7 +45,17 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
 
     public IReadOnlyList<WorkerStatus> GetStatuses()
     {
-        lock (_sync) return _entries.Values.Select(entry => entry.Status).ToArray();
+        lock (_sync) return _entries.Values.Select(entry =>
+        {
+            var activity = (entry.Worker as WorkerProcess)?.Activity;
+            return entry.Status with
+            {
+                ActiveOperation = activity?.Operation,
+                ActiveExecutionId = activity?.ExecutionId,
+                ActiveStage = activity?.Stage,
+                StageStartedAtUtc = activity?.StartedAtUtc
+            };
+        }).ToArray();
     }
 
     public async Task<WorkerStatus> EnsureStartedAsync(string flowId, CancellationToken cancellationToken)
@@ -183,10 +194,30 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         finally { ReleaseReference(entry); }
     }
 
-    public async Task<WorkerJournalSession> AssignFencedJournalAsync(string flowId, string generation, string executionId,
+    public Task<WorkerJournalSession> AssignFencedJournalAsync(string flowId, string generation, string executionId,
         FlowJournal journal, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(journal);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromException<WorkerJournalSession>(new FlowDurabilityException(
+            "Worker takeover of an existing execution is unsupported; the current owner has not been drained."));
+    }
+
+    public Task<WorkerJournalSession> BeginFencedExecutionAsync(string flowId, string generation, PipelineDefinition pipeline,
+        FlowExecutionContext context, FlowJournal journal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(journal);
+        if (!string.Equals(flowId, context.FlowId, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The worker flow must match the execution flow.", nameof(flowId));
+        return AssignFencedCoreAsync(flowId, generation, context.ExecutionId, journal, freshExecution: true,
+            (incarnation, ct) => journal.BeginWorkerExecutionAsync(pipeline, context, incarnation, ct), cancellationToken);
+    }
+
+    private async Task<WorkerJournalSession> AssignFencedCoreAsync(string flowId, string generation, string executionId,
+        FlowJournal journal, bool freshExecution, Func<Guid, CancellationToken, Task<Guid>> assign, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(executionId) || executionId.Length > 256)
             throw new ArgumentException("An execution ID of at most 256 characters is required.", nameof(executionId));
         if (string.IsNullOrWhiteSpace(generation) || generation.Length > 64)
@@ -216,7 +247,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                 Guid assignment;
                 try
                 {
-                    assignment = await journal.AssignWorkerAsync(entry.FlowId, executionId, _incarnation, cancellationToken).ConfigureAwait(false);
+                    assignment = await assign(_incarnation, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -224,7 +255,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                     _logger.LogError(exception, "Worker assignment for flow {FlowId} execution {ExecutionId} failed or was not acknowledged; replacement remains blocked.", entry.FlowId, executionId);
                     throw;
                 }
-                entry.Assignment = new(journal, executionId, _incarnation, assignment);
+                entry.Assignment = new(journal, executionId, _incarnation, assignment, freshExecution);
                 entry.AssignmentUncertain = false;
                 entry.JournalSession = new WorkerJournalSession(new FencedWorkerExecutionJournal(journal, _incarnation, assignment), entry.FlowId, executionId, generation);
                 bool closing;
@@ -277,9 +308,16 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                 timeout.CancelAfter(_options.StartupTimeout);
                 var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
                 var server = new WorkerJournalRpcServer(session, token);
+                var assignment = entry.Assignment!;
                 try
                 {
-                    await worker.ConnectJournalAsync(entry.Assignment!.ExecutionId, token, server.ServeAsync, timeout.Token).ConfigureAwait(false);
+                    await worker.ConnectFencedJournalAsync(assignment.ExecutionId, token, server.ServeAsync,
+                        (pipeline, context, ct) => assignment.FreshExecution
+                            ? session.ValidatePrototypeDefinitionAsync(generation, pipeline, context, ct)
+                            : Task.FromException(new InvalidOperationException("The diagnostic runner requires an atomically created worker execution; transfer from an existing execution is unsupported.")),
+                        (continuationFlow, executionId, validate, ct) => session.LoadPrototypeDeliveryContinuationAsync(generation, continuationFlow, executionId, validate, ct),
+                        (retry, ct) => session.CompletePrototypeDeliveryContinuationAsync(generation, retry, ct),
+                        timeout.Token).ConfigureAwait(false);
                     timeout.Token.ThrowIfCancellationRequested();
                     lock (_sync) ObjectDisposedException.ThrowIf(_closing, this);
                     if (worker.HasExited) throw new InvalidOperationException("The worker exited during journal connection.");
@@ -353,16 +391,24 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                     {
                         if (worker.HasExited) throw new InvalidOperationException("Worker exited unexpectedly.");
                         using var timeout = new CancellationTokenSource(_options.HeartbeatTimeout);
-                        await worker.PingAsync(timeout.Token).ConfigureAwait(false);
-                        lock (_sync)
+                        var responded = worker is WorkerProcess process
+                            ? await process.PingIfIdleAsync(timeout.Token).ConfigureAwait(false)
+                            : await PingAsync(worker, timeout.Token).ConfigureAwait(false);
+                        if (responded)
                         {
-                            if (_clock.GetUtcNow() - entry.ReadyAt >= _options.StablePeriod && entry.Status.ConsecutiveFailures != 0)
-                                entry.Status = entry.Status with { ConsecutiveFailures = 0 };
+                            lock (_sync)
+                            {
+                                if (_clock.GetUtcNow() - entry.ReadyAt >= _options.StablePeriod && entry.Status.ConsecutiveFailures != 0)
+                                    entry.Status = entry.Status with { ConsecutiveFailures = 0 };
+                            }
                         }
                     }
                     catch (Exception exception)
                     {
-                        _logger.LogError(exception, "Worker for flow {FlowId} failed its liveness check.", entry.FlowId);
+                        if (exception is WorkerJournalChannelException)
+                            _logger.LogError(exception, "Worker journal channel failed for flow {FlowId}; the in-flight host operation may have an unknown outcome.", entry.FlowId);
+                        else
+                            _logger.LogError(exception, "Worker for flow {FlowId} failed its liveness check.", entry.FlowId);
                         await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
                         return;
                     }
@@ -373,13 +419,23 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
     }
 
+    private static async Task<bool> PingAsync(IWorkerProcess worker, CancellationToken cancellationToken)
+    {
+        await worker.PingAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
     private async Task CleanupFailedWorkerAsync(Entry entry, IWorkerProcess worker)
     {
         lock (_sync) entry.Status = entry.Status with { State = "Draining", Error = "Worker failed; host operations are being drained." };
         var drained = entry.JournalSession?.RevokeAsync() ?? Task.CompletedTask;
         try
         {
-            await worker.DisposeAsync().ConfigureAwait(false);
+            try { await worker.DisposeAsync().ConfigureAwait(false); }
+            catch (IOException exception) when (worker is WorkerProcess { CleanupCompleted: true })
+            {
+                _logger.LogError(exception, "Worker journal channel failed for flow {FlowId}; its last operation may have an unknown outcome.", entry.FlowId);
+            }
             await drained.ConfigureAwait(false);
             await ReconcileStoppedEntryAsync(entry).ConfigureAwait(false);
             lock (_sync) SetBackoff(entry, "Worker exited or failed its liveness check.");
@@ -416,7 +472,12 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
             }
             try
             {
-                await worker.DisposeAsync().ConfigureAwait(false);
+                try { await worker.DisposeAsync().ConfigureAwait(false); }
+                catch (IOException exception) when (worker is WorkerProcess { CleanupCompleted: true })
+                {
+                    _logger.LogError(exception, "Worker journal channel failed for flow {FlowId}; its last operation may have an unknown outcome.", entry.FlowId);
+                    stopFailure = stopFailure is null ? exception : new AggregateException(stopFailure, exception);
+                }
                 lock (_sync) entry.Status = entry.Status with { State = "Draining" };
                 await drained.ConfigureAwait(false);
                 await ReconcileStoppedEntryAsync(entry).ConfigureAwait(false);
@@ -498,7 +559,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         finally { await Task.WhenAll(entries.Select(entry => entry.Monitor ?? Task.CompletedTask)).ConfigureAwait(false); }
     }
 
-    private sealed record DurableAssignment(FlowJournal Journal, string ExecutionId, Guid Incarnation, Guid Id);
+    private sealed record DurableAssignment(FlowJournal Journal, string ExecutionId, Guid Incarnation, Guid Id, bool FreshExecution);
 
     private sealed class Entry(string flowId)
     {

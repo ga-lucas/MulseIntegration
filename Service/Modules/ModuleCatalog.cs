@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.Versioning;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,7 +33,7 @@ public sealed class ModuleCatalog : IModuleCatalog
         _timeProvider = timeProvider;
         _logger = logger;
 
-        var builtInAssemblyPath = typeof(BuiltInModuleInstaller).Assembly.Location;
+        var builtInAssemblyPath = GetBuiltInAssemblyPath(typeof(BuiltInModuleInstaller).Assembly);
         var builtInPackage = CreatePackageFromInstaller(
             packageId: "builtin.core",
             sourceKind: RuntimePackageSourceKind.BuiltIn,
@@ -49,7 +50,7 @@ public sealed class ModuleCatalog : IModuleCatalog
         // Mulse.Dbms.SqlServer are (see those projects' <OutDir> and the plugins/ directory convention
         // below) if that's ever needed: remove the ProjectReference from Service.csproj, add an <OutDir>
         // pointing at Service/plugins/Mulse.CompatibilityPack/ to its csproj, and delete this registration.
-        var compatibilityAssemblyPath = typeof(Mulse.CompatibilityPack.CompatibilityPackInstaller).Assembly.Location;
+        var compatibilityAssemblyPath = GetBuiltInAssemblyPath(typeof(Mulse.CompatibilityPack.CompatibilityPackInstaller).Assembly);
         var compatibilityPackage = CreatePackageFromInstaller(
             packageId: "builtin.compatibility",
             sourceKind: RuntimePackageSourceKind.BuiltIn,
@@ -69,6 +70,14 @@ public sealed class ModuleCatalog : IModuleCatalog
         // operator loads them. Activation uses a collectible AssemblyLoadContext, allowing later unload
         // or reload without restarting the host, unlike the built-in packages registered above.
     }
+
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Bundled assemblies have no location; the executable identifies their built-in package.")]
+    private static string GetBuiltInAssemblyPath(Assembly assembly) => ResolveBuiltInAssemblyPath(assembly.Location, Environment.ProcessPath);
+
+    internal static string ResolveBuiltInAssemblyPath(string assemblyLocation, string? processPath) =>
+        string.IsNullOrEmpty(assemblyLocation)
+            ? processPath ?? throw new InvalidOperationException("The bundled application path is unavailable.")
+            : assemblyLocation;
 
     public IReadOnlyList<ModuleCatalogEntry> GetAll()
     {

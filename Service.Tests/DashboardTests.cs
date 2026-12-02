@@ -44,6 +44,14 @@ public sealed class DashboardTests
     }
 
     [Fact]
+    public void Health_UncertainOwnershipRequiresAttention()
+    {
+        var summary = Build([Flow("orders")], [Run("1", "orders", "OwnershipUncertain", Now)]);
+        Assert.Equal(1, summary.FlowsByHealth[FlowHealth.NeedsAttention]);
+        Assert.Contains("previous owner has not been proven stopped and drained", Assert.Single(summary.Attention).Reason);
+    }
+
+    [Fact]
     public void Health_FlowIdsMatchWithoutRegardToCase()
     {
         var summary = Build([Flow("Billing")], [Run("1", "billing", "Completed", Now.AddHours(-1))]);

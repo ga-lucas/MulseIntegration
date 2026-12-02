@@ -8,18 +8,22 @@ public sealed partial class FlowRuntime
 
     private Task<FlowExecutionResult> RunWithSourceOutcomesAsync(
         PipelineDefinition pipeline, FlowExecutionContext context,
-        Func<Task<FlowExecutionResult>> run, CancellationToken cancellationToken)
-        => TrackExecutionAsync(pipeline, context, () => RunWithSourceOutcomesCoreAsync(pipeline, context, run, cancellationToken), cancellationToken);
+        Func<Task<FlowExecutionResult>> run, CancellationToken cancellationToken, FlowRetryState? retry = null, bool replaySafeAvailable = false)
+        => TrackExecutionAsync(pipeline, context, () => RunWithSourceOutcomesCoreAsync(pipeline, context, run, cancellationToken), cancellationToken, retry, replaySafeAvailable);
 
     private async Task<FlowExecutionResult> TrackExecutionAsync(PipelineDefinition pipeline, FlowExecutionContext context,
-        Func<Task<FlowExecutionResult>> run, CancellationToken cancellationToken)
+        Func<Task<FlowExecutionResult>> run, CancellationToken cancellationToken, FlowRetryState? retry = null, bool replaySafeAvailable = false)
     {
         await ValidateConfirmationAsync(pipeline, cancellationToken).ConfigureAwait(false);
-        if (journal is null) return await run().ConfigureAwait(false);
-        await journal.BeginAsync(pipeline, context, cancellationToken).ConfigureAwait(false);
+        if (journal is null) return await RunAndDrainAsync(context, run, cancellationToken).ConfigureAwait(false);
+        if (retry is not null && journal is IFlowRetryAdmissionJournal retryJournal)
+            await retryJournal.BeginRetryAsync(pipeline, context, retry, replaySafeAvailable, cancellationToken).ConfigureAwait(false);
+        else
+            await journal.BeginAsync(pipeline, context, cancellationToken).ConfigureAwait(false);
+        using var ownerScope = journal is FlowJournal ? FlowJournal.EnterLocalOwnerScope(context) : null;
         try
         {
-            var result = await run().ConfigureAwait(false);
+            var result = await RunAndDrainAsync(context, run, cancellationToken).ConfigureAwait(false);
             var state = result.Outcome == FlowExecutionOutcome.Retrying ? "Retrying"
                 : result.Outcome == FlowExecutionOutcome.Suspended ? "Suspended" : "Completed";
             await journal.FinishAsync(context, state, result.Detail, cancellationToken).ConfigureAwait(false);
@@ -33,10 +37,58 @@ public sealed partial class FlowRuntime
         catch (Exception exception)
         {
             using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await journal.FinishAsync(context, exception is OperationCanceledException or FlowDurabilityException
-                            or Mulse.Modules.Orchestration.OdxAmbiguousEffectException or Mulse.Modules.Orchestration.OdxPersistenceException
-                            or Mulse.Modules.ControlFlow.NativeAmbiguousEffectException or Mulse.Modules.ControlFlow.NativePersistenceException ? "Held" : "Failed", exception.Message, recovery.Token).ConfigureAwait(false);
+            var state = HasUncertainWork(exception) ? "OwnershipUncertain"
+                : exception is OperationCanceledException or FlowDurabilityException
+                    or Mulse.Modules.Orchestration.OdxAmbiguousEffectException or Mulse.Modules.Orchestration.OdxPersistenceException
+                    or Mulse.Modules.ControlFlow.NativeAmbiguousEffectException or Mulse.Modules.ControlFlow.NativePersistenceException ? "Held" : "Failed";
+            await journal.FinishAsync(context, state, exception.Message, recovery.Token).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    private static async Task<FlowExecutionResult> RunAndDrainAsync(FlowExecutionContext context,
+        Func<Task<FlowExecutionResult>> run, CancellationToken cancellationToken)
+    {
+        Exception? failure = null;
+        try { return await run().ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            failure = exception;
+            throw;
+        }
+        finally
+        {
+            try { await context.Work.CloseAndDrainAsync(cancellationToken).ConfigureAwait(false); }
+            catch (Exception exception)
+            {
+                throw new FlowDurabilityException("Registered execution work or an external effect did not drain with a known outcome; inspect before recovery.",
+                    new WorkDrainUncertainException(failure is null ? exception : new AggregateException(failure, exception)));
+            }
+        }
+    }
+
+    private sealed class WorkDrainUncertainException(Exception inner) : Exception("Execution work drainage was not confirmed.", inner);
+
+    private static bool HasUncertainWork(Exception exception)
+        => exception is WorkDrainUncertainException
+            || (exception is AggregateException aggregate && aggregate.InnerExceptions.Any(HasUncertainWork))
+            || (exception.InnerException is { } inner && HasUncertainWork(inner));
+
+    internal static async Task<T> InvokeAndDrainStageAsync<T>(FlowExecutionContext context, Func<Task<T>> invoke, CancellationToken cancellationToken)
+    {
+        using var scope = context.BeginStageWork();
+        Exception? failure = null;
+        try { return await invoke().ConfigureAwait(false); }
+        catch (Exception exception) { failure = exception; throw; }
+        finally
+        {
+            try { await scope.Tracker.CloseAndDrainAsync(cancellationToken).ConfigureAwait(false); }
+            catch (Exception exception)
+            {
+                context.MarkStageWorkUncertain();
+                throw new FlowDurabilityException("Registered stage work or an external effect did not drain with a known outcome; inspect before recovery.",
+                    new WorkDrainUncertainException(failure is null ? exception : new AggregateException(failure, exception)));
+            }
         }
     }
 
@@ -98,13 +150,17 @@ public sealed partial class FlowRuntime
                 {
                     if (lease.Module is not IFetchOutcomeModule source)
                         throw new InvalidOperationException($"Fetch module '{receipt.Step.Module}' no longer supports pending source outcomes.");
-                    await source.OnProcessingCompletedAsync(context, receipt, completion.Outcome, cancellationToken).ConfigureAwait(false);
+                    await InvokeAndDrainStageAsync(context, async () =>
+                    {
+                        await source.OnProcessingCompletedAsync(context, receipt, completion.Outcome, cancellationToken).ConfigureAwait(false);
+                        return true;
+                    }, cancellationToken).ConfigureAwait(false);
                 }
                 completion.CompletedReceiptIds.Add(receipt.Id);
                 logger.LogInformation("Flow {FlowId} execution {ExecutionId} notified source {FetchNodeId} receipt {ReceiptId}: processing succeeded={Succeeded}.",
                     pipeline.Id, context.ExecutionId, receipt.FetchNodeId, receipt.Id, completion.Outcome.Succeeded);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not (OperationCanceledException or FlowDurabilityException))
             {
                 var attempt = attempts + 1;
                 var policy = EffectiveRetry(pipeline, receipt.Step);

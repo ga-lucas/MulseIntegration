@@ -15,6 +15,12 @@ This loopback-only example lets you check `http://localhost:5210/health` and per
 
 The image runs as a non-root user (`1654`). Make bind-mounted data and output directories writable by that user. Flow paths must refer to files the container can see; mount those files and replace any host-only paths in existing flows. To use a plugin, mount its package directory under `/app/plugins` and ensure it and any native dependencies support the container platform.
 
+Service publish output includes an experimental worker in `flow-worker` (`Mulse.FlowWorker.exe` on Windows, `Mulse.FlowWorker` on Linux). Framework-dependent deployments require the .NET and ASP.NET Core runtimes; self-contained publishes include the worker runtime. Publishing the worker does not enable isolation: production flows and hot-loaded modules still run in the service process. See `docs\flow-worker-isolation-plan.md` for the remaining release gates. Publish into a clean output directory when changing deployment options; separate concurrent builds or publishes in the same checkout are not supported.
+
+Run `pwsh -NoProfile -File deploy\test-worker-publish.ps1` from the repository root to publish and check framework-dependent, self-contained and single-file service outputs for the current Windows or Linux runtime. The script uses temporary output directories and repeats the framework-dependent publish; `-KeepArtifacts` retains them for inspection. It tests worker startup, parsing, fixture plugin replacement, a plugin-triggered worker exit, independent worker responsiveness and shutdown. For single-file output it verifies that the Copilot runtime files are deployed outside the bundle; the service executable is bundled but these files and the worker remain separate. It does not test production flow execution, arbitrary plugins, Copilot functionality or the single-file service itself. The GitHub Actions worker workflow runs these checks and the worker lifecycle tests on Windows and Linux; its first hosted run remains to be verified.
+
+For an individual published worker, build `Service.WorkerTestHost` and run `dotnet Service.WorkerTestHost\bin\Debug\net11.0\Service.WorkerTestHost.dll published-smoke <absolute-path-to-worker-apphost>`. The fixture assembly and its dependencies must be readable by the worker.
+
 ## Publish an archive with the .NET SDK
 
 Create a Linux x64 archive without a local Docker daemon (`linux-arm64` targets ARM64):

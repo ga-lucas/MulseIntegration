@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 
 namespace Mulse.WorkerProtocol;
 
-public sealed record WorkerPayloadDescriptor(string Name, string ContentType, long Length, IReadOnlyDictionary<string, string> Metadata);
+public sealed record WorkerPayloadDescriptor(string Name, string ContentType, long Length, IReadOnlyDictionary<string, string> Metadata,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MetadataCaseInsensitive = false);
 
 public sealed record WorkerBatchEnvelope(IReadOnlyList<WorkerPayloadDescriptor> Payloads, IReadOnlyDictionary<string, string>? SourceReceipt = null);
 
@@ -25,7 +26,7 @@ public static class WorkerBatchProtocol
     public static void ValidateEnvelope(WorkerBatchEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        Validate(envelope);
+        _ = SerializeEnvelope(envelope);
     }
 
     public static bool AreEquivalent(WorkerBatchEnvelope first, WorkerBatchEnvelope second)
@@ -39,6 +40,7 @@ public static class WorkerBatchProtocol
                 pair.First.Name == pair.Second.Name
                 && pair.First.ContentType == pair.Second.ContentType
                 && pair.First.Length == pair.Second.Length
+                && pair.First.MetadataCaseInsensitive == pair.Second.MetadataCaseInsensitive
                 && MetadataEquals(pair.First.Metadata, pair.Second.Metadata))
             && (first.SourceReceipt is null
                 ? second.SourceReceipt is null
@@ -50,9 +52,7 @@ public static class WorkerBatchProtocol
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(envelope);
         if (!destination.CanWrite) throw new ArgumentException("The destination must be writable.", nameof(destination));
-        Validate(envelope);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
-        if (payload.Length > MaxEnvelopeBytes) throw new InvalidDataException("Worker batch envelope exceeds its size limit.");
+        var payload = SerializeEnvelope(envelope);
         var header = new byte[sizeof(int)];
         BinaryPrimitives.WriteInt32BigEndian(header, payload.Length);
         await destination.WriteAsync(header, cancellationToken).ConfigureAwait(false);
@@ -109,6 +109,14 @@ public static class WorkerBatchProtocol
             await WorkerPayloadTransfer.ReadAsync(source, destinations[index], cancellationToken, envelope.Payloads[index].Length).ConfigureAwait(false);
     }
 
+    private static byte[] SerializeEnvelope(WorkerBatchEnvelope envelope)
+    {
+        Validate(envelope);
+        using var buffer = new BoundedJsonStream(MaxEnvelopeBytes, "Worker batch envelope exceeds its size limit.");
+        JsonSerializer.Serialize(buffer, envelope, JsonOptions);
+        return buffer.ToArray();
+    }
+
     private static void Validate(WorkerBatchEnvelope envelope)
     {
         if (envelope.Payloads is null || envelope.Payloads.Count > MaxPayloadCount)
@@ -123,6 +131,8 @@ public static class WorkerBatchProtocol
             totalBytes = checked(totalBytes + payload.Length);
             if (totalBytes > MaxBatchBytes) throw new InvalidDataException("Worker batch exceeds its total payload limit.");
             ValidateMetadata(payload.Metadata);
+            if (payload.MetadataCaseInsensitive && payload.Metadata.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != payload.Metadata.Count)
+                throw new InvalidDataException("Worker payload metadata contains conflicting case-insensitive keys.");
         }
         if (envelope.SourceReceipt is not null) ValidateMetadata(envelope.SourceReceipt);
     }

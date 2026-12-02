@@ -20,3 +20,9 @@ internal interface IWorkerExecutionJournal : IFlowExecutionJournal
 {
     Task VerifyRunningExecutionAsync(string flowId, string executionId, CancellationToken cancellationToken);
 }
+
+internal interface IFlowRetryAdmissionJournal
+{
+    Task BeginRetryAsync(PipelineDefinition pipeline, FlowExecutionContext context, FlowRetryState retry,
+        bool replaySafeAvailable, CancellationToken cancellationToken);
+}

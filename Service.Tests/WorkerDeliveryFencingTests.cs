@@ -22,8 +22,8 @@ public sealed class WorkerDeliveryFencingTests
         var action = Action();
         await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, default);
         await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, default);
-        var assignment = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
-        var independent = await pair.Journal.AssignWorkerAsync(invoices.FlowId, invoices.ExecutionId, incarnation, default);
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
+        var independent = await pair.Journal.SeedLegacyWorkerAssignmentAsync(invoices.FlowId, invoices.ExecutionId, incarnation, default);
         var intent = await pair.Journal.PrepareDeliveryIntentForWorkerAsync(orders, Stage, action, batch, incarnation, assignment, default);
         Assert.Equal("Prepared", intent.State);
         await pair.Journal.DeliveryStateForWorkerAsync(orders, Stage, "InFlight", incarnation, assignment, default);
@@ -45,11 +45,12 @@ public sealed class WorkerDeliveryFencingTests
             Assert.Equal(original.Payload, saved.Payload);
         }
         var otherIntent = await pair.Journal.PrepareDeliveryIntentForWorkerAsync(invoices, Stage, action, batch, incarnation, independent, default);
+        await pair.Journal.DeliveryStateForWorkerAsync(invoices, Stage, "InFlight", incarnation, independent, default);
         await pair.Journal.DeliveryStateForWorkerAsync(invoices, Stage, "Succeeded", incarnation, independent, default);
         Assert.NotEqual(intent.Id, otherIntent.Id);
 
-        await pair.Journal.RevokeWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, assignment, default);
-        var replacement = await pair.Journal.AssignWorkerAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
+        await pair.Journal.ClearLegacyWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, assignment, default);
+        var replacement = await pair.Journal.SeedLegacyWorkerAssignmentAsync(orders.FlowId, orders.ExecutionId, incarnation, default);
         await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.PrepareDeliveryIntentForWorkerAsync(orders, Stage, action, batch, incarnation, assignment, default));
         await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(orders, Stage, "Succeeded", incarnation, assignment, default));
         await pair.Journal.DeliveryStateForWorkerAsync(orders, Stage, "Succeeded", incarnation, replacement, default);
@@ -70,6 +71,51 @@ public sealed class WorkerDeliveryFencingTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task WorkerTransitionsCannotReplayUncertainDeliveryOrOverwriteSuccess(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-transitions");
+        var incarnation = Guid.NewGuid();
+        var batch = Batch("input");
+        var action = Action();
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        await pair.Journal.PrepareDeliveryIntentForWorkerAsync(context, Stage, action, batch, incarnation, assignment, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, Stage, "Succeeded", incarnation, assignment, default));
+        await pair.Journal.DeliveryStateForWorkerAsync(context, Stage, "InFlight", incarnation, assignment, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, Stage, "InFlight", incarnation, assignment, default));
+        context.CaptureResponse(Batch("verified response"));
+        await pair.Journal.DeliveryStateForWorkerAsync(context, Stage, "Succeeded", incarnation, assignment, default);
+        using (var db = fixture.Factory.CreateDbContext())
+        {
+            var saved = await db.Deliveries.AsNoTracking().SingleAsync();
+            var savedPayload = saved.Payload;
+            foreach (var state in new[] { "InFlight", "Unknown", "Succeeded", "Prepared", "invalid" })
+                await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, Stage, state, incarnation, assignment, default));
+            using var after = fixture.Factory.CreateDbContext();
+            var unchanged = await after.Deliveries.AsNoTracking().SingleAsync();
+            Assert.Equal("Succeeded", unchanged.State);
+            Assert.Equal(savedPayload, unchanged.Payload);
+        }
+        var restored = Context("orders", "run-transitions");
+        Assert.Equal("Succeeded", (await pair.Journal.PrepareDeliveryIntentForWorkerAsync(restored, Stage, action, batch, incarnation, assignment, default)).State);
+        Assert.Equal("verified response", Assert.Single(restored.CapturedResponses).GetText());
+
+        const string uncertain = "delivery:0:deliver:1";
+        await pair.Journal.PrepareDeliveryIntentForWorkerAsync(context, uncertain, action, batch, incarnation, assignment, default);
+        await pair.Journal.DeliveryStateForWorkerAsync(context, uncertain, "InFlight", incarnation, assignment, default);
+        await pair.Journal.DeliveryStateForWorkerAsync(context, uncertain, "Unknown", incarnation, assignment, default);
+        await pair.Journal.DeliveryStateForWorkerAsync(context, uncertain, "Unknown", incarnation, assignment, default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, uncertain, "InFlight", incarnation, assignment, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, uncertain, "Succeeded", incarnation, assignment, default));
+        await Assert.ThrowsAsync<WorkerDeliveryIntentHeldException>(() => pair.Journal.PrepareDeliveryIntentForWorkerAsync(context, uncertain, action, batch, incarnation, assignment, default));
+        using var final = fixture.Factory.CreateDbContext();
+        Assert.Equal("Unknown", (await final.Deliveries.AsNoTracking().SingleAsync(row => row.Stage == uncertain)).State);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task LostInFlightAcknowledgementRemainsUncertainAndIsNotReplayed(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
@@ -79,7 +125,7 @@ public sealed class WorkerDeliveryFencingTests
         var action = Action();
         var batch = Batch("input");
         await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
-        var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, default);
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, default);
         var intent = await pair.Journal.PrepareDeliveryIntentForWorkerAsync(context, Stage, action, batch, incarnation, assignment, default);
         fixture.CommitFailure.Fail = true;
         await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.DeliveryStateForWorkerAsync(context, Stage, "InFlight", incarnation, assignment, default));
@@ -91,13 +137,38 @@ public sealed class WorkerDeliveryFencingTests
             Assert.Equal(intent.Id, delivery.Id);
             Assert.Equal("InFlight", delivery.State);
         }
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.PrepareDeliveryIntentForWorkerAsync(context, Stage, action, batch, incarnation, assignment, default));
-        await restarted.Journal.RevokeWorkerAssignmentAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default);
-        await restarted.Journal.RecoverInterruptedExecutionAsync(context.FlowId, context.ExecutionId, default);
+        await Assert.ThrowsAsync<WorkerDeliveryIntentHeldException>(() => restarted.Journal.PrepareDeliveryIntentForWorkerAsync(context, Stage, action, batch, incarnation, assignment, default));
+        await restarted.Journal.ReconcileStoppedWorkerAsync(context.FlowId, context.ExecutionId, incarnation, assignment, default);
         using var after = fixture.Factory.CreateDbContext();
         Assert.Equal("Held", (await after.Executions.AsNoTracking().SingleAsync()).State);
         var recovered = await after.Deliveries.AsNoTracking().SingleAsync();
         Assert.Equal(intent.Id, recovered.Id);
         Assert.Equal("Unknown", recovered.State);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task UnknownDeliveryCannotReleaseRunningOrUncertainLocalOwner(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-1");
+        var action = Action();
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, default);
+        using (FlowJournal.EnterLocalOwnerScope(context))
+            await pair.Store.UpsertRetryStateAsync(new() { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = Stage }, default);
+        var intent = await pair.Journal.PrepareDeliveryIntentAsync(context, Stage, action, Batch("input"), default);
+        await pair.Journal.DeliveryStateAsync(context, Stage, "InFlight", default);
+        await pair.Journal.DeliveryStateAsync(context, Stage, "Unknown", default);
+        const string evidence = "Destination audit confirms the original delivery.";
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ConfirmDeliveredAsync(context.ExecutionId, intent.Id, evidence, default));
+        var restarted = fixture.Journal();
+        await restarted.Journal.RecoverAsync(default);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.ConfirmDeliveredAsync(context.ExecutionId, intent.Id, evidence, default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => restarted.Journal.CloseHeldAsync(context.ExecutionId, evidence, default));
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Equal("OwnershipUncertain", (await db.Executions.SingleAsync()).State);
+        Assert.Equal("Unknown", (await db.Deliveries.SingleAsync()).State);
+        Assert.Single(await db.Retries.ToArrayAsync());
     }
 }

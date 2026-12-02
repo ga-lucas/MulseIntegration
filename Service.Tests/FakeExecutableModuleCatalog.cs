@@ -13,6 +13,8 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
     private readonly Dictionary<string, IRenderModule> _renderModules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IDeliverModule> _deliverModules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ITransformModule> _transformModules = new(StringComparer.OrdinalIgnoreCase);
+    public Func<ValueTask>? FetchRelease { get; set; }
+    public Func<ValueTask>? NestedRelease { get; set; }
 
     public FakeExecutableModuleCatalog AddFetch(IFetchModule module)
     {
@@ -60,22 +62,22 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
     public IDisposable PinFlowModules(PipelineDefinition flow) => new ModuleUsageLease(static () => { });
 
     public ValueTask<ModuleLease<IFetchModule>> LeaseFetchAsync(string moduleId, CancellationToken cancellationToken)
-        => Lease(_fetchModules, moduleId);
+        => Lease(_fetchModules, moduleId, FetchRelease);
 
     public ValueTask<ModuleLease<IParseModule>> LeaseParseAsync(string moduleId, CancellationToken cancellationToken)
         => Lease(_parseModules, moduleId);
 
     public ValueTask<ModuleLease<IOrchestrationAugmentModule>> LeaseOrchestrationAugmentAsync(string moduleId, CancellationToken cancellationToken)
-        => Lease(_augmentModules, moduleId);
+        => Lease(_augmentModules, moduleId, NestedRelease);
 
     public ValueTask<ModuleLease<IRenderModule>> LeaseRenderAsync(string moduleId, CancellationToken cancellationToken)
-        => Lease(_renderModules, moduleId);
+        => Lease(_renderModules, moduleId, NestedRelease);
 
     public ValueTask<ModuleLease<IDeliverModule>> LeaseDeliverAsync(string moduleId, CancellationToken cancellationToken)
-        => Lease(_deliverModules, moduleId);
+        => Lease(_deliverModules, moduleId, NestedRelease);
 
     public ValueTask<ModuleLease<ITransformModule>> LeaseTransformAsync(string moduleId, CancellationToken cancellationToken)
-        => Lease(_transformModules, moduleId);
+        => Lease(_transformModules, moduleId, NestedRelease);
 
     public Task SynchronizeAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
@@ -88,7 +90,7 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
     public Task RemoveManagedPackageAsync(string packageId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
-    private static ValueTask<ModuleLease<TModule>> Lease<TModule>(Dictionary<string, TModule> registry, string moduleId)
+    private static ValueTask<ModuleLease<TModule>> Lease<TModule>(Dictionary<string, TModule> registry, string moduleId, Func<ValueTask>? release = null)
         where TModule : class, IModule
     {
         if (!registry.TryGetValue(moduleId, out var module))
@@ -97,6 +99,6 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
         }
 
         var entry = new ModuleCatalogEntry("test-package", RuntimePackageSourceKind.BuiltIn, "test.dll", module.Descriptor);
-        return ValueTask.FromResult(new ModuleLease<TModule>(module, entry, static () => ValueTask.CompletedTask));
+        return ValueTask.FromResult(new ModuleLease<TModule>(module, entry, release ?? (static () => ValueTask.CompletedTask)));
     }
 }

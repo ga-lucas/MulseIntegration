@@ -122,7 +122,8 @@ public sealed class NativeDateTimeTests
                     Expression = Op(NativeExpressionKind.GreaterOrEqual, Op(NativeExpressionKind.Now), new() { Kind = NativeExpressionKind.Variable, Variable = "end" }) }
             ]
         };
-        var module = new NativeControlFlowAugmentModule(null, null, store, clock, null);
+        var invoker = new NoEffectModuleInvoker();
+        var module = new NativeControlFlowAugmentModule(invoker, invoker, store, clock, null);
         var step = new ModuleStepDefinition { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(flow, JsonSerializerOptions.Web) } };
         var input = new IntegrationBatch([new("one.json", BinaryData.FromString("{}"), "application/json",
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);

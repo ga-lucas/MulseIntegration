@@ -22,6 +22,48 @@ public sealed class HistoryRenderingTests
     private static string ConfirmationPath => $"/api/history/executions/run-new/deliveries/{UnknownDeliveryId:D}/confirm-delivered";
 
     [Fact]
+    public void History_OlderExecutionResponseDoesNotInventAssignmentStatus()
+    {
+        const string json = "{\"id\":\"run\",\"flowId\":\"flow\",\"state\":\"Completed\",\"startedUtcTicks\":1,\"updatedUtcTicks\":2}";
+        var execution = System.Text.Json.JsonSerializer.Deserialize<HistoryExecutionViewModel>(json, System.Text.Json.JsonSerializerOptions.Web);
+        Assert.NotNull(execution);
+        Assert.Null(execution.WorkerAssignmentRecorded);
+    }
+
+    [Fact]
+    public async Task History_ShowsRecordedAssignmentWithoutClaimingWorkerIsAlive()
+    {
+        using var handler = new HistoryHandler(assigned: true);
+        await RenderAsync(handler, async (page, html) =>
+        {
+            Assert.Contains("worker assignment recorded", html());
+            await InvokeAsync(page, "SelectExecutionAsync", "run-held");
+            Assert.Contains("Worker assignment", html());
+            Assert.Contains("does not establish whether the worker is alive", html());
+            Assert.Contains("do not replay work or manually clear the assignment", html());
+            Assert.Empty(handler.Posts);
+            await InvokeAsync(page, "SelectExecutionAsync", "run-new");
+            Assert.Contains("None recorded", html());
+            Assert.DoesNotContain("does not establish whether the worker is alive", html());
+        });
+    }
+
+    [Fact]
+    public async Task History_UncertainOwnershipWarnsAndHidesRecoveryActions()
+    {
+        using var handler = new HistoryHandler(uncertain: true);
+        await RenderAsync(handler, async (page, html) =>
+        {
+            await InvokeAsync(page, "SelectExecutionAsync", "run-new");
+            Assert.Contains("previous execution owner has not been proven stopped and drained", html());
+            Assert.Contains("Automatic retry, delivery confirmation and closure are blocked", html());
+            Assert.DoesNotContain(">Confirm independently verified delivery</button>", html());
+            Assert.DoesNotContain("Close held execution without replay", html());
+            Assert.Empty(handler.Posts);
+        });
+    }
+
+    [Fact]
     public async Task History_ConfirmationRequiresUnknownDeliveryEvidenceAndExactTypedConfirmation()
     {
         using var handler = new HistoryHandler();
@@ -396,7 +438,7 @@ public sealed class HistoryRenderingTests
         }
     }
 
-    private sealed class HistoryHandler(string? failedPath = null) : HttpMessageHandler
+    private sealed class HistoryHandler(string? failedPath = null, bool assigned = false, bool uncertain = false) : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
         public List<(string Path, string Body)> Posts { get; } = [];
@@ -440,12 +482,12 @@ public sealed class HistoryRenderingTests
             }
 
             var ticks = new DateTime(2026, 11, 13, 12, 0, 0, DateTimeKind.Utc).Ticks;
-            var execution = new HistoryExecutionViewModel("run-new", "orders-flow", "Completed", ticks, ticks);
+            var execution = new HistoryExecutionViewModel("run-new", "orders-flow", uncertain ? "OwnershipUncertain" : "Completed", ticks, ticks, false);
             object payload = path switch
             {
-                "/api/history/executions" => new[] { execution with { Id = "run-old", StartedUtcTicks = ticks - 1 }, execution },
+                "/api/history/executions" => new[] { execution with { Id = "run-old", StartedUtcTicks = ticks - 1, WorkerAssignmentRecorded = assigned }, execution },
                 "/api/history/executions/run-held" => new HistoryExecutionDetailViewModel(
-                    execution with { Id = "run-held", State = _closed ? "Closed" : "Held" }, [], [], []),
+                    execution with { Id = "run-held", State = _closed ? "Closed" : "Held", WorkerAssignmentRecorded = assigned }, [], [], []),
                 "/api/history/executions/run-new" => new HistoryExecutionDetailViewModel(execution,
                     [new(Guid.NewGuid(), "parse-stage", "Succeeded", ticks, "Parsed 2 records")],
                     [new(ExecutionMessageId, "execution-channel", "Consumed", "run-new", ticks)],

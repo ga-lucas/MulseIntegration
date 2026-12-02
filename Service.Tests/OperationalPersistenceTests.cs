@@ -125,6 +125,54 @@ public sealed class OperationalPersistenceTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task HistoryReportsRetainedWorkerAssignmentWithoutExposingIdentifiers(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var assigned = new FlowExecutionContext("orders", "assigned-run", DateTimeOffset.UtcNow);
+        var independent = new FlowExecutionContext("invoices", "independent-run", DateTimeOffset.UtcNow);
+        await pair.Journal.BeginAsync(new() { Id = assigned.FlowId }, assigned, default);
+        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, default);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.SeedLegacyWorkerAssignmentAsync(assigned.FlowId, assigned.ExecutionId, incarnation, default);
+        await pair.Journal.FinishForWorkerAsync(assigned, "Completed", null, incarnation, assignment, default);
+        await pair.Journal.FinishAsync(independent, "Completed", null, default);
+        var restarted = fixture.Journal();
+        Assert.Equal((assigned.FlowId, assigned.ExecutionId), Assert.Single(await restarted.Journal.RecoverAsync(default)));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(restarted.Journal);
+        await using var app = builder.Build();
+        app.MapHistoryEndpoints();
+        await app.StartAsync();
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            var client = new MulseApiClient(http);
+            var rows = await client.GetHistoryExecutionsAsync(null, default);
+            Assert.True(rows.Single(row => row.Id == assigned.ExecutionId).WorkerAssignmentRecorded);
+            Assert.False(rows.Single(row => row.Id == independent.ExecutionId).WorkerAssignmentRecorded);
+            var detail = await client.GetHistoryExecutionAsync(assigned.ExecutionId, default);
+            Assert.Equal("Completed", detail.Execution.State);
+            Assert.True(detail.Execution.WorkerAssignmentRecorded);
+            using var response = await http.GetAsync("/api/history/executions/assigned-run");
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var json = await response.Content.ReadAsStringAsync();
+            Assert.DoesNotContain(incarnation.ToString(), json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(assignment.ToString(), json, StringComparison.OrdinalIgnoreCase);
+            Assert.True(await restarted.Journal.IsBlockedAsync(assigned.FlowId, default));
+            Assert.False(await restarted.Journal.IsBlockedAsync(independent.FlowId, default));
+            await restarted.Journal.ReconcileStoppedWorkerAsync(assigned.FlowId, assigned.ExecutionId, incarnation, assignment, default);
+            Assert.False((await client.GetHistoryExecutionAsync(assigned.ExecutionId, default)).Execution.WorkerAssignmentRecorded);
+        }
+        finally { await app.StopAsync(); }
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task FlowLink_QueuedBeforeSubscriberSurvivesRestartAndAcknowledgesOnlyAfterTerminalOutcome(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
@@ -156,6 +204,7 @@ public sealed class OperationalPersistenceTests
         await pair.Journal.BeginAsync(new() { Id = "orders" }, context, default);
         await pair.Journal.EnqueueAsync("http:held", "orders", Guid.NewGuid(), Batch("must-not-replay"), default);
         await pair.Journal.ClaimAsync("http:held", context, default);
+        await pair.Journal.FinishAsync(context, "Held", "Owner finished.", default);
         await pair.Journal.RecoverAsync(default);
         await Assert.ThrowsAsync<ArgumentException>(() => pair.Journal.CloseHeldAsync("held", "guess", default));
         await pair.Store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "held", StageId = "fetch:f" }, default);
@@ -192,14 +241,16 @@ public sealed class OperationalPersistenceTests
         var context = new FlowExecutionContext("orders", "prepared", DateTimeOffset.UtcNow);
         var batch = Batch("already-rendered");
         await pair.Journal.BeginAsync(flow, context, default);
-        await pair.Store.UpsertRetryStateAsync(new()
-        {
-            FlowId = "orders", ExecutionId = "prepared", StageId = "delivery:0:deliver:0", PipelineSnapshot = flow,
-            ExecutionStartedAt = context.StartedAt, NextAttemptAt = context.StartedAt,
-            InputPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList(),
-            PostAugmentPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList()
-        }, default);
+        using (FlowJournal.EnterLocalOwnerScope(context))
+            await pair.Store.UpsertRetryStateAsync(new()
+            {
+                FlowId = "orders", ExecutionId = "prepared", StageId = "delivery:0:deliver:0", PipelineSnapshot = flow,
+                ExecutionStartedAt = context.StartedAt, NextAttemptAt = context.StartedAt,
+                InputPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList(),
+                PostAugmentPayloads = batch.Payloads.Select(FlowOrchestrationPayloadSnapshot.Capture).ToList()
+            }, default);
         await pair.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", flow.Deliveries[0].Delivers[0].Deliver, batch, default);
+        await pair.Journal.FinishAsync(context, "Retrying", "Owner finished.", default);
         var restarted = fixture.Journal();
         await restarted.Journal.RecoverAsync(default);
         var delivered = new List<IntegrationBatch>();
@@ -240,9 +291,12 @@ public sealed class OperationalPersistenceTests
         var restarted = fixture.Journal();
         await restarted.Journal.RecoverAsync(default);
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default))!.Outcome);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default));
         Assert.Equal(1, calls);
-        Assert.Empty(restarted.Store.GetState().PendingRetries);
+        Assert.Single(restarted.Store.GetState().PendingRetries);
+        using var inspected = fixture.Factory.CreateDbContext();
+        Assert.Equal("OwnershipUncertain", (await inspected.Executions.SingleAsync()).State);
+        Assert.Equal("Succeeded", (await inspected.Deliveries.SingleAsync()).State);
     }
 
     [Theory]

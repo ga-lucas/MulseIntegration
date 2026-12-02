@@ -103,6 +103,20 @@ public sealed class NativeInvokeTransformTests
     }
 
     [Fact]
+    public async Task TryCannotHandleTransformDurabilityFailure()
+    {
+        var invoker = new Invoker { Transform = _ => throw new FlowDurabilityException("Work did not drain.") };
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Run(invoker, Flow(Declare("name", NativeScalarType.String, Text("")), new()
+        {
+            Kind = NativeFlowNodeKind.Try, ExceptionMessageVariable = "failure",
+            Children = [Transform("name", Text("a")), new() { Kind = NativeFlowNodeKind.Render, Module = "skipped" }],
+            Otherwise = [new() { Kind = NativeFlowNodeKind.Render, Module = "handled" }]
+        })));
+        Assert.Empty(invoker.Calls);
+        Assert.Single(invoker.TransformCalls);
+    }
+
+    [Fact]
     public void ValidationRequiresDurableFlowBoundedArgumentsAndAResultVariable()
     {
         string Json(NativeFlowDefinition flow) => JsonSerializer.Serialize(flow, JsonSerializerOptions.Web);

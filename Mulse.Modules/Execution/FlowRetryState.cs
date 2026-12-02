@@ -28,6 +28,10 @@ public sealed class FlowRetryState
     /// <summary>Pre-invocation continuation for an explicitly pure replay-safe stage; capability is checked again on resume.</summary>
     public bool ReplaySafeStage { get; init; }
 
+    /// <summary>Settings comparer of the first delivery action when a worker-compatible continuation was recorded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeliverySettingsCaseInsensitive { get; init; }
+
     public DateTimeOffset NextAttemptAt { get; init; }
 
     public string? LastError { get; init; }

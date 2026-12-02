@@ -45,7 +45,106 @@ public sealed class WorkerJournalClient : IAsyncDisposable
         }
     }
 
-    public async Task StageAsync(string stage, string state, string? detail, bool replaySafe, CancellationToken cancellationToken)
+    public Task StageAsync(string stage, string state, string? detail, bool replaySafe, CancellationToken cancellationToken)
+        => StageCoreAsync(stage, state, detail, replaySafe, null, null, cancellationToken);
+
+    public async Task<WorkerDeliveryIntent> PrepareDeliveryIntentAsync(string stage, WorkerDeliveryAction action,
+        WorkerBatchEnvelope envelope, IReadOnlyList<Stream> payloads, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stage);
+        ArgumentNullException.ThrowIfNull(action);
+        ArgumentNullException.ThrowIfNull(envelope);
+        ArgumentNullException.ThrowIfNull(payloads);
+        if (stage.Length > 1024) throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stage));
+        if (payloads.Count != envelope.Payloads.Count || payloads.Any(stream => stream is null || !stream.CanRead))
+            throw new ArgumentException("Readable payload streams must match the delivery descriptors.", nameof(payloads));
+        WorkerBatchProtocol.ValidateEnvelope(envelope);
+        WorkerJournalProtocol.ValidateDeliveryAction(action);
+        if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) throw new InvalidOperationException("A worker journal request is already in progress.");
+        try
+        {
+            EnsureRequestAllowed();
+            var sequence = ++_sequence;
+            try
+            {
+                await WorkerJournalProtocol.WriteAsync(_stream, new("delivery-prepare", WorkerJournalProtocol.Version, sequence,
+                    FlowId: _flowId, ExecutionId: _executionId, Generation: _generation, Stage: stage,
+                    HasBatch: true, DeliveryAction: action), cancellationToken).ConfigureAwait(false);
+                await WorkerBatchProtocol.WriteEnvelopeAsync(_stream, envelope, cancellationToken).ConfigureAwait(false);
+                await WorkerBatchProtocol.WritePayloadsAsync(_stream, payloads, envelope, cancellationToken).ConfigureAwait(false);
+                var response = await WorkerJournalProtocol.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+                if (response.Type == "delivery-held" && response.Version == WorkerJournalProtocol.Version
+                    && response.Sequence == sequence && response.State == "Unknown" && response.IntentId is null)
+                    throw new WorkerDeliveryIntentHeldException();
+                if (response.Type != "delivery-prepared" || response.Version != WorkerJournalProtocol.Version
+                    || response.Sequence != sequence || response.IntentId is null || response.IntentId == Guid.Empty
+                    || response.State is not ("Prepared" or "InFlight" or "Succeeded" or "Unknown"))
+                    throw new InvalidDataException("Invalid worker delivery-intent response.");
+                return new WorkerDeliveryIntent(response.IntentId.Value, response.State);
+            }
+            catch (WorkerDeliveryIntentHeldException)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                _failed = true;
+                await _stream.DisposeAsync().ConfigureAwait(false);
+                throw new IOException("Worker delivery-intent request outcome is unknown; inspect persisted state before recovery. The request was not retried.", exception);
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task DeliveryStateAsync(string stage, string state, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stage);
+        if (stage.Length > 1024) throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stage));
+        if (state is not ("InFlight" or "Unknown" or "Succeeded")) throw new ArgumentException("Invalid delivery state.", nameof(state));
+        if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) throw new InvalidOperationException("A worker journal request is already in progress.");
+        try
+        {
+            EnsureRequestAllowed();
+            var sequence = ++_sequence;
+            try
+            {
+                await WorkerJournalProtocol.WriteAsync(_stream, new("delivery-state", WorkerJournalProtocol.Version, sequence,
+                    FlowId: _flowId, ExecutionId: _executionId, Generation: _generation, Stage: stage, State: state), cancellationToken).ConfigureAwait(false);
+                var response = await WorkerJournalProtocol.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+                if (response != new WorkerJournalMessage("ok", WorkerJournalProtocol.Version, sequence))
+                    throw new InvalidDataException("Invalid worker delivery-state response.");
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            {
+                _failed = true;
+                await _stream.DisposeAsync().ConfigureAwait(false);
+                throw new IOException("Worker delivery-state request outcome is unknown; inspect persisted state before recovery. The request was not retried.", exception);
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    public Task StageWithBatchAsync(string stage, string state, string? detail, bool replaySafe, WorkerBatchEnvelope envelope,
+        IReadOnlyList<Stream> payloads, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        ArgumentNullException.ThrowIfNull(payloads);
+        WorkerBatchProtocol.ValidateEnvelope(envelope);
+        if (payloads.Count != envelope.Payloads.Count || payloads.Any(stream => stream is null || !stream.CanRead))
+            throw new ArgumentException("Readable payload streams must match the batch descriptors.", nameof(payloads));
+        return StageCoreAsync(stage, state, detail, replaySafe, envelope, payloads, cancellationToken);
+    }
+
+    private void EnsureRequestAllowed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_failed) throw new InvalidOperationException("The worker journal connection has failed; inspect persisted state before recovery.");
+        if (_finished) throw new InvalidOperationException("The worker execution has already been finished.");
+        if (_sequence == long.MaxValue) throw new InvalidOperationException("The worker journal request sequence is exhausted.");
+    }
+
+    private async Task StageCoreAsync(string stage, string state, string? detail, bool replaySafe, WorkerBatchEnvelope? envelope,
+        IReadOnlyList<Stream>? payloads, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(stage) || stage.Length > 1024) throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stage));
         if (state is not ("Started" or "Succeeded" or "Failed")) throw new ArgumentException("Invalid stage state.", nameof(state));
@@ -64,7 +163,12 @@ public sealed class WorkerJournalClient : IAsyncDisposable
                 var sequence = ++_sequence;
                 await WorkerJournalProtocol.WriteAsync(_stream, new("stage", WorkerJournalProtocol.Version, sequence,
                     FlowId: _flowId, ExecutionId: _executionId, Generation: _generation, Stage: stage, State: state,
-                    Detail: detail, ReplaySafe: replaySafe), cancellationToken).ConfigureAwait(false);
+                    Detail: detail, ReplaySafe: replaySafe, HasBatch: envelope is not null), cancellationToken).ConfigureAwait(false);
+                if (envelope is not null)
+                {
+                    await WorkerBatchProtocol.WriteEnvelopeAsync(_stream, envelope, cancellationToken).ConfigureAwait(false);
+                    await WorkerBatchProtocol.WritePayloadsAsync(_stream, payloads!, envelope, cancellationToken).ConfigureAwait(false);
+                }
                 var response = await WorkerJournalProtocol.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
                 if (response != new WorkerJournalMessage("ok", WorkerJournalProtocol.Version, sequence))
                     throw new InvalidDataException("Invalid worker journal response.");
