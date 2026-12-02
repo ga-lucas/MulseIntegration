@@ -325,18 +325,23 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
             var execution = await FindOwnedExecutionAsync(session, retry.FlowId, retry.ExecutionId, cancellationToken).ConfigureAwait(false);
             if (execution is not null) EnsureWorkerWriteAllowed(execution, worker);
             else if (worker is not null) throw new FlowDurabilityException("The execution was not found; the worker continuation was not validated.");
-            var cursor = execution is null ? null : ReadCursor(session, execution);
-            var delivery = retry.StageId.StartsWith("delivery:", StringComparison.Ordinal) && retry.StageId.Contains(":deliver:", StringComparison.Ordinal);
-            if (retry.ReplaySafeStage && !replaySafeAvailable)
-                throw new FlowDurabilityException("The pinned stage no longer provides the replay-safe contract; recovery is held.");
-            if (retry.ReplaySafeStage && (execution is null || retry.PipelineSnapshot is null
-                || Serialize(JsonSerializer.Deserialize<PipelineDefinition>(session.Decode(execution.Definition, "execution:" + execution.Key), Json)) != Serialize(retry.PipelineSnapshot)))
-                throw new FlowDurabilityException("The pure-stage continuation differs from the execution's pinned definition; recovery is held.");
-            if (cursor is not null && (cursor.Stage != retry.StageId
-                || (!delivery && cursor.State == "Started" && !(cursor.ReplaySafe && retry.ReplaySafeStage && replaySafeAvailable))))
-                throw new FlowDurabilityException("An unsafe or different stage was started after this continuation. No stage was replayed.");
+            ValidateStageResume(session, execution, retry, replaySafeAvailable);
             return true;
         }, false, cancellationToken);
+
+    private static void ValidateStageResume(OperationalSession session, ExecutionRecord? execution, FlowRetryState retry, bool replaySafeAvailable)
+    {
+        var cursor = execution is null ? null : ReadCursor(session, execution);
+        var delivery = retry.StageId.StartsWith("delivery:", StringComparison.Ordinal) && retry.StageId.Contains(":deliver:", StringComparison.Ordinal);
+        if (retry.ReplaySafeStage && !replaySafeAvailable)
+            throw new FlowDurabilityException("The pinned stage no longer provides the replay-safe contract; recovery is held.");
+        if (retry.ReplaySafeStage && (execution is null || retry.PipelineSnapshot is null
+            || Serialize(JsonSerializer.Deserialize<PipelineDefinition>(session.Decode(execution.Definition, "execution:" + execution.Key), Json)) != Serialize(retry.PipelineSnapshot)))
+            throw new FlowDurabilityException("The pure-stage continuation differs from the execution's pinned definition; recovery is held.");
+        if (cursor is not null && (cursor.Stage != retry.StageId
+            || (!delivery && cursor.State == "Started" && !(cursor.ReplaySafe && retry.ReplaySafeStage && replaySafeAvailable))))
+            throw new FlowDurabilityException("An unsafe or different stage was started after this continuation. No stage was replayed.");
+    }
 
     private void AddEvent(OperationalSession session, string key, string stage, string state, string? detail)
     {
@@ -442,6 +447,80 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
     public Task<bool> IsBlockedAsync(string flowId, CancellationToken cancellationToken)
         => UseAsync(session => session.Db.Executions.AnyAsync(row => row.FlowKey == WorkspaceDocument.Identity(flowId)
             && (row.State == "Held" || row.State == "Running" || row.WorkerAssignment != null || row.WorkerIncarnation != null), cancellationToken), false, cancellationToken);
+
+    internal Task<Guid> BeginAndAssignWorkerAsync(PipelineDefinition pipeline, FlowExecutionContext context, Guid incarnation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ArgumentNullException.ThrowIfNull(context);
+        ValidateWorkerAssignment(context.FlowId, context.ExecutionId, incarnation);
+        var flowKey = WorkspaceDocument.Identity(context.FlowId);
+        if (string.IsNullOrWhiteSpace(pipeline.Id) || pipeline.Id.Length > 256 || WorkspaceDocument.Identity(pipeline.Id) != flowKey)
+            throw new FlowDurabilityException("The execution definition does not belong to the requested flow.");
+        var assignment = Guid.NewGuid();
+        return UseAsync(async session =>
+        {
+            var key = Key(context.ExecutionId);
+            if (await session.Db.Executions.AnyAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("The execution identity already exists; begin-and-assign is only valid for a new execution.");
+            if (await session.Db.Executions.AnyAsync(row => row.FlowKey == flowKey
+                && (row.State == "Held" || row.State == "Running" || row.WorkerAssignment != null || row.WorkerIncarnation != null), cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("This flow has an interrupted or active execution held in history. Inspect recovery state before fetching more input.");
+            await EnsureMessageOwnershipAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
+            if (await session.Db.Deliveries.AnyAsync(row => row.ExecutionKey == key, cancellationToken).ConfigureAwait(false)
+                || await session.Db.Messages.AnyAsync(row => row.ExecutionKey == key, cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("The execution identity already has persisted work; inspect recovery state before starting a new execution.");
+            session.Db.Executions.Add(new()
+            {
+                Key = key, ExecutionId = context.ExecutionId, FlowId = context.FlowId, FlowKey = flowKey,
+                StartedUtcTicks = context.StartedAt.UtcTicks, Definition = session.Encode(Serialize(pipeline), "execution:" + key),
+                State = "Running", UpdatedUtcTicks = Now, WorkerIncarnation = incarnation, WorkerAssignment = assignment
+            });
+            AddEvent(session, key, "execution", "Running", null);
+            return assignment;
+        }, true, cancellationToken, preserveCancellation: true);
+    }
+
+    internal Task<Guid> ResumeAndAssignWorkerAsync(FlowRetryState retry, bool replaySafeAvailable, Guid incarnation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retry);
+        ValidateWorkerAssignment(retry.FlowId, retry.ExecutionId, incarnation);
+        if (string.IsNullOrWhiteSpace(retry.StageId) || retry.StageId == "source-outcome" || retry.PipelineSnapshot is null || retry.SourceCompletion is not null)
+            throw new FlowDurabilityException("A saved processing continuation with its pinned definition is required; source outcome retries are not supported.");
+        var assignment = Guid.NewGuid();
+        return UseAsync(async session =>
+        {
+            var execution = await RequireOwnedExecutionAsync(session, retry.FlowId, retry.ExecutionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, null);
+            if (execution.State != "Retrying")
+                throw new FlowDurabilityException("Only an unassigned retrying execution can be resumed; inspect its current state.");
+            var flowKey = WorkspaceDocument.Identity(retry.FlowId);
+            var retryKey = WorkspaceDocument.Identity(retry.FlowId, retry.ExecutionId, retry.StageId);
+            var saved = await session.Db.Retries.SingleOrDefaultAsync(row => row.Key == retryKey, cancellationToken).ConfigureAwait(false);
+            if (saved is null || saved.FlowKey != flowKey || saved.ExecutionKey != execution.Key
+                || saved.NextAttemptUtcTicks != retry.NextAttemptAt.UtcTicks || saved.NotificationsExhausted
+                || Serialize(JsonSerializer.Deserialize<FlowRetryState>(session.Decode(saved.Payload, WorkspaceDocumentKind.Retry + ":" + saved.Key), Json)) != Serialize(retry))
+                throw new FlowDurabilityException("The processing continuation changed or no longer exists; no worker was assigned.");
+            var definition = JsonSerializer.Deserialize<PipelineDefinition>(session.Decode(execution.Definition, "execution:" + execution.Key), Json);
+            if (definition is null || WorkspaceDocument.Identity(retry.PipelineSnapshot.Id) != flowKey
+                || Serialize(definition) != Serialize(retry.PipelineSnapshot) || execution.StartedUtcTicks != retry.ExecutionStartedAt.UtcTicks)
+                throw new FlowDurabilityException("The continuation does not match the execution's pinned definition or start time; recovery is held.");
+            if (await session.Db.Executions.AnyAsync(row => row.FlowKey == flowKey && row.Key != execution.Key
+                && (row.State == "Held" || row.State == "Running" || row.WorkerAssignment != null || row.WorkerIncarnation != null), cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("Another execution for this flow is active or held; recovery is blocked.");
+            await EnsureMessageOwnershipAsync(session, retry.FlowId, retry.ExecutionId, cancellationToken).ConfigureAwait(false);
+            if (await session.Db.Deliveries.AnyAsync(row => row.ExecutionKey == execution.Key && (row.State == "Unknown" || row.State == "InFlight"), cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("This execution has an uncertain delivery; reconcile destination evidence before resuming.");
+            if (await session.Db.Messages.AnyAsync(row => row.ExecutionKey == execution.Key && row.State == "Held", cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("This execution has held input; reconcile it before resuming.");
+            ValidateStageResume(session, execution, retry, replaySafeAvailable);
+            execution.State = "Running";
+            execution.UpdatedUtcTicks = Now;
+            execution.WorkerIncarnation = incarnation;
+            execution.WorkerAssignment = assignment;
+            AddEvent(session, execution.Key, "execution", "Running", null);
+            return assignment;
+        }, true, cancellationToken, preserveCancellation: true);
+    }
 
     internal Task<Guid> AssignWorkerAsync(string flowId, string executionId, Guid incarnation, CancellationToken cancellationToken)
     {

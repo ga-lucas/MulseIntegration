@@ -11,7 +11,8 @@ namespace Service.Tests;
 public sealed class WorkerProcessTests
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
-    private static string WorkerAssembly => typeof(Mulse.FlowWorker.Program).Assembly.Location;
+    private static string WorkerAssembly => Environment.GetEnvironmentVariable("MULSE_TEST_WORKER_ASSEMBLY")
+        ?? typeof(Mulse.FlowWorker.Program).Assembly.Location;
     private static string DotnetHost => Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
         OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
 

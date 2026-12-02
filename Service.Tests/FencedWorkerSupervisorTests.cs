@@ -14,6 +14,71 @@ public sealed class FencedWorkerSupervisorTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task FreshExecutionLostCommitAcknowledgementHoldsWorkerAndPersistedFence(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context();
+        var worker = new FakeWorker();
+        var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromResult<IWorkerProcess>(worker));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+        fixture.CommitFailure.Fail = true;
+        try
+        {
+            await Assert.ThrowsAsync<FlowDurabilityException>(() => supervisor.BeginFencedExecutionAsync(context.FlowId, status.Generation!,
+                new() { Id = context.FlowId }, context, pair.Journal, TestContext.Current.CancellationToken));
+        }
+        finally { fixture.CommitFailure.Fail = false; }
+        Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken));
+        Assert.True(worker.HasExited);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken));
+        using var db = fixture.Factory.CreateDbContext();
+        var execution = Assert.Single(await db.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("Running", execution.State);
+        Assert.NotNull(execution.WorkerIncarnation);
+        Assert.NotNull(execution.WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution").ToArrayAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task FreshExecutionCancellationOrExitAfterCommitIsRecovered(string provider)
+    {
+        foreach (var cancel in new[] { true, false })
+        {
+            using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+            var pair = fixture.Journal();
+            var context = Context();
+            var worker = new FakeWorker();
+            await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+                (_, _) => Task.FromResult<IWorkerProcess>(worker));
+            var status = await supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            fixture.CommitFailure.OnCommitted = () => { if (cancel) cancellation.Cancel(); else worker.Exit(); };
+            try
+            {
+                if (cancel)
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => supervisor.BeginFencedExecutionAsync(context.FlowId, status.Generation!, new() { Id = context.FlowId }, context, pair.Journal, cancellation.Token));
+                else
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.BeginFencedExecutionAsync(context.FlowId, status.Generation!, new() { Id = context.FlowId }, context, pair.Journal, cancellation.Token));
+            }
+            finally { fixture.CommitFailure.OnCommitted = null; }
+            Assert.True(worker.HasExited);
+            Assert.Equal("Backoff", Assert.Single(supervisor.GetStatuses()).State);
+            using var db = fixture.Factory.CreateDbContext();
+            var execution = Assert.Single(await db.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+            Assert.Equal("Held", execution.State);
+            Assert.Null(execution.WorkerAssignment);
+            Assert.Null(execution.WorkerIncarnation);
+            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(TestContext.Current.CancellationToken));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task StopDrainsAndReconcilesOnlyTheAssignedExecution(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);

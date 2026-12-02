@@ -21,16 +21,14 @@ public sealed class WorkerJournalChannelIntegrationTests
         var pair = fixture.Journal();
         var orders = Context("orders", "run-1");
         var invoices = Context("invoices", "run-2");
-        await pair.Journal.BeginAsync(new() { Id = orders.FlowId }, orders, TestContext.Current.CancellationToken);
-        await pair.Journal.BeginAsync(new() { Id = invoices.FlowId }, invoices, TestContext.Current.CancellationToken);
         var workers = new Dictionary<string, WorkerProcess>();
         await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
             async (flow, token) => workers[flow] = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var first = await supervisor.EnsureStartedAsync(orders.FlowId, timeout.Token);
         var second = await supervisor.EnsureStartedAsync(invoices.FlowId, timeout.Token);
-        var session = await supervisor.AssignFencedJournalAsync(orders.FlowId, first.Generation!, orders.ExecutionId, pair.Journal, timeout.Token);
-        var other = await supervisor.AssignFencedJournalAsync(invoices.FlowId, second.Generation!, invoices.ExecutionId, pair.Journal, timeout.Token);
+        var session = await supervisor.BeginFencedExecutionAsync(orders.FlowId, first.Generation!, new() { Id = orders.FlowId }, orders, pair.Journal, timeout.Token);
+        var other = await supervisor.BeginFencedExecutionAsync(invoices.FlowId, second.Generation!, new() { Id = invoices.FlowId }, invoices, pair.Journal, timeout.Token);
         await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.ConnectFencedJournalAsync(orders.FlowId, second.Generation!, session, timeout.Token));
         await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.ConnectFencedJournalAsync(orders.FlowId, first.Generation!, other, timeout.Token));
         await supervisor.ConnectFencedJournalAsync(orders.FlowId, first.Generation!, session, timeout.Token);
@@ -53,6 +51,45 @@ public sealed class WorkerJournalChannelIntegrationTests
         Assert.Contains(events, row => row.Stage == "fetch:invoices");
         Assert.Contains(events, row => row.Stage == "fetch:still-running");
         Assert.Single(events, row => row.Stage == "recovery");
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task RealWorkerRunsDiagnosticStageAfterFencedRetryAdmission(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-1");
+        var pipeline = new PipelineDefinition { Id = context.FlowId, Enabled = true };
+        var retry = new FlowRetryState { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "parse:records",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 1 };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        await pair.Journal.StageAsync(context, retry.StageId, "Failed", null, null, TestContext.Current.CancellationToken);
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(context, "Retrying", null, TestContext.Current.CancellationToken);
+        WorkerProcess? worker = null;
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+        var session = await supervisor.ResumeFencedExecutionAsync(context.FlowId, status.Generation!, retry, false, pair.Journal, timeout.Token);
+        await supervisor.ConnectFencedJournalAsync(context.FlowId, status.Generation!, session, timeout.Token);
+        var bytes = System.Text.Encoding.UTF8.GetBytes("{\"status\":\"ready\"}");
+        var envelope = new Mulse.WorkerProtocol.WorkerBatchEnvelope(
+            [new Mulse.WorkerProtocol.WorkerPayloadDescriptor("record.txt", "text/plain", bytes.Length, new Dictionary<string, string>())]);
+        await using var input = new MemoryStream(bytes, writable: false);
+        await using var output = new MemoryStream();
+        await worker!.InvokeParseStageAsync(context.ExecutionId, context.StartedAt, retry.StageId, "json-parse",
+            new Dictionary<string, string>(), envelope, [input], [output], timeout.Token);
+        Assert.Equal("{\"status\":\"ready\"}", System.Text.Encoding.UTF8.GetString(output.ToArray()));
+        await worker.FinishJournalAsync("Completed", "done", timeout.Token);
+        await supervisor.StopAsync(context.FlowId, timeout.Token);
+        using var db = fixture.Factory.CreateDbContext();
+        var execution = await db.Executions.SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("Completed", execution.State);
+        Assert.Null(execution.WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == retry.StageId && row.State == "Succeeded").ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.Single(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
     }
 
     [Theory]

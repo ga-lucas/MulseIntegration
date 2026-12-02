@@ -8,6 +8,72 @@ public sealed class WorkerAssignmentJournalTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task FreshExecutionAndAssignmentAreAtomicAndBlockDuplicateAdmission(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-1");
+        var incarnation = Guid.NewGuid();
+        var pipeline = new PipelineDefinition { Id = context.FlowId };
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.BeginAndAssignWorkerAsync(new() { Id = "other" }, context, incarnation, TestContext.Current.CancellationToken));
+        fixture.Failure.OnExecutionEventWrite = _ => Task.FromException(new IOException("Simulated execution write failure."));
+        try
+        {
+            await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.BeginAndAssignWorkerAsync(pipeline, context, incarnation, TestContext.Current.CancellationToken));
+        }
+        finally { fixture.Failure.OnExecutionEventWrite = null; }
+        using (var afterFailure = fixture.Factory.CreateDbContext())
+        {
+            Assert.Empty(await afterFailure.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+            Assert.Empty(await afterFailure.ExecutionEvents.ToArrayAsync(TestContext.Current.CancellationToken));
+        }
+
+        var assignment = await pair.Journal.BeginAndAssignWorkerAsync(pipeline, context, incarnation, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.BeginAndAssignWorkerAsync(pipeline, context, incarnation, TestContext.Current.CancellationToken));
+        var second = Context("ORDERS", "run-2");
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.BeginAndAssignWorkerAsync(new() { Id = second.FlowId }, second, Guid.NewGuid(), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.StageAsync(context, "fetch:host", "Started", null, null, TestContext.Current.CancellationToken));
+        await pair.Journal.StageForWorkerAsync(context, "fetch:worker", "Started", null, null, incarnation, assignment, TestContext.Current.CancellationToken);
+        using var db = fixture.Factory.CreateDbContext();
+        var execution = Assert.Single(await db.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("Running", execution.State);
+        Assert.Equal(incarnation, execution.WorkerIncarnation);
+        Assert.Equal(assignment, execution.WorkerAssignment);
+        var events = await db.ExecutionEvents.ToArrayAsync(TestContext.Current.CancellationToken);
+        Assert.Single(events, row => row.Stage == "execution" && row.State == "Running");
+        Assert.Single(events, row => row.Stage == "fetch:worker");
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task ConcurrentFreshExecutionsAdmitOnlyOnePerFlow(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var journal = fixture.Journal().Journal;
+        async Task<bool> TryBegin(string executionId)
+        {
+            var context = Context("orders", executionId);
+            try
+            {
+                await journal.BeginAndAssignWorkerAsync(new() { Id = context.FlowId }, context, Guid.NewGuid(), TestContext.Current.CancellationToken);
+                return true;
+            }
+            catch (FlowDurabilityException exception)
+            {
+                Assert.Contains("active execution", exception.Message);
+                return false;
+            }
+        }
+        var results = await Task.WhenAll(TryBegin("one"), TryBegin("two"));
+        Assert.Single(results, admitted => admitted);
+        using var db = fixture.Factory.CreateDbContext();
+        var execution = Assert.Single(await db.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.NotNull(execution.WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.ToArrayAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task AssignmentsAreExclusivePersistedAndRequireMatchingOwnerToRevoke(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);

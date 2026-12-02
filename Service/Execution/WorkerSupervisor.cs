@@ -183,8 +183,35 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         finally { ReleaseReference(entry); }
     }
 
-    public async Task<WorkerJournalSession> AssignFencedJournalAsync(string flowId, string generation, string executionId,
+    public Task<WorkerJournalSession> AssignFencedJournalAsync(string flowId, string generation, string executionId,
         FlowJournal journal, CancellationToken cancellationToken)
+        => AssignFencedJournalCoreAsync(flowId, generation, executionId, journal,
+            token => journal.AssignWorkerAsync(flowId, executionId, _incarnation, token), cancellationToken);
+
+    public Task<WorkerJournalSession> BeginFencedExecutionAsync(string flowId, string generation, PipelineDefinition pipeline,
+        FlowExecutionContext context, FlowJournal journal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ArgumentNullException.ThrowIfNull(context);
+        if (string.IsNullOrWhiteSpace(flowId) || !flowId.Equals(context.FlowId, StringComparison.OrdinalIgnoreCase)
+            || !flowId.Equals(pipeline.Id, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The worker, execution and pipeline must belong to the same flow.", nameof(flowId));
+        return AssignFencedJournalCoreAsync(flowId, generation, context.ExecutionId, journal,
+            token => journal.BeginAndAssignWorkerAsync(pipeline, context, _incarnation, token), cancellationToken);
+    }
+
+    public Task<WorkerJournalSession> ResumeFencedExecutionAsync(string flowId, string generation, FlowRetryState retry,
+        bool replaySafeAvailable, FlowJournal journal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retry);
+        if (string.IsNullOrWhiteSpace(flowId) || !flowId.Equals(retry.FlowId, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The worker and retry must belong to the same flow.", nameof(flowId));
+        return AssignFencedJournalCoreAsync(flowId, generation, retry.ExecutionId, journal,
+            token => journal.ResumeAndAssignWorkerAsync(retry, replaySafeAvailable, _incarnation, token), cancellationToken);
+    }
+
+    private async Task<WorkerJournalSession> AssignFencedJournalCoreAsync(string flowId, string generation, string executionId,
+        FlowJournal journal, Func<CancellationToken, Task<Guid>> assign, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(journal);
         if (string.IsNullOrWhiteSpace(executionId) || executionId.Length > 256)
@@ -216,7 +243,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                 Guid assignment;
                 try
                 {
-                    assignment = await journal.AssignWorkerAsync(entry.FlowId, executionId, _incarnation, cancellationToken).ConfigureAwait(false);
+                    assignment = await assign(cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
