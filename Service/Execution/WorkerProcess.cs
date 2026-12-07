@@ -457,6 +457,44 @@ internal sealed class WorkerProcess : IWorkerProcess
         finally { _requests.Release(); }
     }
 
+    internal async Task<int> ResumeParseRetryAsync(string executionId, string stage, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stage);
+        await _requests.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failed || _journalTask is null) throw new InvalidOperationException("The worker journal is not connected.");
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            try
+            {
+                var id = Guid.NewGuid().ToString("N");
+                await Wire.WriteAsync(_pipe, new("resume-parse-retry", Wire.Version, FlowId: _flowId, Generation: _generation,
+                    RequestId: id, ExecutionId: executionId, Stage: stage), request.Token).ConfigureAwait(false);
+                var reply = await Wire.ReadAsync(_pipe, request.Token).ConfigureAwait(false);
+                if (reply.Version != Wire.Version || reply.FlowId != _flowId || reply.Generation != _generation
+                    || reply.RequestId != id || reply.Stage != stage)
+                    throw new InvalidDataException("Worker returned an invalid retry response.");
+                if (reply.Type == "retry-held" && reply.State is null)
+                    throw new WorkerStageException("The resumed parse rejected its saved input; the execution is held.");
+                if (reply.Type != "retry-checkpointed" || !int.TryParse(reply.State, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var count) || count < 0)
+                    throw new InvalidDataException("Worker returned an invalid retry result.");
+                return count;
+            }
+            catch (WorkerStageException) { throw; }
+            catch
+            {
+                _failed = true;
+                await _pipe.DisposeAsync().ConfigureAwait(false);
+                await TerminateTrackedProcessAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally { _requests.Release(); }
+    }
+
     internal async Task FinishJournalAsync(string state, string? detail, CancellationToken cancellationToken)
     {
         if (state is not ("Completed" or "Retrying" or "Suspended" or "Held" or "Failed"))

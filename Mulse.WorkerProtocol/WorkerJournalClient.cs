@@ -126,6 +126,104 @@ public sealed class WorkerJournalClient : IAsyncDisposable
         finally { _gate.Release(); }
     }
 
+    public Task UpsertRetryAsync(string stage, string retryJson, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(retryJson);
+        return MutateRetryAsync("retry-upsert", stage, retryJson, cancellationToken);
+    }
+
+    public Task DeleteRetryAsync(string stage, CancellationToken cancellationToken)
+        => MutateRetryAsync("retry-delete", stage, null, cancellationToken);
+
+    public Task DeleteAllRetriesAsync(CancellationToken cancellationToken)
+        => MutateRetryAsync("retry-delete-all", null, null, cancellationToken);
+
+    public async Task<string> ReadRetryAsync(string stage, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(stage) || stage.Length > 1024) throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stage));
+        if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) throw new InvalidOperationException("A worker journal request is already in progress.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failed) throw new InvalidOperationException("The worker journal connection has failed; inspect persisted state before recovery.");
+            if (_finished) throw new InvalidOperationException("The worker execution has already been finished.");
+            if (_sequence == long.MaxValue) throw new InvalidOperationException("The worker journal request sequence is exhausted.");
+            var completed = false;
+            try
+            {
+                var sequence = ++_sequence;
+                await WorkerJournalProtocol.WriteAsync(_stream, new("retry-read", WorkerJournalProtocol.Version, sequence,
+                    FlowId: _flowId, ExecutionId: _executionId, Generation: _generation, Stage: stage), cancellationToken).ConfigureAwait(false);
+                var response = await WorkerJournalProtocol.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+                if (response != new WorkerJournalMessage("retry-data", WorkerJournalProtocol.Version, sequence))
+                    throw new InvalidDataException("Invalid worker retry response.");
+                await using var payload = new MemoryStream();
+                await WorkerPayloadTransfer.ReadAsync(_stream, payload, cancellationToken).ConfigureAwait(false);
+                var json = new System.Text.UTF8Encoding(false, true).GetString(payload.GetBuffer(), 0, checked((int)payload.Length));
+                completed = true;
+                return json;
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    _failed = true;
+                    await _stream.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task MutateRetryAsync(string type, string? stage, string? retryJson, CancellationToken cancellationToken)
+    {
+        if (type != "retry-delete-all" && (string.IsNullOrWhiteSpace(stage) || stage.Length > 1024))
+            throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stage));
+        var encoding = new System.Text.UTF8Encoding(false, true);
+        if (retryJson is not null && encoding.GetByteCount(retryJson) > WorkerPayloadTransfer.MaxPayloadBytes)
+            throw new InvalidDataException("Worker continuation exceeds its transfer limit; no request was sent.");
+        var retryBytes = retryJson is null ? null : encoding.GetBytes(retryJson);
+        if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) throw new InvalidOperationException("A worker journal request is already in progress.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failed) throw new InvalidOperationException("The worker journal connection has failed; inspect persisted state before recovery.");
+            if (_finished) throw new InvalidOperationException("The worker execution has already been finished.");
+            if (_sequence == long.MaxValue) throw new InvalidOperationException("The worker journal request sequence is exhausted.");
+            var sequence = _sequence + 1;
+            var payload = WorkerJournalProtocol.PreparePayload(new(type, WorkerJournalProtocol.Version, sequence,
+                FlowId: _flowId, ExecutionId: _executionId, Generation: _generation, Stage: stage));
+            var completed = false;
+            try
+            {
+                _sequence = sequence;
+                await WorkerJournalProtocol.WritePayloadAsync(_stream, payload, cancellationToken).ConfigureAwait(false);
+                if (retryBytes is not null)
+                {
+                    await using var source = new MemoryStream(retryBytes, writable: false);
+                    await WorkerPayloadTransfer.WriteAsync(_stream, source, retryBytes.Length, cancellationToken).ConfigureAwait(false);
+                }
+                var response = await WorkerJournalProtocol.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+                if (response != new WorkerJournalMessage("ok", WorkerJournalProtocol.Version, sequence))
+                    throw new InvalidDataException("Invalid worker journal response.");
+                completed = true;
+            }
+            catch (Exception exception) when (exception is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                throw new IOException("Worker retry request outcome is unknown; inspect persisted state before recovery. The request was not retried.", exception);
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    _failed = true;
+                    await _stream.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);

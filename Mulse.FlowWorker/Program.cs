@@ -83,6 +83,17 @@ public static class Program
                         await journal.FinishAsync(message.State, message.Detail, CancellationToken.None).ConfigureAwait(false);
                         responseType = "journal-finished";
                     }
+                    else if (message.Type == "resume-parse-retry")
+                    {
+                        if (journal is null || message.FlowId != initialization.FlowId || string.IsNullOrWhiteSpace(message.ExecutionId)
+                            || string.IsNullOrWhiteSpace(message.Stage))
+                            throw new InvalidDataException("Invalid worker retry request.");
+                        var count = await WorkerParseRetry.RunAsync(journal, initialization.FlowId, message.ExecutionId, message.Stage, CancellationToken.None).ConfigureAwait(false);
+                        await Wire.WriteAsync(pipe, new(count is null ? "retry-held" : "retry-checkpointed", Wire.Version,
+                            FlowId: initialization.FlowId, Generation: generation, RequestId: message.RequestId,
+                            Stage: message.Stage, State: count?.ToString(System.Globalization.CultureInfo.InvariantCulture)), CancellationToken.None).ConfigureAwait(false);
+                        responseType = null;
+                    }
                     else if (message.Type == "invoke-parse-stage")
                     {
                         if (message.FlowId != initialization.FlowId || message.Stage is null

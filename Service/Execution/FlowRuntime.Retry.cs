@@ -70,15 +70,8 @@ public sealed partial class FlowRuntime
             if (journal is not null && retryState.SourceCompletion is null)
                 await journal.ValidateStageResumeAsync(retryState,
                     await IsReplaySafeStageAsync(pipeline, retryState.StageId, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
-            var context = new FlowExecutionContext(pipeline.Id, retryState.ExecutionId, retryState.ExecutionStartedAt)
-            {
-                PendingSourceReceipts = await orchestrationStateStore.GetPendingSourceReceiptsAsync(pipeline.Id, cancellationToken).ConfigureAwait(false)
-            };
-            foreach (var receipt in retryState.SourceReceipts) context.RegisterSourceReceipt(receipt);
-            foreach (var failure in retryState.DeliveryFailures) context.RecordDeliveryFailure(failure);
-            context.CaptureResponse(RestoreBatch(retryState.Responses));
-            if (retryState.CheckpointFlowId is { } checkpointFlow && retryState.CheckpointCorrelationKey is { } checkpointKey)
-                context.MarkCheckpointForCompletion(checkpointFlow, checkpointKey);
+            var context = FlowRetryContext.Restore(retryState, pipeline.Id,
+                await orchestrationStateStore.GetPendingSourceReceiptsAsync(pipeline.Id, cancellationToken).ConfigureAwait(false));
             var committedAtomicDeliveries = new List<FlowRetryCommittedDelivery>(retryState.CommittedAtomicDeliveries);
             var inputBatch = RestoreBatch(retryState.InputPayloads);
 

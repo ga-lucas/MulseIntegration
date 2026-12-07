@@ -24,4 +24,7 @@ public sealed record WorkspaceDocument(WorkspaceDocumentKind Kind, string Key, s
 
 public sealed record WorkspaceDatabaseState(string PluginDirectoriesJson, IReadOnlyList<WorkspaceDocument> Documents, bool MaintenanceRequested = false);
 
+public sealed record WorkerRetryFence(string FlowKey, string ExecutionKey, Guid Incarnation, Guid Assignment,
+    string? DefinitionJson = null, long? StartedUtcTicks = null);
+
 public sealed record WorkspaceDatabaseSnapshot(WorkspaceDatabaseState State, bool Encrypted, string? KeyId);

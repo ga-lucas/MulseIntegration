@@ -10,6 +10,7 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         if (args is ["journal-client", _, _, _, _]) return await RunJournalClientAsync(args[1], args[2], args[3], args[4]);
+        if (args is ["journal-retry-read", _, _, _, _, _]) return await RunRetryReadAsync(args[1], args[2], args[3], args[4], args[5]);
         if (args.Length == 1) return await RunUnresponsiveWorkerAsync(args[0]);
         if (args.Length != 2)
         {
@@ -38,6 +39,18 @@ public static class Program
             return 0;
         }
         finally { await pipe.DisposeAsync(); }
+    }
+
+    private static async Task<int> RunRetryReadAsync(string pipeName, string flowId, string executionId, string generation, string stage)
+    {
+        var token = await Console.In.ReadLineAsync() ?? throw new InvalidDataException("Missing journal credential.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await pipe.ConnectAsync(timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(pipe, token, flowId, executionId, generation, timeout.Token);
+        var json = await client.ReadRetryAsync(stage, timeout.Token);
+        Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json))));
+        return 0;
     }
 
     private static async Task<int> RunUnresponsiveWorkerAsync(string pipeName)

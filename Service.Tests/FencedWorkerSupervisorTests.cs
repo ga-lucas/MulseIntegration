@@ -327,8 +327,10 @@ public sealed class FencedWorkerSupervisorTests
         var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, TestContext.Current.CancellationToken);
         const string stage = "delivery:0:deliver:0";
         await session.PrepareDeliveryIntentAsync(status.Generation!, context, stage, new() { Deliver = new() { Module = "deliver" } }, Batch("input"), TestContext.Current.CancellationToken);
+        await session.DeliveryStateAsync(status.Generation!, context, stage, "InFlight", TestContext.Current.CancellationToken);
         await session.DeliveryStateAsync(status.Generation!, context, stage, "Unknown", TestContext.Current.CancellationToken);
-        await session.FinishAsync(status.Generation!, context, "Completed", null, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => session.FinishAsync(status.Generation!, context, "Completed", null, TestContext.Current.CancellationToken));
+        await session.FinishAsync(status.Generation!, context, "Failed", null, TestContext.Current.CancellationToken);
         await supervisor.StopAsync(context.FlowId, TestContext.Current.CancellationToken);
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal("Held", (await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);

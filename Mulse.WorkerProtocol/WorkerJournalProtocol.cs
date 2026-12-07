@@ -15,19 +15,28 @@ public sealed record WorkerJournalMessage(
     string? Stage = null,
     string? State = null,
     string? Detail = null,
-    bool ReplaySafe = false);
+    bool ReplaySafe = false,
+    string? RetryJson = null);
 
 public static class WorkerJournalProtocol
 {
-    public const int Version = 1;
+    public const int Version = 3;
     public const int MaxFrameBytes = 64 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
-    public static async Task WriteAsync(Stream stream, WorkerJournalMessage message, CancellationToken cancellationToken)
+    public static Task WriteAsync(Stream stream, WorkerJournalMessage message, CancellationToken cancellationToken)
+        => WritePayloadAsync(stream, PreparePayload(message), cancellationToken);
+
+    internal static byte[] PreparePayload(WorkerJournalMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
         var payload = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
-        if (payload.Length > MaxFrameBytes) throw new InvalidDataException("Worker journal frame exceeds its size limit.");
+        if (payload.Length > MaxFrameBytes) throw new InvalidDataException("Worker journal frame exceeds its size limit; no request was sent.");
+        return payload;
+    }
+
+    internal static async Task WritePayloadAsync(Stream stream, byte[] payload, CancellationToken cancellationToken)
+    {
         var header = new byte[sizeof(int)];
         BinaryPrimitives.WriteInt32BigEndian(header, payload.Length);
         await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);

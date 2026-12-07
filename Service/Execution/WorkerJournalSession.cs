@@ -77,6 +77,12 @@ internal sealed class WorkerJournalSession
     public Task CompleteAsync(string generation, string channel, FlowExecutionContext context, bool succeeded, CancellationToken cancellationToken)
         => InvokeAsync(generation, context.FlowId, context.ExecutionId, () => FencedJournal().CompleteAsync(context, channel, succeeded, cancellationToken), cancellationToken);
 
+    public Task MutateRetryAsync(string generation, string flowId, string executionId, string? stageId, FlowRetryState? retry, CancellationToken cancellationToken)
+        => InvokeAsync(generation, flowId, executionId, () => FencedJournal().MutateRetryAsync(flowId, executionId, stageId, retry, cancellationToken), cancellationToken);
+
+    public Task<string> ReadRetryAsync(string generation, string flowId, string executionId, string stageId, CancellationToken cancellationToken)
+        => InvokeAsync(generation, flowId, executionId, () => FencedJournal().ReadRetryAsync(flowId, executionId, stageId, cancellationToken), cancellationToken);
+
     private FencedWorkerExecutionJournal FencedJournal()
         => _journal as FencedWorkerExecutionJournal
             ?? throw new InvalidOperationException("Execution-bound inbox operations require a persisted worker assignment.");

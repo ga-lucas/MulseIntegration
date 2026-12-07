@@ -8,9 +8,9 @@ public sealed class WorkerRetryAdmissionTests
     private static WorkerSupervisorOptions Options() => new(2, 8, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1),
         TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2));
 
-    private static async Task<(RuntimeConfigurationStore Store, FlowJournal Journal, FlowExecutionContext Context, FlowRetryState Retry)> PrepareAsync(WorkspacePersistenceTests.DatabaseFixture fixture, bool replaySafe = false, string stageState = "Failed")
+    private static async Task<(RuntimeConfigurationStore Store, FlowJournal Journal, FlowExecutionContext Context, FlowRetryState Retry)> PrepareAsync(WorkspacePersistenceTests.DatabaseFixture fixture, bool replaySafe = false, string stageState = "Failed", bool encrypted = false)
     {
-        var pair = fixture.Journal();
+        var pair = fixture.Journal(encrypted: encrypted);
         var context = new FlowExecutionContext("orders", "run-1", DateTimeOffset.UtcNow);
         var pipeline = new PipelineDefinition { Id = context.FlowId, Enabled = true };
         var retry = new FlowRetryState { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "parse:source",
@@ -44,6 +44,20 @@ public sealed class WorkerRetryAdmissionTests
         Assert.Equal(assignment, execution.WorkerAssignment);
         Assert.Single(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, await db.ExecutionEvents.CountAsync(row => row.Stage == "execution" && row.State == "Running", TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task EncryptedContinuationCanBeAdmitted(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var prepared = await PrepareAsync(fixture, encrypted: true);
+        var incarnation = Guid.NewGuid();
+        var assignment = await prepared.Journal.ResumeAndAssignWorkerAsync(prepared.Retry, false, incarnation, TestContext.Current.CancellationToken);
+        using var db = fixture.Factory.CreateDbContext();
+        var execution = Assert.Single(await db.Executions.ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(incarnation, execution.WorkerIncarnation);
+        Assert.Equal(assignment, execution.WorkerAssignment);
     }
 
     [Theory]

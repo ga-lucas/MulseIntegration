@@ -48,4 +48,10 @@ internal sealed class FencedWorkerExecutionJournal : IFlowExecutionJournal
 
     public Task CompleteAsync(FlowExecutionContext context, string channel, bool succeeded, CancellationToken cancellationToken)
         => _journal.CompleteForWorkerAsync(context, channel, succeeded, _incarnation, _assignment, cancellationToken);
+
+    public Task MutateRetryAsync(string flowId, string executionId, string? stageId, FlowRetryState? retry, CancellationToken cancellationToken)
+        => _journal.MutateRetryForWorkerAsync(flowId, executionId, stageId, retry, _incarnation, _assignment, cancellationToken);
+
+    public Task<string> ReadRetryAsync(string flowId, string executionId, string stageId, CancellationToken cancellationToken)
+        => _journal.ReadRetryForWorkerAsync(flowId, executionId, stageId, _incarnation, _assignment, cancellationToken);
 }

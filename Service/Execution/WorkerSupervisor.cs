@@ -200,6 +200,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
             token => journal.BeginAndAssignWorkerAsync(pipeline, context, _incarnation, token), cancellationToken);
     }
 
+    // The host must pin the retry's module generation and check its replay-safe capability before admission.
     public Task<WorkerJournalSession> ResumeFencedExecutionAsync(string flowId, string generation, FlowRetryState retry,
         bool replaySafeAvailable, FlowJournal journal, CancellationToken cancellationToken)
     {
@@ -208,6 +209,13 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
             throw new ArgumentException("The worker and retry must belong to the same flow.", nameof(flowId));
         return AssignFencedJournalCoreAsync(flowId, generation, retry.ExecutionId, journal,
             token => journal.ResumeAndAssignWorkerAsync(retry, replaySafeAvailable, _incarnation, token), cancellationToken);
+    }
+
+    public Task<WorkerJournalSession> ResumeParseRetryAsync(string flowId, string generation, FlowRetryState retry,
+        bool replaySafeAvailable, FlowJournal journal, CancellationToken cancellationToken)
+    {
+        WorkerParseRetryAdmission.Validate(retry);
+        return ResumeFencedExecutionAsync(flowId, generation, retry, replaySafeAvailable, journal, cancellationToken);
     }
 
     private async Task<WorkerJournalSession> AssignFencedJournalCoreAsync(string flowId, string generation, string executionId,

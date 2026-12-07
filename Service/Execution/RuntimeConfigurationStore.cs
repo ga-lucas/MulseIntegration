@@ -383,6 +383,38 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         }
     }
 
+    internal async Task MutateWorkerRetryAsync(string flowId, string executionId, string? stageId, FlowRetryState? retry,
+        Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        if (_database is null) throw new InvalidOperationException("Worker retry operations require database-backed state.");
+        if (string.IsNullOrWhiteSpace(flowId) || flowId.Length > 256 || string.IsNullOrWhiteSpace(executionId) || executionId.Length > 256)
+            throw new ArgumentException("Valid flow and execution IDs are required.");
+        if (stageId is not null && (string.IsNullOrWhiteSpace(stageId) || stageId.Length > 1024))
+            throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stageId));
+        if (retry is not null && (stageId is null || !flowId.Equals(retry.FlowId, StringComparison.OrdinalIgnoreCase)
+            || !executionId.Equals(retry.ExecutionId, StringComparison.OrdinalIgnoreCase) || stageId != retry.StageId
+            || retry.PipelineSnapshot is null || !flowId.Equals(retry.PipelineSnapshot.Id, StringComparison.OrdinalIgnoreCase)
+            || stageId.Equals("source-outcome", StringComparison.OrdinalIgnoreCase)
+            || retry.ReplaySafeStage || retry.SourceCompletion is not null))
+            throw new InvalidOperationException("The worker continuation has invalid ownership or unsupported replay or source-outcome state.");
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _ownership?.EnsureAvailable();
+            var updated = Clone(_state);
+            updated.PendingRetries.RemoveAll(candidate => candidate.FlowId.Equals(flowId, StringComparison.OrdinalIgnoreCase)
+                && candidate.ExecutionId.Equals(executionId, StringComparison.OrdinalIgnoreCase)
+                && (stageId is null || candidate.StageId.Equals(stageId, StringComparison.OrdinalIgnoreCase)));
+            if (retry is not null) updated.PendingRetries.Add(Clone(retry));
+            var fence = new WorkerRetryFence(WorkspaceDocument.Identity(flowId), WorkspaceDocument.Identity(executionId), incarnation, assignment,
+                retry is null ? null : JsonSerializer.Serialize(retry.PipelineSnapshot, SerializerOptions), retry?.ExecutionStartedAt.UtcTicks);
+            await _database.SaveWorkerRetryAsync(RuntimeDatabaseMapping.ToDatabase(updated),
+                _protector is AesGcmRuntimeStatePayloadProtector, fence, cancellationToken).ConfigureAwait(false);
+            _state = updated;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<RuntimeMulseState> UpsertRetryStateAsync(FlowRetryState retryState, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

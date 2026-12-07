@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mulse.WorkerProtocol;
 
 namespace Service.Execution;
@@ -9,6 +11,11 @@ internal sealed class WorkerJournalRpcServer
 {
     private readonly WorkerJournalSession _session;
     private readonly byte[] _token;
+    private static readonly JsonSerializerOptions RetryJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter() }
+    };
     private int _started;
 
     public WorkerJournalRpcServer(WorkerJournalSession session, string token)
@@ -30,7 +37,7 @@ internal sealed class WorkerJournalRpcServer
         if (hello.Type != "hello" || hello.Version != WorkerJournalProtocol.Version || hello.Sequence != 0
             || hello.Token is null || hello.Token.Length != 64
             || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(hello.Token), _token)
-            || !ValidIdentity(hello) || hello.Stage is not null || hello.State is not null || hello.Detail is not null || hello.ReplaySafe)
+            || !ValidIdentity(hello) || hello.Stage is not null || hello.State is not null || hello.Detail is not null || hello.ReplaySafe || hello.RetryJson is not null)
             throw new InvalidDataException("Invalid worker journal authentication message.");
         await _session.EnsureAvailableAsync(hello.Generation!, hello.FlowId!, hello.ExecutionId!, cancellationToken).ConfigureAwait(false);
         await WorkerJournalProtocol.WriteAsync(stream, new("ready", WorkerJournalProtocol.Version, 0), cancellationToken).ConfigureAwait(false);
@@ -40,7 +47,7 @@ internal sealed class WorkerJournalRpcServer
         {
             var request = await WorkerJournalProtocol.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
             if (sequence == long.MaxValue || request.Sequence != sequence + 1 || request.Version != WorkerJournalProtocol.Version
-                || request.Type is not ("stage" or "finish") || request.Token is not null || !ValidIdentity(request)
+                || request.Type is not ("stage" or "finish" or "retry-upsert" or "retry-delete" or "retry-delete-all" or "retry-read") || request.Token is not null || !ValidIdentity(request)
                 || request.ReplaySafe || request.Detail is { Length: > 4096 })
                 throw new InvalidDataException("Invalid or out-of-sequence worker journal request.");
             if (finished) throw new InvalidDataException("The worker execution is already finished.");
@@ -48,18 +55,48 @@ internal sealed class WorkerJournalRpcServer
             var context = new FlowExecutionContext(request.FlowId!, request.ExecutionId!, DateTimeOffset.UtcNow);
             if (request.Type == "stage")
             {
-                if (string.IsNullOrWhiteSpace(request.Stage) || request.Stage.Length > 1024
+                if (string.IsNullOrWhiteSpace(request.Stage) || request.Stage.Length > 1024 || request.RetryJson is not null
                     || request.State is not ("Started" or "Succeeded" or "Failed"))
                     throw new InvalidDataException("Invalid worker stage request.");
                 await _session.StageAsync(request.Generation!, context, request.Stage, request.State, null, request.Detail,
                     cancellationToken).ConfigureAwait(false);
             }
-            else
+            else if (request.Type == "finish")
             {
-                if (request.Stage is not null || request.State is not ("Completed" or "Retrying" or "Suspended" or "Held" or "Failed"))
+                if (request.Stage is not null || request.RetryJson is not null || request.State is not ("Completed" or "Retrying" or "Suspended" or "Held" or "Failed"))
                     throw new InvalidDataException("Invalid worker finish request.");
                 await _session.FinishAsync(request.Generation!, context, request.State, request.Detail, cancellationToken).ConfigureAwait(false);
                 finished = true;
+            }
+            else
+            {
+                if (request.State is not null || request.Detail is not null || request.RetryJson is not null
+                    || (request.Type == "retry-delete-all" ? request.Stage is not null : string.IsNullOrWhiteSpace(request.Stage) || request.Stage.Length > 1024))
+                    throw new InvalidDataException("Invalid worker retry request.");
+                if (request.Type == "retry-read")
+                {
+                    var json = await _session.ReadRetryAsync(request.Generation!, request.FlowId!, request.ExecutionId!, request.Stage!, cancellationToken).ConfigureAwait(false);
+                    if (Encoding.UTF8.GetByteCount(json) > WorkerPayloadTransfer.MaxPayloadBytes)
+                        throw new InvalidDataException("The saved worker continuation exceeds the transfer limit.");
+                    var payload = Encoding.UTF8.GetBytes(json);
+                    await using var source = new MemoryStream(payload, writable: false);
+                    await WorkerJournalProtocol.WriteAsync(stream, new("retry-data", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
+                    await WorkerPayloadTransfer.WriteAsync(stream, source, payload.Length, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                FlowRetryState? retry = null;
+                if (request.Type == "retry-upsert")
+                {
+                    await using var payload = new MemoryStream();
+                    await WorkerPayloadTransfer.ReadAsync(stream, payload, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        retry = JsonSerializer.Deserialize<FlowRetryState>(payload.GetBuffer().AsSpan(0, checked((int)payload.Length)), RetryJsonOptions)
+                            ?? throw new InvalidDataException("Worker retry state is empty.");
+                    }
+                    catch (JsonException exception) { throw new InvalidDataException("Worker retry state is invalid.", exception); }
+                }
+                await _session.MutateRetryAsync(request.Generation!, request.FlowId!, request.ExecutionId!, request.Stage, retry, cancellationToken).ConfigureAwait(false);
             }
             await WorkerJournalProtocol.WriteAsync(stream, new("ok", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
         }

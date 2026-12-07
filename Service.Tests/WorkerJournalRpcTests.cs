@@ -60,6 +60,273 @@ public sealed class WorkerJournalRpcTests
 
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task RetryRpcUpdatesDurableAndCachedStateAndFencesOtherWriters(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal(encrypted: true);
+        var context = Context();
+        var pipeline = new PipelineDefinition { Id = Flow, Enabled = true };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        var session = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, assignment), Flow, Execution, Generation);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var retry = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = "parse:source",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 1 };
+        var json = System.Text.Json.JsonSerializer.Serialize(retry, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        await client.UpsertRetryAsync(retry.StageId, json, timeout.Token);
+        Assert.Equal(1, Assert.Single(pair.Store.GetState().PendingRetries).AttemptsMade);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pair.Store.DeleteRetryStateAsync(Flow, Execution, retry.StageId, timeout.Token));
+        var replacement = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = retry.StageId,
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 2 };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pair.Store.UpsertRetryStateAsync(replacement, timeout.Token));
+        await pair.Store.SetConfigValueAsync("independent", "value", timeout.Token);
+        await client.DeleteRetryAsync(retry.StageId, timeout.Token);
+        Assert.Empty(pair.Store.GetState().PendingRetries);
+        await client.UpsertRetryAsync(retry.StageId, json, timeout.Token);
+        await client.DeleteAllRetriesAsync(timeout.Token);
+        Assert.Empty(pair.Store.GetState().PendingRetries);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        var restarted = fixture.Journal();
+        Assert.Empty(restarted.Store.GetState().PendingRetries);
+        Assert.Equal("value", restarted.Store.GetState().ConfigValues["independent"]);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task AssignedWorkerCanReadLargeEncryptedContinuationAndStaleWorkerCannot(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal(encrypted: true);
+        var context = Context();
+        var pipeline = new PipelineDefinition { Id = Flow, Enabled = true };
+        var retry = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = "parse:source",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 3, LastError = new string('x', 200_000) };
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        var session = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, assignment), Flow, Execution, Generation);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var json = await client.ReadRetryAsync(retry.StageId, timeout.Token);
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        {
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+        };
+        var result = System.Text.Json.JsonSerializer.Deserialize<FlowRetryState>(json, options);
+        Assert.NotNull(result);
+        Assert.Equal(retry.LastError, result.LastError);
+        Assert.Equal(retry.AttemptsMade, result.AttemptsMade);
+        Assert.Equal(retry.PipelineSnapshot.Id, result.PipelineSnapshot!.Id);
+        await client.DeleteRetryAsync(retry.StageId, timeout.Token);
+        await client.UpsertRetryAsync(retry.StageId, json, timeout.Token);
+        Assert.Equal(retry.LastError, Assert.Single(pair.Store.GetState().PendingRetries).LastError);
+        await pair.Journal.RevokeWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, timeout.Token);
+        await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, timeout.Token);
+        await Assert.ThrowsAnyAsync<IOException>(() => client.ReadRetryAsync(retry.StageId, timeout.Token));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => serving);
+        Assert.Single(pair.Store.GetState().PendingRetries);
+    }
+
+    [Fact]
+    public async Task OversizedRetryIsRejectedBeforeSendingAndConnectionRemainsUsable()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => client.UpsertRetryAsync("parse:source", new string('x', checked((int)WorkerPayloadTransfer.MaxPayloadBytes + 1)), timeout.Token));
+        Assert.Contains("no request was sent", error.Message);
+        await client.DeleteRetryAsync("missing", timeout.Token);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        Assert.Empty(pair.Store.GetState().PendingRetries);
+    }
+
+    [Fact]
+    public async Task CorruptRetryFrameCannotChangePersistedState()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        await using var client = clientPipe;
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await WorkerJournalProtocol.WriteAsync(client, new("hello", WorkerJournalProtocol.Version, 0, token, Flow, Execution, Generation), timeout.Token);
+        Assert.Equal("ready", (await WorkerJournalProtocol.ReadAsync(client, timeout.Token)).Type);
+        await WorkerJournalProtocol.WriteAsync(client, new("retry-upsert", WorkerJournalProtocol.Version, 1,
+            FlowId: Flow, ExecutionId: Execution, Generation: Generation, Stage: "parse:source"), timeout.Token);
+        await using var frame = new MemoryStream();
+        await using var data = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{}"));
+        await WorkerPayloadTransfer.WriteAsync(frame, data, data.Length, timeout.Token);
+        var corrupt = frame.ToArray();
+        corrupt[^1] ^= 0xFF;
+        await client.WriteAsync(corrupt, timeout.Token);
+        await client.FlushAsync(timeout.Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => serving);
+        Assert.Empty(pair.Store.GetState().PendingRetries);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.Retries.ToArrayAsync(timeout.Token));
+    }
+
+    [Theory]
+    [InlineData("definition")]
+    [InlineData("start")]
+    [InlineData("replay")]
+    [InlineData("source")]
+    [InlineData("source-stage")]
+    [InlineData("flow")]
+    [InlineData("execution")]
+    [InlineData("generation")]
+    public async Task InvalidRetryMutationIsRejectedWithoutChangingState(string variant)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var context = Context();
+        var pipeline = new PipelineDefinition { Id = Flow, Enabled = true };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        var session = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, assignment), Flow, Execution, Generation);
+        var stage = variant == "source-stage" ? "source-outcome" : "parse:source";
+        var retry = new FlowRetryState
+        {
+            FlowId = Flow, ExecutionId = Execution, StageId = stage,
+            PipelineSnapshot = variant == "definition" ? new PipelineDefinition { Id = Flow, Enabled = false } : pipeline,
+            ExecutionStartedAt = variant == "start" ? context.StartedAt.AddSeconds(1) : context.StartedAt,
+            ReplaySafeStage = variant == "replay", SourceCompletion = variant == "source" ? new FlowSourceCompletion() : null
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.MutateRetryAsync(
+            variant == "generation" ? "stale" : Generation, variant == "flow" ? "other" : Flow,
+            variant == "execution" ? "other" : Execution, stage, retry, TestContext.Current.CancellationToken));
+        Assert.Empty(pair.Store.GetState().PendingRetries);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task RetryWritesRollBackAndStaleAssignmentsCannotDelete(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context();
+        var pipeline = new PipelineDefinition { Id = Flow };
+        await pair.Store.UpsertRetryStateAsync(new FlowRetryState { FlowId = "other", ExecutionId = "other-run", StageId = "fetch:other" }, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        var session = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, assignment), Flow, Execution, Generation);
+        var retry = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = "parse:source", PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt };
+        fixture.Failure.OnRetryWrite = () => throw new IOException("Injected retry write failure.");
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => session.MutateRetryAsync(Generation, Flow, Execution, retry.StageId, retry, TestContext.Current.CancellationToken));
+        }
+        finally { fixture.Failure.OnRetryWrite = null; }
+        Assert.Equal("other-run", Assert.Single(pair.Store.GetState().PendingRetries).ExecutionId);
+        await session.MutateRetryAsync(Generation, Flow, Execution, retry.StageId, retry, TestContext.Current.CancellationToken);
+        await pair.Journal.RevokeWorkerAssignmentAsync(Flow, Execution, incarnation, assignment, TestContext.Current.CancellationToken);
+        var replacement = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.MutateRetryAsync(Generation, Flow, Execution, "missing", null, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.MutateRetryAsync(Generation, Flow, Execution, null, null, TestContext.Current.CancellationToken));
+        var current = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, replacement), Flow, Execution, Generation);
+        await current.MutateRetryAsync(Generation, Flow, Execution, null, null, TestContext.Current.CancellationToken);
+        Assert.Equal("other-run", Assert.Single(pair.Store.GetState().PendingRetries).ExecutionId);
+        Assert.Equal("other-run", Assert.Single(fixture.Journal().Store.GetState().PendingRetries).ExecutionId);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task LostRetryCommitReplyIsNotRetriedAndRequiresRestart(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal();
+        var context = Context();
+        var pipeline = new PipelineDefinition { Id = Flow };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        var incarnation = Guid.NewGuid();
+        var assignment = await pair.Journal.AssignWorkerAsync(Flow, Execution, incarnation, TestContext.Current.CancellationToken);
+        var session = new WorkerJournalSession(new FencedWorkerExecutionJournal(pair.Journal, incarnation, assignment), Flow, Execution, Generation);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        var retry = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = "parse:source", PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt };
+        var json = System.Text.Json.JsonSerializer.Serialize(retry, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        fixture.CommitFailure.OnCommitted = clientPipe.Dispose;
+        try
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() => client.UpsertRetryAsync(retry.StageId, json, timeout.Token));
+            Assert.Contains("outcome is unknown", failure.Message);
+        }
+        finally { fixture.CommitFailure.OnCommitted = null; }
+        await Assert.ThrowsAnyAsync<IOException>(() => serving);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.DeleteAllRetriesAsync(timeout.Token));
+        var restarted = fixture.Journal();
+        Assert.Equal(retry.StageId, Assert.Single(restarted.Store.GetState().PendingRetries).StageId);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task SeparateProcessReadsCompleteEncryptedContinuation(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal(encrypted: true);
+        var retry = new FlowRetryState { FlowId = Flow, ExecutionId = Execution, StageId = "parse:source", LastError = new string('x', 200_000) };
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        var json = Assert.Single(RuntimeDatabaseMapping.ToDatabase(pair.Store.GetState()).Documents, document => document.Kind == Mulse.Persistence.WorkspaceDocumentKind.Retry).Payload;
+        var expected = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        var name = "mulse-retry-process-" + Guid.NewGuid().ToString("N");
+        await using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
+            OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+        using var process = new Process { StartInfo = new ProcessStartInfo(dotnet) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true } };
+        foreach (var argument in new[] { typeof(Service.WorkerTestHost.Program).Assembly.Location, "journal-retry-read", name, Flow, Execution, Generation, retry.StageId })
+            process.StartInfo.ArgumentList.Add(argument);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.True(process.Start());
+        try
+        {
+            await process.StandardInput.WriteLineAsync(token.AsMemory(), timeout.Token);
+            process.StandardInput.Close();
+            await pipe.WaitForConnectionAsync(timeout.Token);
+            var serving = new WorkerJournalRpcServer(session, token).ServeAsync(pipe, timeout.Token);
+            var actual = await process.StandardOutput.ReadLineAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.Equal(0, process.ExitCode);
+            Assert.Equal(expected, actual);
+            await Assert.ThrowsAsync<EndOfStreamException>(() => serving);
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task SeparateProcessCanWriteThroughAuthenticatedFencedChannel(string provider)
     {
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);

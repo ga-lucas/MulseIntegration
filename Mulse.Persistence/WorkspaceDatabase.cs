@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mulse.Persistence;
@@ -72,11 +73,22 @@ public sealed partial class WorkspaceDatabase(IDbContextFactory<MulseDbContext> 
     public async Task SaveAsync(WorkspaceDatabaseState state, bool encrypted, string? importSource, CancellationToken cancellationToken)
     {
         await _transactionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { await SaveCoreAsync(state, encrypted, importSource, cancellationToken).ConfigureAwait(false); }
+        try { await SaveCoreAsync(state, encrypted, importSource, null, cancellationToken).ConfigureAwait(false); }
         finally { _transactionGate.Release(); }
     }
 
-    private async Task SaveCoreAsync(WorkspaceDatabaseState state, bool encrypted, string? importSource, CancellationToken cancellationToken)
+    public async Task SaveWorkerRetryAsync(WorkspaceDatabaseState state, bool encrypted, WorkerRetryFence fence, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fence);
+        if (string.IsNullOrWhiteSpace(fence.FlowKey) || string.IsNullOrWhiteSpace(fence.ExecutionKey)
+            || fence.Incarnation == Guid.Empty || fence.Assignment == Guid.Empty)
+            throw new ArgumentException("A complete worker retry fence is required.", nameof(fence));
+        await _transactionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await SaveCoreAsync(state, encrypted, null, fence, cancellationToken).ConfigureAwait(false); }
+        finally { _transactionGate.Release(); }
+    }
+
+    private async Task SaveCoreAsync(WorkspaceDatabaseState state, bool encrypted, string? importSource, WorkerRetryFence? fence, CancellationToken cancellationToken)
     {
         EnsureAvailable();
         if (!_loaded) throw new InvalidOperationException("Load the database before committing a workspace.");
@@ -92,6 +104,9 @@ public sealed partial class WorkspaceDatabase(IDbContextFactory<MulseDbContext> 
         }
         EnsureWritable(workspace);
         var reencrypt = workspace is not null && workspace.Encrypted != encrypted;
+        if (fence is not null && (workspace is null || reencrypt || workspace.MaintenanceRequested != state.MaintenanceRequested
+            || codec.Unprotect(workspace.PluginDirectories, "workspace:directories", workspace.Encrypted, workspace.KeyId) != state.PluginDirectoriesJson))
+            throw new InvalidOperationException("A worker retry operation cannot modify workspace metadata.");
         if (workspace is null)
         {
             workspace = new() { ImportSource = importSource };
@@ -111,6 +126,43 @@ public sealed partial class WorkspaceDatabase(IDbContextFactory<MulseDbContext> 
         {
             _requiresReload = true;
             throw;
+        }
+
+        var changedRetries = _documents.Values.Where(row => row.Kind == WorkspaceDocumentKind.Retry
+                && (!incoming.TryGetValue((row.Kind, row.Key), out var next) || next != row))
+            .Concat(incoming.Values.Where(row => row.Kind == WorkspaceDocumentKind.Retry
+                && (!_documents.TryGetValue((row.Kind, row.Key), out var previous) || previous != row)))
+            .Distinct().ToArray();
+        if (fence is not null)
+        {
+            if (reencrypt || changedRetries.Any(row => row.FlowKey != fence.FlowKey || row.ExecutionKey != fence.ExecutionKey)
+                || incoming.Values.Any(row => row.Kind != WorkspaceDocumentKind.Retry
+                    && (!_documents.TryGetValue((row.Kind, row.Key), out var previous) || previous != row))
+                || _documents.Values.Any(row => row.Kind != WorkspaceDocumentKind.Retry && !incoming.ContainsKey((row.Kind, row.Key))))
+                throw new InvalidOperationException("A worker retry operation cannot modify another execution or workspace state.");
+            var owner = await db.Executions.SingleOrDefaultAsync(row => row.Key == fence.ExecutionKey, cancellationToken).ConfigureAwait(false);
+            if (owner is null || owner.FlowKey != fence.FlowKey || owner.State != "Running"
+                || owner.WorkerIncarnation != fence.Incarnation || owner.WorkerAssignment != fence.Assignment)
+                throw new InvalidOperationException("The worker retry assignment is stale or no longer running; no retry state was changed.");
+            if (changedRetries.Length > 0 && await db.Deliveries.AnyAsync(row => row.ExecutionKey == fence.ExecutionKey
+                && (row.State == "InFlight" || row.State == "Unknown"), cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("The execution has an uncertain delivery; its retry state cannot be changed before reconciliation.");
+            if (fence.DefinitionJson is not null)
+            {
+                var definition = JsonNode.Parse(codec.Unprotect(owner.Definition, "execution:" + owner.Key, workspace.Encrypted, workspace.KeyId));
+                if (definition is not JsonObject savedDefinition)
+                    throw new InvalidOperationException("The persisted execution definition is invalid.");
+                savedDefinition.Remove("runtimeStage");
+                if (owner.StartedUtcTicks != fence.StartedUtcTicks || !JsonNode.DeepEquals(savedDefinition, JsonNode.Parse(fence.DefinitionJson)))
+                    throw new InvalidOperationException("The worker retry does not match the execution's pinned definition or start time.");
+            }
+        }
+        else
+        {
+            foreach (var executionKey in changedRetries.Select(row => row.ExecutionKey).Distinct())
+                if (await db.Executions.AnyAsync(row => row.Key == executionKey
+                    && (row.WorkerIncarnation != null || row.WorkerAssignment != null), cancellationToken).ConfigureAwait(false))
+                    throw new InvalidOperationException("The execution has a worker assignment; unfenced retry changes are not permitted.");
         }
 
         if (reencrypt)

@@ -31,6 +31,16 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
 
     public void EnsureAvailable() => database.EnsureAvailable();
 
+    internal Task MutateRetryForWorkerAsync(string flowId, string executionId, string? stageId, FlowRetryState? retry,
+        Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(flowId, executionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        if (store is not RuntimeConfigurationStore runtimeStore)
+            throw new InvalidOperationException("Worker retry operations require the database-backed runtime configuration store.");
+        return runtimeStore.MutateWorkerRetryAsync(flowId, executionId, stageId, retry, incarnation, assignment, cancellationToken);
+    }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
     private long Now => timeProvider.GetUtcNow().UtcTicks;
     private static string Key(string executionId) => WorkspaceDocument.Identity(executionId);
@@ -216,6 +226,17 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
             var key = Key(context.ExecutionId);
             var execution = await RequireOwnedExecutionAsync(session, context.FlowId, context.ExecutionId, cancellationToken).ConfigureAwait(false);
             EnsureWorkerWriteAllowed(execution, worker);
+            if (worker is not null && state is "Completed" or "Retrying")
+            {
+                var hasRetry = await session.Db.Retries.AnyAsync(row => row.ExecutionKey == key, cancellationToken).ConfigureAwait(false);
+                var uncertain = await session.Db.Deliveries.AnyAsync(row => row.ExecutionKey == key && (row.State == "InFlight" || row.State == "Unknown"), cancellationToken).ConfigureAwait(false);
+                var heldInput = await session.Db.Messages.AnyAsync(row => row.ExecutionKey == key && row.State == "Held", cancellationToken).ConfigureAwait(false);
+                if (state == "Completed" && (hasRetry || uncertain || heldInput
+                    || await session.Db.Messages.AnyAsync(row => row.ExecutionKey == key && row.State == "Claimed", cancellationToken).ConfigureAwait(false)))
+                    throw new FlowDurabilityException("The worker execution has pending retries, uncertain deliveries or unresolved input; completion is blocked.");
+                if (state == "Retrying" && (!hasRetry || uncertain || heldInput))
+                    throw new FlowDurabilityException("A worker retry requires a saved continuation and no uncertain delivery or held input.");
+            }
             execution.State = state;
             execution.UpdatedUtcTicks = Now;
             AddEvent(session, key, "execution", state, detail);
@@ -306,6 +327,23 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
     {
         using var definition = JsonDocument.Parse(session.Decode(execution.Definition, "execution:" + execution.Key));
         return definition.RootElement.TryGetProperty("runtimeStage", out var cursor) ? cursor.Deserialize<StageCursor>(Json) : null;
+    }
+
+    internal Task<string> ReadRetryForWorkerAsync(string flowId, string executionId, string stageId, Guid incarnation, Guid assignment, CancellationToken cancellationToken)
+    {
+        ValidateWorkerAssignment(flowId, executionId, incarnation);
+        if (assignment == Guid.Empty) throw new ArgumentException("A nonempty worker assignment is required.", nameof(assignment));
+        if (string.IsNullOrWhiteSpace(stageId) || stageId.Length > 1024) throw new ArgumentException("A stage of at most 1024 characters is required.", nameof(stageId));
+        return UseAsync(async session =>
+        {
+            var execution = await RequireOwnedExecutionAsync(session, flowId, executionId, cancellationToken).ConfigureAwait(false);
+            EnsureWorkerWriteAllowed(execution, (incarnation, assignment));
+            var key = WorkspaceDocument.Identity(flowId, executionId, stageId);
+            var retry = await session.Db.Retries.SingleOrDefaultAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
+            if (retry is null || retry.FlowKey != execution.FlowKey || retry.ExecutionKey != execution.Key)
+                throw new FlowDurabilityException("The assigned execution has no matching saved continuation.");
+            return session.Decode(retry.Payload, WorkspaceDocumentKind.Retry + ":" + key);
+        }, false, cancellationToken, preserveCancellation: true);
     }
 
     public Task ValidateStageResumeAsync(FlowRetryState retry, bool replaySafeAvailable, CancellationToken cancellationToken)
@@ -407,7 +445,8 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
                         ?? throw new FlowDurabilityException("Invalid completed delivery response snapshots.");
                     context.CaptureResponse(new IntegrationBatch(snapshots.Select(snapshot => snapshot.Restore()).ToArray()));
                 }
-                if (row.State != "Prepared" && row.State != "Succeeded" && !(confirmed && (row.State == "Unknown" || row.State == "InFlight")))
+                if (row.State != "Prepared" && row.State != "Succeeded"
+                    && (worker is not null || !(confirmed && (row.State == "Unknown" || row.State == "InFlight"))))
                     throw new FlowDurabilityException("Delivery outcome is uncertain; automatic replay is blocked.");
             }
             return new DeliveryIntent(row.Id, row.State);
@@ -432,6 +471,8 @@ public sealed class FlowJournal : IDurableInbox, IWorkerExecutionJournal
             EnsureWorkerWriteAllowed(execution, worker);
             var key = WorkspaceDocument.Identity(context.ExecutionId, stage);
             var row = await session.Db.Deliveries.SingleAsync(row => row.Key == key, cancellationToken).ConfigureAwait(false);
+            if (worker is not null && (row.State, state) is not (("Prepared", "InFlight") or ("InFlight", "Succeeded") or ("InFlight", "Unknown")))
+                throw new FlowDurabilityException("The worker delivery transition is invalid or its outcome requires independent reconciliation; no state was changed.");
             row.State = state;
             row.UpdatedUtcTicks = Now;
             if (state == "Succeeded")

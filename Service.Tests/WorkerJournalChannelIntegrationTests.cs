@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Service.ConfigValues;
 
 namespace Service.Tests;
 
@@ -82,14 +83,171 @@ public sealed class WorkerJournalChannelIntegrationTests
         await worker!.InvokeParseStageAsync(context.ExecutionId, context.StartedAt, retry.StageId, "json-parse",
             new Dictionary<string, string>(), envelope, [input], [output], timeout.Token);
         Assert.Equal("{\"status\":\"ready\"}", System.Text.Encoding.UTF8.GetString(output.ToArray()));
-        await worker.FinishJournalAsync("Completed", "done", timeout.Token);
+        await worker.FinishJournalAsync("Retrying", "continuation retained", timeout.Token);
         await supervisor.StopAsync(context.FlowId, timeout.Token);
         using var db = fixture.Factory.CreateDbContext();
         var execution = await db.Executions.SingleAsync(TestContext.Current.CancellationToken);
-        Assert.Equal("Completed", execution.State);
+        Assert.Equal("Retrying", execution.State);
         Assert.Null(execution.WorkerAssignment);
         Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == retry.StageId && row.State == "Succeeded").ToArrayAsync(TestContext.Current.CancellationToken));
         Assert.Single(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
+    public async Task RealWorkerResumesSavedParseContinuation(string provider)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
+        var pair = fixture.Journal(encrypted: true);
+        var context = Context("orders", "run-1");
+        var pipeline = new PipelineDefinition
+        {
+            Id = context.FlowId, Enabled = true,
+            Fetches = [new FetchNodeDefinition { Id = "files", Fetch = new() { Module = "unused-fetch" } }, new FetchNodeDefinition { Id = "other", Fetch = new() { Module = "unused-fetch" } }],
+            Parses = [new ParseNodeDefinition { Id = "records", Parse = new() { Module = "json-parse" }, FetchNodeIds = ["files", "other"] }],
+            Augments = [new() { Module = "augment" }],
+            Deliveries = [new() { Render = new() { Module = "render" }, Delivers = [new() { Deliver = new() { Module = "deliver" } }] }]
+        };
+        var input = new IntegrationPayload("record.txt", BinaryData.FromString("{ \"status\" : \"ready\" }"), "application/json", new Dictionary<string, string> { ["sourceId"] = "old", ["key"] = "value" });
+        var retry = new FlowRetryState { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "parse:records",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 1, ReplaySafeStage = true,
+            ResolvedFetchPayloads = new() { ["files"] = [FlowOrchestrationPayloadSnapshot.Capture(input)], ["other"] = [FlowOrchestrationPayloadSnapshot.Capture(input)] } };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        await pair.Journal.StageAsync(context, retry.StageId, "Failed", null, null, TestContext.Current.CancellationToken, true);
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(context, "Retrying", null, TestContext.Current.CancellationToken);
+        WorkerProcess? worker = null;
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+        var session = await supervisor.ResumeParseRetryAsync(context.FlowId, status.Generation!, retry, true, pair.Journal, timeout.Token);
+        await supervisor.ConnectFencedJournalAsync(context.FlowId, status.Generation!, session, timeout.Token);
+        Assert.Equal(2, await worker!.ResumeParseRetryAsync(context.ExecutionId, retry.StageId, timeout.Token));
+        await supervisor.StopAsync(context.FlowId, timeout.Token);
+        using (var db = fixture.Factory.CreateDbContext())
+        {
+            var execution = await db.Executions.SingleAsync(timeout.Token);
+            Assert.Equal("Retrying", execution.State);
+            Assert.Null(execution.WorkerAssignment);
+            Assert.Single(await db.Retries.ToArrayAsync(timeout.Token));
+            Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == retry.StageId && row.State == "Succeeded").ToArrayAsync(timeout.Token));
+        }
+        var restarted = fixture.Journal(encrypted: true);
+        var saved = Assert.Single(restarted.Store.GetState().PendingRetries);
+        Assert.False(saved.ReplaySafeStage);
+        Assert.Equal(2, saved.ResolvedParsePayloads["records"].Count);
+        foreach (var snapshot in saved.ResolvedParsePayloads["records"])
+        {
+            var payload = snapshot.Restore();
+            Assert.Equal("record.json", payload.Name);
+            Assert.Equal("{\"status\":\"ready\"}", payload.GetText());
+            Assert.Equal("records", payload.Metadata["sourceId"]);
+            Assert.Equal("value", payload.Metadata["key"]);
+            Assert.Equal("json-parse", payload.Metadata["parsedBy"]);
+        }
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(new DelegateFetchModule("unused-fetch", (_, _, _, _) => throw new InvalidOperationException("Fetch was replayed.")))
+            .AddParse(new DelegateParseModule("json-parse", (_, _, _, _) => throw new InvalidOperationException("Parse was replayed.")))
+            .AddAugment(new DelegateAugmentModule("augment", (_, batch, _, _) => Task.FromResult(batch)))
+            .AddRender(new DelegateRenderModule("render", (_, batch, _, _) => Task.FromResult(batch)))
+            .AddDeliver(new DelegateDeliverModule("deliver", (_, batch, _, _) => { delivered.Add(batch); return Task.CompletedTask; }));
+        var runtime = new FlowRuntime(new FakeFlowDefinitionService(pipeline), catalog, new FlowOrchestrationStateStore(restarted.Store),
+            new FlowRetryStateStore(restarted.Store), new ConfigValueResolver(restarted.Store), TimeProvider.System,
+            NullLogger<FlowRuntime>.Instance, restarted.Journal);
+        var result = await runtime.ResumeRetryAsync(saved, timeout.Token);
+        Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
+        Assert.Equal(2, result.PayloadCount);
+        Assert.Equal(2, Assert.Single(delivered).Count);
+        Assert.All(delivered[0].Payloads, payload => Assert.Equal("records", payload.Metadata["sourceId"]));
+        Assert.Empty(restarted.Store.GetState().PendingRetries);
+        using var completed = fixture.Factory.CreateDbContext();
+        Assert.Equal("Completed", (await completed.Executions.SingleAsync(timeout.Token)).State);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task WorkerLossDuringParseHandoffRetainsOutputAndRespectsCursor(int commitToInterrupt, bool held)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-1");
+        var pipeline = new PipelineDefinition
+        {
+            Id = context.FlowId, Fetches = [new FetchNodeDefinition { Id = "files" }],
+            Parses = [new ParseNodeDefinition { Id = "records", Parse = new() { Module = "json-parse" }, FetchNodeIds = ["files"] }]
+        };
+        var input = new IntegrationPayload("record.txt", BinaryData.FromString("{\"value\":1}"), "application/json", new Dictionary<string, string>());
+        var retry = new FlowRetryState { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "parse:records",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt,
+            ResolvedFetchPayloads = new() { ["files"] = [FlowOrchestrationPayloadSnapshot.Capture(input)] } };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        await pair.Journal.StageAsync(context, retry.StageId, "Failed", null, null, TestContext.Current.CancellationToken);
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(context, "Retrying", null, TestContext.Current.CancellationToken);
+        WorkerProcess? worker = null;
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+        var session = await supervisor.ResumeParseRetryAsync(context.FlowId, status.Generation!, retry, false, pair.Journal, timeout.Token);
+        await supervisor.ConnectFencedJournalAsync(context.FlowId, status.Generation!, session, timeout.Token);
+        using var process = Process.GetProcessById(status.ProcessId!.Value);
+        var commits = 0;
+        fixture.CommitFailure.OnCommitted = () =>
+        {
+            if (Interlocked.Increment(ref commits) != commitToInterrupt) return;
+            fixture.CommitFailure.OnCommitted = null;
+            process.Kill(entireProcessTree: true);
+            Assert.True(process.WaitForExit(5000), "The worker did not exit before the journal reply.");
+        };
+        try { await Assert.ThrowsAnyAsync<IOException>(() => worker!.ResumeParseRetryAsync(context.ExecutionId, retry.StageId, timeout.Token)); }
+        finally { fixture.CommitFailure.OnCommitted = null; }
+        while (supervisor.GetStatuses().Single().State is "Running" or "Draining") await Task.Delay(20, timeout.Token);
+        Assert.Contains(Assert.Single(supervisor.GetStatuses()).State, new[] { "Backoff", "Held" });
+        var restarted = fixture.Journal();
+        var saved = Assert.Single(restarted.Store.GetState().PendingRetries);
+        Assert.Equal("{\"value\":1}", Assert.Single(saved.ResolvedParsePayloads["records"]).Restore().GetText());
+        Assert.Equal(held, await restarted.Journal.IsDeliveryHeldAsync(context.ExecutionId, timeout.Token));
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Null((await db.Executions.SingleAsync(timeout.Token)).WorkerAssignment);
+        Assert.Equal(held ? 0 : 1, await db.ExecutionEvents.CountAsync(row => row.Stage == retry.StageId && row.State == "Succeeded", timeout.Token));
+    }
+
+    [Fact]
+    public async Task WorkerHoldsFailedSavedParseAndRetainsContinuation()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var context = Context("orders", "run-1");
+        var pipeline = new PipelineDefinition
+        {
+            Id = context.FlowId, Fetches = [new FetchNodeDefinition { Id = "files" }],
+            Parses = [new ParseNodeDefinition { Id = "records", Parse = new() { Module = "json-parse" }, FetchNodeIds = ["files"] }]
+        };
+        var input = new IntegrationPayload("bad.txt", BinaryData.FromString("not-json"), "application/json", new Dictionary<string, string>());
+        var retry = new FlowRetryState { FlowId = context.FlowId, ExecutionId = context.ExecutionId, StageId = "parse:records",
+            PipelineSnapshot = pipeline, ExecutionStartedAt = context.StartedAt, AttemptsMade = 1,
+            ResolvedFetchPayloads = new() { ["files"] = [FlowOrchestrationPayloadSnapshot.Capture(input)] } };
+        await pair.Journal.BeginAsync(pipeline, context, TestContext.Current.CancellationToken);
+        await pair.Journal.StageAsync(context, retry.StageId, "Failed", null, null, TestContext.Current.CancellationToken);
+        await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(context, "Retrying", null, TestContext.Current.CancellationToken);
+        WorkerProcess? worker = null;
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+        var session = await supervisor.ResumeParseRetryAsync(context.FlowId, status.Generation!, retry, false, pair.Journal, timeout.Token);
+        await supervisor.ConnectFencedJournalAsync(context.FlowId, status.Generation!, session, timeout.Token);
+        await Assert.ThrowsAsync<WorkerStageException>(() => worker!.ResumeParseRetryAsync(context.ExecutionId, retry.StageId, timeout.Token));
+        await supervisor.StopAsync(context.FlowId, timeout.Token);
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Equal("Held", (await db.Executions.SingleAsync(timeout.Token)).State);
+        Assert.Equal(retry.StageId, Assert.Single(pair.Store.GetState().PendingRetries).StageId);
+        Assert.Single(await db.Retries.ToArrayAsync(timeout.Token));
     }
 
     [Theory]

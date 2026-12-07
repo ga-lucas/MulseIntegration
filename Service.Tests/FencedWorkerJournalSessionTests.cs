@@ -83,6 +83,7 @@ public sealed class FencedWorkerJournalSessionTests
             Assert.Equal("Claimed", (await before.Messages.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
             Assert.Equal("Running", (await before.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).State);
         }
+        await replacement.DeliveryStateAsync("generation-2", context, Stage, "InFlight", TestContext.Current.CancellationToken);
         await replacement.DeliveryStateAsync("generation-2", context, Stage, "Succeeded", TestContext.Current.CancellationToken);
         await replacement.CompleteAsync("generation-2", "flow-link:orders", context, true, TestContext.Current.CancellationToken);
         await replacement.FinishAsync("generation-2", context, "Completed", null, TestContext.Current.CancellationToken);

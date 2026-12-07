@@ -165,6 +165,7 @@ public sealed class WorkerExecutionFencingTests
         var assignment = await pair.Journal.AssignWorkerAsync(context.FlowId, context.ExecutionId, incarnation, TestContext.Current.CancellationToken);
         const string stage = "delivery:0:deliver:0";
         var intent = await pair.Journal.PrepareDeliveryIntentForWorkerAsync(context, stage, new() { Deliver = new() { Module = "deliver" } }, Batch("input"), incarnation, assignment, TestContext.Current.CancellationToken);
+        await pair.Journal.DeliveryStateForWorkerAsync(context, stage, "InFlight", incarnation, assignment, TestContext.Current.CancellationToken);
         await pair.Journal.DeliveryStateForWorkerAsync(context, stage, "Unknown", incarnation, assignment, TestContext.Current.CancellationToken);
         await pair.Journal.FinishForWorkerAsync(context, "Held", null, incarnation, assignment, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.ConfirmDeliveredAsync(context.ExecutionId, intent.Id, "independent verified evidence", TestContext.Current.CancellationToken));
