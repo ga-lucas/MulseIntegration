@@ -32,6 +32,36 @@ public static class ServiceCollectionExtensions
             .Validate(options => options.ShutdownDrainSeconds is >= 1 and <= 3600 && options.MaxConcurrentExecutions is >= 1 and <= 10000
                 && options.MaxConcurrentExecutionsPerFlow is >= 1 and <= 10000,
                 "Processing ShutdownDrainSeconds must be 1-3600 and execution limits must be 1-10000.").ValidateOnStart();
+        if (configuration.GetValue<bool>("FlowWorkers:IsolatedDataStages")
+            || configuration.GetValue<bool>("FlowWorkers:IsolatedJsonParsing"))
+        {
+            var dotnetPath = configuration["FlowWorkers:DotnetPath"];
+            var workerAssemblyPath = configuration["FlowWorkers:AssemblyPath"];
+            if (string.IsNullOrWhiteSpace(dotnetPath) || !Path.IsPathFullyQualified(dotnetPath) || !File.Exists(dotnetPath))
+                throw new InvalidOperationException("FlowWorkers:DotnetPath must name an existing absolute .NET host executable when isolated data stages are enabled.");
+            if (string.IsNullOrWhiteSpace(workerAssemblyPath) || !Path.IsPathFullyQualified(workerAssemblyPath) || !File.Exists(workerAssemblyPath))
+                throw new InvalidOperationException("FlowWorkers:AssemblyPath must name an existing absolute Mulse.FlowWorker.dll when isolated data stages are enabled.");
+
+            var workerOptions = new WorkerSupervisorOptions(
+                configuration.GetValue("FlowWorkers:MaxWorkers", 8),
+                configuration.GetValue("FlowWorkers:MaxTrackedFlows", 256),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:StartupTimeoutSeconds", 15)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:HeartbeatIntervalSeconds", 10)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:HeartbeatTimeoutSeconds", 5)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:StopTimeoutSeconds", 10)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:InitialBackoffSeconds", 1)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:MaxBackoffSeconds", 60)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:StablePeriodSeconds", 60)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:IdleTimeoutSeconds", 300)),
+                TimeSpan.FromSeconds(configuration.GetValue("FlowWorkers:StageTimeoutSeconds", 300)));
+            services.AddSingleton(serviceProvider => new WorkerSupervisor(workerOptions,
+                serviceProvider.GetRequiredService<TimeProvider>(),
+                serviceProvider.GetRequiredService<ILogger<WorkerSupervisor>>(),
+                async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, dotnetPath, workerAssemblyPath,
+                    workerOptions.StartupTimeout, cancellationToken).ConfigureAwait(false)));
+            services.AddSingleton<IIsolatedDataStageExecutor>(serviceProvider => serviceProvider.GetRequiredService<WorkerSupervisor>());
+            services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<WorkerSupervisor>());
+        }
         services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(
             configuration.GetValue("Processing:ShutdownDrainSeconds", 90) + 30));
         services.AddSingleton<ProcessingCoordinator>();

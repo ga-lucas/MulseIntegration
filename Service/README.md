@@ -15,6 +15,18 @@ This loopback-only example lets you check `http://localhost:5210/health` and per
 
 The image runs as a non-root user (`1654`). Make bind-mounted data and output directories writable by that user. Flow paths must refer to files the container can see; mount those files and replace any host-only paths in existing flows. To use a plugin, mount its package directory under `/app/plugins` and ensure it and any native dependencies support the container platform.
 
+## Opt in to isolated data stages
+
+Service publishing places the worker in `flow-worker/Mulse.FlowWorker.dll` beside `Service.dll`. Enable the experimental worker only after publishing the Service and its worker together. For a container, set the following environment variables (the .NET host is `/usr/share/dotnet/dotnet` in the standard .NET ASP.NET image):
+
+```text
+FlowWorkers__IsolatedDataStages=true
+FlowWorkers__DotnetPath=/usr/share/dotnet/dotnet
+FlowWorkers__AssemblyPath=/app/flow-worker/Mulse.FlowWorker.dll
+```
+
+For a local framework-dependent publish, use the absolute path to the `dotnet` executable and the absolute path to `<publish-directory>\flow-worker\Mulse.FlowWorker.dll`. The setting is off by default. Configure a worker path for the exact published Service version; do not point at a different checkout's worker. `FlowWorkers__StageTimeoutSeconds` defaults to 300. Only the built-in JSON/flat-file parsers and JSON/XML/flat-file renderers plus XML-parts renderer are currently isolated; this boundary is process crash containment, not a sandbox.
+
 ## Publish an archive with the .NET SDK
 
 Create a Linux x64 archive without a local Docker daemon (`linux-arm64` targets ARM64):

@@ -1,6 +1,9 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Xml;
 using Mulse.Modules.BuiltIn.Parse;
+using Mulse.Modules.BuiltIn.Render;
+using Mulse.CompatibilityPack;
 using Mulse.Modules.Execution;
 using Mulse.Modules.Payloads;
 using Mulse.Modules.Pipeline;
@@ -94,13 +97,16 @@ public static class Program
                             Stage: message.Stage, State: count?.ToString(System.Globalization.CultureInfo.InvariantCulture)), CancellationToken.None).ConfigureAwait(false);
                         responseType = null;
                     }
-                    else if (message.Type == "invoke-parse-stage")
+                    else if (message.Type is "invoke-parse-stage" or "invoke-render-stage")
                     {
+                        var isRender = message.Type == "invoke-render-stage";
                         if (message.FlowId != initialization.FlowId || message.Stage is null
                             || message.ModuleId is null || string.IsNullOrWhiteSpace(message.ExecutionId) || message.StartedAt is null)
-                            throw new InvalidDataException("Invalid parse-stage invocation context.");
-                        if (message.ModuleId != "json-parse")
-                            throw new InvalidDataException($"Parse module '{message.ModuleId}' is not hosted by this worker build.");
+                            throw new InvalidDataException("Invalid data-stage invocation context.");
+                        var moduleId = message.ModuleId.ToLowerInvariant();
+                        if ((!isRender && moduleId is not ("json-parse" or "flat-file-parse"))
+                            || (isRender && moduleId is not ("json-render" or "xml-render" or "xml-parts-render" or "flat-file-render")))
+                            throw new InvalidDataException($"Module '{message.ModuleId}' is not hosted by this worker build.");
                         if (journal is not null)
                             await journal.StageAsync(message.Stage, "Started", null, false, CancellationToken.None).ConfigureAwait(false);
                         var inputEnvelope = await WorkerBatchProtocol.ReadEnvelopeAsync(pipe, CancellationToken.None).ConfigureAwait(false);
@@ -117,7 +123,7 @@ public static class Program
                             var context = new FlowExecutionContext(initialization.FlowId!, message.ExecutionId, message.StartedAt.Value);
                             var step = new ModuleStepDefinition
                             {
-                                Module = message.ModuleId,
+                                Module = moduleId,
                                 Settings = message.Settings is null
                                     ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                                     : new Dictionary<string, string>(message.Settings, StringComparer.OrdinalIgnoreCase)
@@ -125,15 +131,42 @@ public static class Program
                             IntegrationBatch parsed;
                             try
                             {
-                                parsed = await new JsonParseModule().ParseAsync(context, new IntegrationBatch(inputPayloads), step,
-                                    CancellationToken.None).ConfigureAwait(false);
+                                var inputBatch = new IntegrationBatch(inputPayloads);
+                                parsed = message.Type switch
+                                {
+                                    "invoke-parse-stage" => moduleId switch
+                                    {
+                                        "json-parse" => await new JsonParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        "flat-file-parse" => await new FlatFileParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        _ => throw new InvalidDataException("Unsupported parse module.")
+                                    },
+                                    "invoke-render-stage" => moduleId switch
+                                    {
+                                        "json-render" => await new JsonRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        "xml-render" => await new XmlRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        "xml-parts-render" => await new XmlPartsRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        "flat-file-render" => await new FlatFileRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        _ => throw new InvalidDataException("Unsupported render module.")
+                                    },
+                                    _ => throw new InvalidDataException("Unsupported data-stage command.")
+                                };
                             }
-                            catch (JsonException)
+                            catch (Exception exception) when (exception is JsonException or XmlException)
                             {
                                 if (journal is not null)
                                     await journal.StageAsync(message.Stage, "Failed", "Invalid input", false, CancellationToken.None).ConfigureAwait(false);
                                 await Wire.WriteAsync(pipe, new("stage-failed", Wire.Version, FlowId: initialization.FlowId,
                                     Generation: generation, RequestId: message.RequestId, Stage: message.Stage, State: "InvalidInput"),
+                                    CancellationToken.None).ConfigureAwait(false);
+                                responseType = null;
+                                continue;
+                            }
+                            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+                            {
+                                if (journal is not null)
+                                    await journal.StageAsync(message.Stage, "Failed", "Module configuration failed", false, CancellationToken.None).ConfigureAwait(false);
+                                await Wire.WriteAsync(pipe, new("stage-failed", Wire.Version, FlowId: initialization.FlowId,
+                                    Generation: generation, RequestId: message.RequestId, Stage: message.Stage, State: "ModuleFailure"),
                                     CancellationToken.None).ConfigureAwait(false);
                                 responseType = null;
                                 continue;

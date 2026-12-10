@@ -28,7 +28,8 @@ public sealed partial class FlowRuntime(
     IConfigValueResolver configValueResolver,
     TimeProvider timeProvider,
     ILogger<FlowRuntime> logger,
-    IFlowExecutionJournal? journal = null) : IFlowRuntime
+    IFlowExecutionJournal? journal = null,
+    IIsolatedDataStageExecutor? isolatedStageExecutor = null) : IFlowRuntime
 {
     private const string ConditionJsonSetting = "conditionJson";
     private const string ExpectsResponseSetting = "expectsResponse";
@@ -195,9 +196,19 @@ public sealed partial class FlowRuntime(
                         var parsedBatches = new List<IntegrationBatch>(rawBatches.Length);
                         foreach (var rawBatch in rawBatches)
                         {
-                            await using var parse = await moduleCatalog.LeaseParseAsync(parseStep.Module, ct).ConfigureAwait(false);
-                            parsedBatches.Add(await ProcessConditionalStepAsync(
-                                rawBatch, parseStep, applicableBatch => parse.Module.ParseAsync(context, applicableBatch, parseStep, ct), ct).ConfigureAwait(false));
+                            if (isolatedStageExecutor is not null
+                                && (parseStep.Module.Equals("json-parse", StringComparison.OrdinalIgnoreCase)
+                                    || parseStep.Module.Equals("flat-file-parse", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                parsedBatches.Add(await ProcessConditionalStepAsync(rawBatch, parseStep,
+                                    applicableBatch => isolatedStageExecutor.ParseAsync(context, stageId, parseStep, applicableBatch, ct), ct).ConfigureAwait(false));
+                            }
+                            else
+                            {
+                                await using var parse = await moduleCatalog.LeaseParseAsync(parseStep.Module, ct).ConfigureAwait(false);
+                                parsedBatches.Add(await ProcessConditionalStepAsync(
+                                    rawBatch, parseStep, applicableBatch => parse.Module.ParseAsync(context, applicableBatch, parseStep, ct), ct).ConfigureAwait(false));
+                            }
                         }
 
                         return MergeBatches(parsedBatches);
@@ -395,6 +406,14 @@ public sealed partial class FlowRuntime(
                         renderApplicableBatch, committedAtomicDeliveries, failedAtomicScopes, postAugmentBatchForSnapshot: postAugmentBatch, resolvedFetchesForSnapshot: null, resolvedParsesForSnapshot: null,
                         invoke: async ct =>
                         {
+                            if (isolatedStageExecutor is not null
+                                && (delivery.Render.Module.Equals("json-render", StringComparison.OrdinalIgnoreCase)
+                                    || delivery.Render.Module.Equals("xml-render", StringComparison.OrdinalIgnoreCase)
+                                    || delivery.Render.Module.Equals("xml-parts-render", StringComparison.OrdinalIgnoreCase)
+                                    || delivery.Render.Module.Equals("flat-file-render", StringComparison.OrdinalIgnoreCase)))
+                                return await isolatedStageExecutor.RenderAsync(context, $"delivery:{routeIndex}:render", delivery.Render,
+                                    renderApplicableBatch, ct).ConfigureAwait(false);
+
                             await using var renderModule = await moduleCatalog.LeaseRenderAsync(delivery.Render.Module, ct).ConfigureAwait(false);
                             return await renderModule.Module.RenderAsync(context, renderApplicableBatch, delivery.Render, ct).ConfigureAwait(false);
                         },

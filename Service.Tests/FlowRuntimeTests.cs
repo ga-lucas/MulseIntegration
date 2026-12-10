@@ -9,6 +9,10 @@ public sealed class FlowRuntimeTests
 
     private static (FlowRuntime Runtime, InMemoryFlowRetryStateStore RetryStore, InMemoryFlowOrchestrationStateStore OrchestrationStore) CreateRuntime(
         FakeExecutableModuleCatalog catalog, params PipelineDefinition[] pipelines)
+        => CreateRuntime(catalog, null, pipelines);
+
+    private static (FlowRuntime Runtime, InMemoryFlowRetryStateStore RetryStore, InMemoryFlowOrchestrationStateStore OrchestrationStore) CreateRuntime(
+        FakeExecutableModuleCatalog catalog, IIsolatedDataStageExecutor? isolatedStageExecutor, params PipelineDefinition[] pipelines)
     {
         var retryStore = new InMemoryFlowRetryStateStore();
         var orchestrationStore = new InMemoryFlowOrchestrationStateStore();
@@ -20,7 +24,8 @@ public sealed class FlowRuntimeTests
             retryStore,
             configResolver,
             TimeProvider.System,
-            NullLogger<FlowRuntime>.Instance);
+            NullLogger<FlowRuntime>.Instance,
+            isolatedStageExecutor: isolatedStageExecutor);
         return (runtime, retryStore, orchestrationStore);
     }
 
@@ -81,6 +86,64 @@ public sealed class FlowRuntimeTests
         Assert.Equal(["fake-deliver"], result.DeliverModules);
         Assert.Single(delivered);
         Assert.Empty(retryStore.States);
+    }
+
+    [Theory]
+    [InlineData("json-parse")]
+    [InlineData("flat-file-parse")]
+    public async Task ExecuteAsync_UsesIsolatedExecutorForSupportedParseModule(string module)
+    {
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch()))
+            .AddParse(DelegateModuleFactory.PassthroughParse(module))
+            .AddRender(DelegateModuleFactory.PassthroughRender("fake-render"))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Parses[0] = new ParseNodeDefinition
+        {
+            Id = "primary",
+            Parse = new ModuleStepDefinition { Module = module },
+            FetchNodeIds = ["primary-fetch"]
+        };
+        var isolated = new CapturingIsolatedParseExecutor();
+        var (runtime, _, _) = CreateRuntime(catalog, isolated, pipeline);
+
+        var result = await runtime.ExecuteAsync("flow-1", CancellationToken.None);
+
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        Assert.Equal("flow-1", isolated.FlowId);
+        Assert.Equal("parse:primary", isolated.StageId);
+        Assert.Equal("isolated.json", Assert.Single(Assert.Single(delivered).Payloads).Name);
+    }
+
+    [Theory]
+    [InlineData("json-render")]
+    [InlineData("xml-render")]
+    [InlineData("xml-parts-render")]
+    public async Task ExecuteAsync_UsesIsolatedExecutorForSupportedRenderModule(string module)
+    {
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch()))
+            .AddParse(DelegateModuleFactory.PassthroughParse("fake-parse"))
+            .AddRender(DelegateModuleFactory.PassthroughRender(module))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Deliveries[0] = new DeliveryRouteDefinition
+        {
+            Render = new ModuleStepDefinition { Module = module },
+            Delivers = pipeline.Deliveries[0].Delivers
+        };
+        var isolated = new CapturingIsolatedParseExecutor();
+        var (runtime, _, _) = CreateRuntime(catalog, isolated, pipeline);
+
+        var result = await runtime.ExecuteAsync("flow-1", CancellationToken.None);
+
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        Assert.Equal("flow-1", isolated.FlowId);
+        Assert.Equal("delivery:0:render", isolated.StageId);
+        Assert.Equal("isolated-render.json", Assert.Single(Assert.Single(delivered).Payloads).Name);
     }
 
     [Fact]
@@ -637,6 +700,30 @@ public sealed class FlowRuntimeTests
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("flow-1", CancellationToken.None));
         Assert.Contains("both a fetch node and a parse node", exception.Message);
+    }
+
+    private sealed class CapturingIsolatedParseExecutor : IIsolatedDataStageExecutor
+    {
+        public string? FlowId { get; private set; }
+        public string? StageId { get; private set; }
+
+        public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+            IntegrationBatch batch, CancellationToken cancellationToken)
+        {
+            FlowId = context.FlowId;
+            StageId = stageId;
+            return Task.FromResult(new IntegrationBatch([
+                new IntegrationPayload("isolated.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string>())]));
+        }
+
+        public Task<IntegrationBatch> RenderAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+            IntegrationBatch batch, CancellationToken cancellationToken)
+        {
+            FlowId = context.FlowId;
+            StageId = stageId;
+            return Task.FromResult(new IntegrationBatch([
+                new IntegrationPayload("isolated-render.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string>())]));
+        }
     }
 
     [Fact]

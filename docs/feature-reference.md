@@ -135,7 +135,7 @@ use `IModuleInvoker`. Loading/unloading stays operator-controlled and active/sav
 
 | Package | Modules and purpose | Availability |
 |---|---|---|
-| Core (`builtin.core`) | `file-system-fetch`, `sftp-fetch`, `flow-link-fetch`; `json-parse`; JSON envelope, decision, multi-source join/map, stateful orchestration and debatch augments; `json-render`, `xml-render`; `logging-deliver`, `file-system-deliver`, `http-deliver`, `flow-link-deliver`. | Built in. |
+| Core (`builtin.core`) | `file-system-fetch`, `sftp-fetch`, `flow-link-fetch`; `json-parse`; JSON envelope, decision, multi-source join/map, stateful orchestration and debatch augments; `json-render`, `xml-render`, `xml-parts-render`; `logging-deliver`, `file-system-deliver`, `http-deliver`, `flow-link-deliver`. | Built in. |
 | Core transforms | Concat, add/subtract/multiply/divide, coalesce, substring, upper/lower case, trim, round and date formatting, selected within join/map fields. | Built in. |
 | Compatibility (`builtin.compatibility`) | `document-repository-fetch`, `file-system-watcher-fetch`, `http-inbound-fetch`; `xml-xsd-parse`, `flat-file-parse`, `xml-envelope-debatch-parse`; metadata-promotion and route-selection augments; `flat-file-render`, `xslt-render`, `xml-mapping-render`, `soap-envelope-render`; `document-repository-store`, `smtp-email-deliver`, `http-inbound-reply-deliver`. | Built in. |
 | `Mulse.Dbms.SqlServer` | `sql-server-lookup-fetch` uses upstream parsed IDs for a parameterized lookup; `sql-server-execute-deliver` executes SQL text/stored procedures with JSON-to-parameter binding per payload. | Build and load plugin. |
@@ -1679,8 +1679,19 @@ be made into a guaranteed graceful shutdown; existing journal/reconciliation rul
 defaults to **1**, range 1-10000; it bounds admitted executions for each flow, including requests waiting
 on that flow's runtime lock, so a burst for one flow cannot consume all global execution slots. Excess
 requests are rejected with **503 / Retry-After: 5**; durable trigger work remains pending for a later poll.
-These limits isolate admission capacity, not CPU/memory or process-fatal faults: modules run in the Service
-process, so strong crash/resource isolation requires moving module execution to a separate worker process.
+
+An experimental process-isolation slice can be enabled with `FlowWorkers:IsolatedDataStages=true`
+(`FlowWorkers:IsolatedJsonParsing` is a compatibility alias). It runs only the built-in JSON and flat-file parsers,
+JSON/XML/flat-file renderers, and XML-parts renderer in a supervised per-flow worker. Configure absolute `FlowWorkers:DotnetPath` and
+`FlowWorkers:AssemblyPath` values; the worker pool defaults to eight processes, retires idle workers after
+300 seconds (`FlowWorkers:IdleTimeoutSeconds`), and stops a data-stage invocation after 300 seconds
+(`FlowWorkers:StageTimeoutSeconds`). A timed-out worker is terminated and the timeout is surfaced to the existing stage retry policy;
+there is no automatic replay or in-process fallback. Fetch, augment, delivery, triggers, plugins and other modules
+still run in the Service process. This opt-in process boundary has no OS-enforced CPU/memory limits and is not a
+security sandbox; cross-platform deployment and full-flow recovery remain incomplete.
+
+Admission limits still do not provide CPU/memory isolation. Most module execution continues in the Service
+process; isolated mode currently covers only the data stages listed above.
 `Persistence:History:MaxPendingMessages`
 (`Persistence__History__MaxPendingMessages`) defaults to **10000**, range 1-1000000, and bounds Pending,
 Claimed and Held database inbox messages. New acceptance fails explicitly when full; an identical existing

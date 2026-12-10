@@ -37,6 +37,47 @@ public sealed class WorkerSupervisorTests
     }
 
     [Fact]
+    public async Task IdleWorkerIsStoppedAndReleasesCapacityForAnotherFlow()
+    {
+        var firstWorker = new FakeWorker(1);
+        var starts = 0;
+        var options = Options(capacity: 1) with
+        {
+            MaxTrackedFlows = 2,
+            HeartbeatInterval = TimeSpan.FromMilliseconds(10),
+            IdleTimeout = TimeSpan.FromMilliseconds(50)
+        };
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromResult<IWorkerProcess>(Interlocked.Increment(ref starts) == 1 ? firstWorker : new FakeWorker(starts)));
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (Assert.Single(supervisor.GetStatuses()).State != "Stopped")
+            await Task.Delay(10, timeout.Token);
+
+        var second = await supervisor.EnsureStartedAsync("invoices", timeout.Token);
+
+        Assert.Equal("invoices", second.FlowId);
+        Assert.True(firstWorker.Disposed);
+        Assert.Equal(2, starts);
+    }
+
+    [Fact]
+    public async Task HostedShutdownStopsAllWorkersAndRejectsNewStarts()
+    {
+        var worker = new FakeWorker(1);
+        var supervisor = new WorkerSupervisor(Options(capacity: 1), TimeProvider.System,
+            NullLogger<WorkerSupervisor>.Instance, (_, _) => Task.FromResult<IWorkerProcess>(worker));
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+
+        await supervisor.StopAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(worker.Disposed);
+        Assert.Equal("Stopped", Assert.Single(supervisor.GetStatuses()).State);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken));
+        await supervisor.DisposeAsync();
+    }
+
+    [Fact]
     public async Task ReclamationDoesNotDiscardFailureBackoffOrHeldEntries()
     {
         var clock = new AdjustableClock();

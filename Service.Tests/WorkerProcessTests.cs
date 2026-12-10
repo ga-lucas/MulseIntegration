@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging.Abstractions;
 using Mulse.WorkerProtocol;
 using Wire = Mulse.WorkerProtocol.WorkerProtocol;
 
@@ -79,6 +80,205 @@ public sealed class WorkerProcessTests
         Assert.Equal("json-parse", result.Metadata["parsedBy"]);
         Assert.Equal("Json", result.Metadata["parsedFormat"]);
         await worker.PingAsync(timeout.Token);
+    }
+
+    [Fact]
+    public async Task SupervisorStartsAndRoutesJsonParseThroughRealWorker()
+    {
+        var options = new WorkerSupervisorOptions(2, 8, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-1", DateTimeOffset.Parse("2026-11-27T14:00:00Z"));
+        var input = new IntegrationBatch([new IntegrationPayload("record.txt", BinaryData.FromString("{\"status\":\"ready\"}"),
+            "text/plain", new Dictionary<string, string> { ["sourceId"] = "feed-a" })]);
+
+        var parsed = await supervisor.ParseAsync(context, "parse:records", new ModuleStepDefinition { Module = "json-parse" },
+            input, TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(parsed.Payloads);
+        Assert.Equal("record.json", payload.Name);
+        Assert.Equal("{\"status\":\"ready\"}", payload.Content.ToString());
+        Assert.Equal("feed-a", payload.Metadata["sourceId"]);
+        Assert.Equal("json-parse", payload.Metadata["parsedBy"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerRendersCombinedJsonBatchWithDifferentOutputCount()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-render", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([
+            new IntegrationPayload("one.json", BinaryData.FromString("{\"id\":1}"), "application/json", new Dictionary<string, string>()),
+            new IntegrationPayload("two.json", BinaryData.FromString("{\"id\":2}"), "application/json", new Dictionary<string, string>())]);
+
+        var rendered = await supervisor.RenderAsync(context, "delivery:0:render",
+            new ModuleStepDefinition { Module = "json-render", Settings = new() { ["combinePayloads"] = "true" } },
+            input, TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(rendered.Payloads);
+        Assert.Equal("combined.json", payload.Name);
+        Assert.Equal("[{\"id\":1},{\"id\":2}]", payload.Content.ToString());
+        Assert.Equal("json-render", payload.Metadata["renderedBy"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerParsesFlatFileThroughSupervisor()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-flat-parse", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([new IntegrationPayload("orders.csv", BinaryData.FromString("id,name\n1,Ada"),
+            "text/csv", new Dictionary<string, string> { ["sourceId"] = "feed-a" })]);
+
+        var parsed = await supervisor.ParseAsync(context, "parse:orders", new ModuleStepDefinition { Module = "flat-file-parse" },
+            input, TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(parsed.Payloads);
+        Assert.Equal("orders.json", payload.Name);
+        Assert.Equal("application/json", payload.ContentType);
+        Assert.Equal("Ada", System.Text.Json.Nodes.JsonNode.Parse(payload.Content.ToString())!["records"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal("feed-a", payload.Metadata["sourceId"]);
+        Assert.Equal("flat-file-parse", payload.Metadata["parsedBy"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerRendersFlatFileThroughSupervisor()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-flat-render", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([new IntegrationPayload("orders.json", BinaryData.FromString("{\"records\":[{\"id\":1,\"name\":\"Ada\"}]}"),
+            "application/json", new Dictionary<string, string> { ["sourceId"] = "feed-a" })]);
+
+        var rendered = await supervisor.RenderAsync(context, "delivery:0:render", new ModuleStepDefinition { Module = "flat-file-render" },
+            input, TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(rendered.Payloads);
+        Assert.Equal("orders.csv", payload.Name);
+        Assert.Equal("text/csv", payload.ContentType);
+        Assert.Equal("id,name" + Environment.NewLine + "1,Ada", payload.Content.ToString());
+        Assert.Equal("feed-a", payload.Metadata["sourceId"]);
+        Assert.Equal("flat-file-render", payload.Metadata["renderedBy"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerRendersXmlPartsFromMultipleInputs()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-xml-parts", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([
+            new IntegrationPayload("one.xml", BinaryData.FromString("<Order><Id>1</Id></Order>"), "application/xml", new Dictionary<string, string>()),
+            new IntegrationPayload("two.xml", BinaryData.FromString("<Order><Id>2</Id></Order>"), "application/xml", new Dictionary<string, string>())]);
+        var step = new ModuleStepDefinition
+        {
+            Module = "xml-parts-render",
+            Settings = new() { ["rootName"] = "Batch", ["partNames"] = "First,Second", ["outputName"] = "orders.xml" }
+        };
+
+        var rendered = await supervisor.RenderAsync(context, "delivery:0:render", step, input, TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(rendered.Payloads);
+        Assert.Equal("orders.xml", payload.Name);
+        Assert.Equal("<Batch><First><Order><Id>1</Id></Order></First><Second><Order><Id>2</Id></Order></Second></Batch>", payload.Content.ToString());
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task FlatFileParserConfigurationFailureDoesNotPoisonTheFlowWorker()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-flat-file-config", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([new IntegrationPayload("orders.csv", BinaryData.FromString("id,name\n1,Ada"),
+            "text/csv", new Dictionary<string, string>())]);
+        var invalidStep = new ModuleStepDefinition { Module = "flat-file-parse", Settings = new() { ["delimiter"] = "unknown" } };
+
+        var error = await Assert.ThrowsAsync<WorkerStageException>(() => supervisor.ParseAsync(context, "parse:orders", invalidStep,
+            input, TestContext.Current.CancellationToken));
+
+        Assert.Contains("failed in the worker", error.Message, StringComparison.Ordinal);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+
+        var parsed = await supervisor.ParseAsync(context, "parse:orders", new ModuleStepDefinition { Module = "flat-file-parse" },
+            input, TestContext.Current.CancellationToken);
+
+        Assert.Contains("Ada", Assert.Single(parsed.Payloads).Content.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task InvalidXmlStageDoesNotPoisonTheFlowWorker()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-xml", DateTimeOffset.UtcNow);
+        var invalid = new IntegrationBatch([new IntegrationPayload("bad.xml", BinaryData.FromString("<root>"),
+            "application/xml", new Dictionary<string, string>())]);
+        var error = await Assert.ThrowsAsync<WorkerStageException>(() => supervisor.RenderAsync(context, "delivery:0:render",
+            new ModuleStepDefinition { Module = "xml-render" }, invalid, TestContext.Current.CancellationToken));
+
+        Assert.Contains("xml-render", error.Message, StringComparison.Ordinal);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+
+        var valid = new IntegrationBatch([new IntegrationPayload("good.json", BinaryData.FromString("{\"ok\":true}"),
+            "application/json", new Dictionary<string, string>())]);
+        var rendered = await supervisor.RenderAsync(context, "delivery:0:render",
+            new ModuleStepDefinition { Module = "xml-render" }, valid, TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("<Integration>", Assert.Single(rendered.Payloads).Content.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task StuckStageTimesOutAndDoesNotAffectAnIndependentFlowWorker()
+    {
+        var dotnet = DotnetHost;
+        var testAssembly = typeof(Service.WorkerTestHost.Program).Assembly.Location;
+        var workerAssembly = typeof(Mulse.FlowWorker.Program).Assembly.Location;
+        var signalName = "mulse-worker-stage-test-" + Guid.NewGuid().ToString("N");
+        var flowId = "hang-stage:" + signalName;
+        await using var signal = new NamedPipeServerStream(signalName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var options = new WorkerSupervisorOptions(2, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10))
+            { StageTimeout = TimeSpan.FromMilliseconds(250) };
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, cancellationToken) => await WorkerProcess.StartAsync(flow, dotnet, flow == flowId ? testAssembly : workerAssembly,
+                StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext(flowId, "execution-hung-stage", DateTimeOffset.UtcNow);
+        var batch = new IntegrationBatch([new IntegrationPayload("input.json", BinaryData.FromString("{}"),
+            "application/json", new Dictionary<string, string>())]);
+        await supervisor.EnsureStartedAsync("invoices", TestContext.Current.CancellationToken);
+        using var outerTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        var invocation = supervisor.ParseAsync(context, "parse:primary", new ModuleStepDefinition { Module = "json-parse" }, batch, outerTimeout.Token);
+        await signal.WaitForConnectionAsync(outerTimeout.Token);
+        var marker = new byte[1];
+        await signal.ReadExactlyAsync(marker, outerTimeout.Token);
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => invocation.WaitAsync(outerTimeout.Token));
+
+        Assert.Contains("parse:primary", error.Message, StringComparison.Ordinal);
+        Assert.Equal("Backoff", supervisor.GetStatuses().Single(status => status.FlowId == flowId).State);
+        Assert.Equal("Ready", supervisor.GetStatuses().Single(status => status.FlowId == "invoices").State);
     }
 
     [Fact]

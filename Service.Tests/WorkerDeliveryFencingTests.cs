@@ -45,6 +45,7 @@ public sealed class WorkerDeliveryFencingTests
             Assert.Equal(original.Payload, saved.Payload);
         }
         var otherIntent = await pair.Journal.PrepareDeliveryIntentForWorkerAsync(invoices, Stage, action, batch, incarnation, independent, TestContext.Current.CancellationToken);
+        await pair.Journal.DeliveryStateForWorkerAsync(invoices, Stage, "InFlight", incarnation, independent, TestContext.Current.CancellationToken);
         await pair.Journal.DeliveryStateForWorkerAsync(invoices, Stage, "Succeeded", incarnation, independent, TestContext.Current.CancellationToken);
         Assert.NotEqual(intent.Id, otherIntent.Id);
 

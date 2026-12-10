@@ -422,6 +422,8 @@ internal sealed class WorkerProcess : IWorkerProcess
                         throw new InvalidDataException("Worker returned an invalid stage response.");
                     if (reply.Type == "stage-failed" && reply.State == "InvalidInput")
                         throw new WorkerStageException($"Stage '{stage}' rejected its input.");
+                    if (reply.Type == "stage-failed" && reply.State == "ModuleFailure")
+                        throw new WorkerStageException(reply.Detail ?? $"Stage '{stage}' failed in the worker.");
                     if (reply.Type != "stage-completed") throw new InvalidDataException("Worker returned an invalid stage response.");
                     outputEnvelope = await WorkerBatchProtocol.ReadEnvelopeAsync(_pipe, request.Token).ConfigureAwait(false);
                     if (outputEnvelope.Payloads.Count != outputs.Count)
@@ -447,6 +449,70 @@ internal sealed class WorkerProcess : IWorkerProcess
                     await stagedOutputs[index].CopyToAsync(outputs[index], cancellationToken).ConfigureAwait(false);
                 }
                 return outputEnvelope;
+            }
+            finally
+            {
+                if (stagedOutputs is not null)
+                    foreach (var stream in stagedOutputs) await stream.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally { _requests.Release(); }
+    }
+
+    internal async Task<(WorkerBatchEnvelope Envelope, byte[][] Payloads)> InvokeRenderStageAsync(string executionId, DateTimeOffset startedAt, string stage,
+        string moduleId, IReadOnlyDictionary<string, string> settings, WorkerBatchEnvelope inputEnvelope,
+        IReadOnlyList<Stream> inputStreams, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stage);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleId);
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(inputEnvelope);
+        ArgumentNullException.ThrowIfNull(inputStreams);
+        WorkerBatchProtocol.ValidateEnvelope(inputEnvelope);
+        if (inputStreams.Count != inputEnvelope.Payloads.Count || inputStreams.Any(stream => stream is null || !stream.CanRead))
+            throw new ArgumentException("Input streams must match the render batch descriptors and support reading.");
+
+        await _requests.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failed) throw new InvalidOperationException("The worker control channel has failed.");
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            Stream[]? stagedOutputs = null;
+            try
+            {
+                WorkerBatchEnvelope outputEnvelope;
+                try
+                {
+                    var id = Guid.NewGuid().ToString("N");
+                    await Wire.WriteAsync(_pipe, new("invoke-render-stage", Wire.Version, FlowId: _flowId,
+                        Generation: _generation, RequestId: id, ExecutionId: executionId, Stage: stage,
+                        StartedAt: startedAt, ModuleId: moduleId, Settings: settings), request.Token).ConfigureAwait(false);
+                    await WorkerBatchProtocol.WriteEnvelopeAsync(_pipe, inputEnvelope, request.Token).ConfigureAwait(false);
+                    await WorkerBatchProtocol.WritePayloadsAsync(_pipe, inputStreams, inputEnvelope, request.Token).ConfigureAwait(false);
+                    var reply = await Wire.ReadAsync(_pipe, request.Token).ConfigureAwait(false);
+                    if (reply.Version != Wire.Version || reply.FlowId != _flowId || reply.Generation != _generation
+                        || reply.RequestId != id || reply.Stage != stage)
+                        throw new InvalidDataException("Worker returned an invalid render response.");
+                    if (reply.Type == "stage-failed" && reply.State is "InvalidInput" or "ModuleFailure")
+                        throw new WorkerStageException(reply.Detail ?? $"Render module '{moduleId}' failed in the worker.");
+                    if (reply.Type != "stage-completed") throw new InvalidDataException("Worker returned an invalid render response.");
+                    outputEnvelope = await WorkerBatchProtocol.ReadEnvelopeAsync(_pipe, request.Token).ConfigureAwait(false);
+                    stagedOutputs = outputEnvelope.Payloads.Select(_ => (Stream)new MemoryStream()).ToArray();
+                    await WorkerBatchProtocol.ReadPayloadsAsync(_pipe, stagedOutputs, outputEnvelope, request.Token).ConfigureAwait(false);
+                }
+                catch (WorkerStageException) { throw; }
+                catch
+                {
+                    _failed = true;
+                    await _pipe.DisposeAsync().ConfigureAwait(false);
+                    await TerminateTrackedProcessAsync().ConfigureAwait(false);
+                    throw;
+                }
+
+                var payloads = stagedOutputs.Select(stream => ((MemoryStream)stream).ToArray()).ToArray();
+                return (outputEnvelope, payloads);
             }
             finally
             {

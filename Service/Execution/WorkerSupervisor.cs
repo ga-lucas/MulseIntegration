@@ -1,3 +1,5 @@
+using Mulse.WorkerProtocol;
+
 namespace Service.Execution;
 
 internal sealed record WorkerSupervisorOptions(
@@ -9,12 +11,14 @@ internal sealed record WorkerSupervisorOptions(
     TimeSpan StopTimeout,
     TimeSpan InitialBackoff,
     TimeSpan MaxBackoff,
-    TimeSpan StablePeriod);
+    TimeSpan StablePeriod,
+    TimeSpan? IdleTimeout = null,
+    TimeSpan? StageTimeout = null);
 
 internal sealed record WorkerStatus(string FlowId, string State, int? ProcessId, string? Generation,
     int ConsecutiveFailures, DateTimeOffset? RetryAfter, string? Error);
 
-internal sealed class WorkerSupervisor : IAsyncDisposable
+internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedService, IAsyncDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
@@ -34,7 +38,9 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
             || options.StartupTimeout <= TimeSpan.Zero || options.HeartbeatInterval <= TimeSpan.Zero
             || options.HeartbeatTimeout <= TimeSpan.Zero || options.StopTimeout <= TimeSpan.Zero
             || options.InitialBackoff <= TimeSpan.Zero || options.MaxBackoff < options.InitialBackoff
-            || options.StablePeriod <= TimeSpan.Zero)
+            || options.StablePeriod <= TimeSpan.Zero || (options.IdleTimeout is { } idleTimeout && idleTimeout <= TimeSpan.Zero)
+            || (options.StageTimeout is { } stageTimeout
+                && (stageTimeout <= TimeSpan.Zero || stageTimeout.TotalMilliseconds > uint.MaxValue - 1)))
             throw new ArgumentOutOfRangeException(nameof(options), "Worker supervisor limits and durations must be positive and consistent.");
         _options = options;
         _clock = clock;
@@ -80,7 +86,11 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                 lock (_sync)
                 {
                     ObjectDisposedException.ThrowIf(_closing, this);
-                    if (entry.Status.State is "Ready" or "Running") return entry.Status;
+                    if (entry.Status.State is "Ready" or "Running")
+                    {
+                        entry.LastUsedAt = _clock.GetUtcNow();
+                        return entry.Status;
+                    }
                     if (entry.Status.State == "Held") throw new InvalidOperationException("Worker ownership or termination is unresolved; replacement is blocked.");
                     if (entry.Status.RetryAfter is { } retry && retry > _clock.GetUtcNow())
                         throw new AdmissionRejectedException($"Worker restart is deferred until {retry:O}.");
@@ -97,6 +107,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                     lock (_sync)
                     {
                         entry.ReadyAt = _clock.GetUtcNow();
+                        entry.LastUsedAt = entry.ReadyAt;
                         entry.Status = entry.Status with { State = "Ready", ProcessId = worker.ProcessId, Generation = worker.Generation };
                     }
                     entry.Monitor = MonitorAsync(entry, worker);
@@ -124,6 +135,132 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
                     if (exception is not OperationCanceledException || (!cancellationToken.IsCancellationRequested && !_stopping.IsCancellationRequested))
                         _logger.LogError(exception, "Worker startup failed for flow {FlowId}.", entry.FlowId);
                     throw;
+                }
+            }
+            finally { entry.Gate.Release(); }
+        }
+        finally { ReleaseReference(entry); }
+    }
+
+    public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+        IntegrationBatch batch, CancellationToken cancellationToken)
+        => ExecuteDataStageAsync(context, stageId, step, batch, render: false, cancellationToken);
+
+    public Task<IntegrationBatch> RenderAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+        IntegrationBatch batch, CancellationToken cancellationToken)
+        => ExecuteDataStageAsync(context, stageId, step, batch, render: true, cancellationToken);
+
+    private async Task<IntegrationBatch> ExecuteDataStageAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+        IntegrationBatch batch, bool render, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stageId);
+        ArgumentNullException.ThrowIfNull(step);
+        ArgumentNullException.ThrowIfNull(batch);
+        var supported = render
+            ? step.Module.Equals("json-render", StringComparison.OrdinalIgnoreCase)
+                || step.Module.Equals("xml-render", StringComparison.OrdinalIgnoreCase)
+                || step.Module.Equals("xml-parts-render", StringComparison.OrdinalIgnoreCase)
+                || step.Module.Equals("flat-file-render", StringComparison.OrdinalIgnoreCase)
+            : step.Module.Equals("json-parse", StringComparison.OrdinalIgnoreCase)
+                || step.Module.Equals("flat-file-parse", StringComparison.OrdinalIgnoreCase);
+        if (!supported) throw new NotSupportedException($"The isolated worker does not support {(render ? "render" : "parse")} module '{step.Module}'.");
+
+        var payloadBytes = batch.Payloads.Select(payload => payload.Content.ToArray()).ToArray();
+        var envelope = new WorkerBatchEnvelope(batch.Payloads.Select((payload, index) =>
+            new WorkerPayloadDescriptor(payload.Name, payload.ContentType, payloadBytes[index].LongLength,
+                new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase))).ToArray());
+        WorkerBatchProtocol.ValidateEnvelope(envelope);
+
+        await EnsureStartedAsync(context.FlowId, cancellationToken).ConfigureAwait(false);
+        Entry? entry;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            _entries.TryGetValue(context.FlowId, out entry);
+            if (entry is not null) entry.References++;
+        }
+        if (entry is null) throw new InvalidOperationException("The worker stopped before the data stage was admitted.");
+
+        try
+        {
+            await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                WorkerProcess worker;
+                lock (_sync)
+                {
+                    ObjectDisposedException.ThrowIf(_closing, this);
+                    if (entry.Status.State != "Ready" || entry.Worker is not WorkerProcess readyWorker)
+                        throw new InvalidOperationException("The isolated worker is not ready for a stage invocation.");
+                    worker = readyWorker;
+                    entry.LastUsedAt = _clock.GetUtcNow();
+                    entry.Status = entry.Status with { State = "Running" };
+                }
+
+                using var stageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+                if (_options.StageTimeout is { } timeout) stageDeadline.CancelAfter(timeout);
+                var inputs = payloadBytes.Select(bytes => (Stream)new MemoryStream(bytes, writable: false)).ToArray();
+                Stream[] outputs = render ? [] : batch.Payloads.Select(_ => (Stream)new MemoryStream()).ToArray();
+                try
+                {
+                    IntegrationBatch result;
+                    if (render)
+                    {
+                        var rendered = await worker.InvokeRenderStageAsync(context.ExecutionId, context.StartedAt, stageId,
+                            step.Module, step.Settings, envelope, inputs, stageDeadline.Token).ConfigureAwait(false);
+                        result = new IntegrationBatch(rendered.Envelope.Payloads.Select((payload, index) =>
+                            new IntegrationPayload(payload.Name, BinaryData.FromBytes(rendered.Payloads[index]), payload.ContentType,
+                                new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase))).ToArray());
+                    }
+                    else
+                    {
+                        var outputEnvelope = await worker.InvokeParseStageAsync(context.ExecutionId, context.StartedAt, stageId,
+                            step.Module, step.Settings, envelope, inputs, outputs, stageDeadline.Token).ConfigureAwait(false);
+                        result = new IntegrationBatch(outputEnvelope.Payloads.Select((payload, index) =>
+                        {
+                            outputs[index].Position = 0;
+                            return new IntegrationPayload(payload.Name, BinaryData.FromStream(outputs[index]), payload.ContentType,
+                                new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase));
+                        }).ToArray());
+                    }
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(entry.Worker, worker) && entry.Status.State == "Running")
+                        {
+                            entry.LastUsedAt = _clock.GetUtcNow();
+                            entry.Status = entry.Status with { State = "Ready" };
+                        }
+                    }
+                    return result;
+                }
+                catch (OperationCanceledException exception) when (stageDeadline.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested && !_stopping.IsCancellationRequested)
+                {
+                    await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
+                    throw new TimeoutException($"Isolated stage '{stageId}' exceeded its {_options.StageTimeout} execution deadline; the worker was stopped.", exception);
+                }
+                catch (WorkerStageException)
+                {
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(entry.Worker, worker) && entry.Status.State == "Running")
+                        {
+                            entry.LastUsedAt = _clock.GetUtcNow();
+                            entry.Status = entry.Status with { State = "Ready" };
+                        }
+                    }
+                    throw;
+                }
+                catch
+                {
+                    await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
+                    throw;
+                }
+                finally
+                {
+                    foreach (var stream in inputs) await stream.DisposeAsync().ConfigureAwait(false);
+                    foreach (var stream in outputs) await stream.DisposeAsync().ConfigureAwait(false);
                 }
             }
             finally { entry.Gate.Release(); }
@@ -380,29 +517,55 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
             while (true)
             {
                 await Task.Delay(_options.HeartbeatInterval, _clock, _stopping.Token).ConfigureAwait(false);
+                var idleBefore = DateTimeOffset.MinValue;
+                var retireForIdle = false;
                 await entry.Gate.WaitAsync(_stopping.Token).ConfigureAwait(false);
                 try
                 {
                     if (!ReferenceEquals(entry.Worker, worker)) return;
-                    try
+                    lock (_sync)
                     {
-                        if (worker.HasExited) throw new InvalidOperationException("Worker exited unexpectedly.");
-                        using var timeout = new CancellationTokenSource(_options.HeartbeatTimeout);
-                        await worker.PingAsync(timeout.Token).ConfigureAwait(false);
-                        lock (_sync)
+                        if (_options.IdleTimeout is { } idleTimeout && entry.Status.State == "Ready"
+                            && entry.References == 0 && entry.Assignment is null && entry.JournalSession is null)
                         {
-                            if (_clock.GetUtcNow() - entry.ReadyAt >= _options.StablePeriod && entry.Status.ConsecutiveFailures != 0)
-                                entry.Status = entry.Status with { ConsecutiveFailures = 0 };
+                            idleBefore = _clock.GetUtcNow() - idleTimeout;
+                            retireForIdle = entry.LastUsedAt <= idleBefore;
                         }
                     }
-                    catch (Exception exception)
+                    if (!retireForIdle)
                     {
-                        _logger.LogError(exception, "Worker for flow {FlowId} failed its liveness check.", entry.FlowId);
-                        await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
-                        return;
+                        try
+                        {
+                            if (worker.HasExited) throw new InvalidOperationException("Worker exited unexpectedly.");
+                            using var timeout = new CancellationTokenSource(_options.HeartbeatTimeout);
+                            await worker.PingAsync(timeout.Token).ConfigureAwait(false);
+                            lock (_sync)
+                            {
+                                if (_clock.GetUtcNow() - entry.ReadyAt >= _options.StablePeriod && entry.Status.ConsecutiveFailures != 0)
+                                    entry.Status = entry.Status with { ConsecutiveFailures = 0 };
+                            }
+                        }
+                        catch (Exception exception)
+                        {
+                            _logger.LogError(exception, "Worker for flow {FlowId} failed its liveness check.", entry.FlowId);
+                            await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
+                            return;
+                        }
                     }
                 }
                 finally { entry.Gate.Release(); }
+
+                if (retireForIdle)
+                {
+                    try { await StopEntryAsync(entry, _stopping.Token, idleBefore).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { throw; }
+                    catch (Exception exception)
+                    {
+                        _logger.LogError(exception, "Idle worker retirement failed for flow {FlowId}.", entry.FlowId);
+                        return;
+                    }
+                    if (!ReferenceEquals(entry.Worker, worker)) return;
+                }
             }
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
@@ -426,11 +589,20 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         }
     }
 
-    private async Task StopEntryAsync(Entry entry, CancellationToken cancellationToken)
+    private async Task StopEntryAsync(Entry entry, CancellationToken cancellationToken, DateTimeOffset? idleBefore = null)
     {
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (idleBefore is { } cutoff)
+            {
+                lock (_sync)
+                {
+                    if (entry.References != 0 || entry.Status.State != "Ready" || entry.Assignment is not null
+                        || entry.JournalSession is not null || entry.LastUsedAt > cutoff)
+                        return;
+                }
+            }
             var worker = entry.Worker;
             if (worker is null)
             {
@@ -519,6 +691,14 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         };
     }
 
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => DisposeAsync().AsTask();
+
     public async ValueTask DisposeAsync()
     {
         Entry[] entries;
@@ -548,6 +728,7 @@ internal sealed class WorkerSupervisor : IAsyncDisposable
         public DurableAssignment? Assignment { get; set; }
         public Task? Monitor { get; set; }
         public DateTimeOffset ReadyAt { get; set; }
+        public DateTimeOffset LastUsedAt { get; set; }
         public WorkerStatus Status { get; set; } = new(flowId, "Stopped", null, null, 0, null, null);
     }
 }

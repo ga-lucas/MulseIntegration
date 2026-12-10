@@ -64,7 +64,7 @@ public static class Program
         var initialization = await Wire.ReadAsync(pipe, timeout.Token);
         var parts = initialization.FlowId?.Split(':');
         if (initialization.Type != "initialize" || initialization.Version != Wire.Version
-            || parts is not ["hang-startup" or "hang-stop" or "ack-stop-hang", { Length: > 0 }] || string.IsNullOrEmpty(initialization.Generation))
+            || parts is not ["hang-startup" or "hang-stop" or "ack-stop-hang" or "hang-stage", { Length: > 0 }] || string.IsNullOrEmpty(initialization.Generation))
             throw new InvalidDataException("Unexpected test worker initialization.");
         if (parts[0] == "hang-startup")
         {
@@ -79,6 +79,11 @@ public static class Program
                 throw new InvalidDataException("Unexpected test worker request.");
             if (request.Type == "ping")
                 await Wire.WriteAsync(pipe, new("pong", Wire.Version, Generation: initialization.Generation, RequestId: request.RequestId), CancellationToken.None);
+            else if (parts[0] == "hang-stage" && request.Type is "invoke-parse-stage" or "invoke-render-stage")
+            {
+                await SignalAsync(parts[1], timeout.Token);
+                await Task.Delay(Timeout.InfiniteTimeSpan);
+            }
             else if (request.Type == "stop")
             {
                 if (parts[0] == "ack-stop-hang")
