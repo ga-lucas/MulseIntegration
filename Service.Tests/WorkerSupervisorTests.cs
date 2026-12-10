@@ -194,6 +194,28 @@ public sealed class WorkerSupervisorTests
     }
 
     [Fact]
+    public async Task InvalidInputEnvelopeIsRejectedBeforeStartingAWorker()
+    {
+        var starts = 0;
+        await using var supervisor = new WorkerSupervisor(Options(capacity: 1), TimeProvider.System,
+            NullLogger<WorkerSupervisor>.Instance, (_, _) =>
+            {
+                starts++;
+                return Task.FromResult<IWorkerProcess>(new FakeWorker(starts));
+            });
+        var metadata = Enumerable.Range(0, Mulse.WorkerProtocol.WorkerBatchProtocol.MaxMetadataEntries + 1)
+            .ToDictionary(index => $"key-{index}", _ => "value");
+        var batch = new IntegrationBatch([new("input.json", BinaryData.FromString("{}"), "application/json", metadata)]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => supervisor.ParseAsync(
+            new("orders", "execution", DateTimeOffset.UtcNow), "parse", new ModuleStepDefinition { Module = "json-parse" },
+            batch, TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, starts);
+        Assert.Empty(supervisor.GetStatuses());
+    }
+
+    [Fact]
     public async Task StartupFailureBacksOffAndDoesNotExhaustOtherFlowCapacity()
     {
         var clock = new AdjustableClock();

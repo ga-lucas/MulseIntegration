@@ -7,7 +7,8 @@ RUN dotnet publish Service/Service.csproj -c "$BUILD_CONFIGURATION" -o /app/publ
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
-RUN mkdir -p Data Runtime SampleData/Outbox \
+RUN test -s /app/flow-worker/Mulse.FlowWorker.dll \
+    && mkdir -p Data Runtime SampleData/Outbox \
     && chown "$APP_UID" Data Runtime SampleData/Outbox
 USER $APP_UID
 EXPOSE 8080

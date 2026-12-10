@@ -1681,8 +1681,10 @@ on that flow's runtime lock, so a burst for one flow cannot consume all global e
 requests are rejected with **503 / Retry-After: 5**; durable trigger work remains pending for a later poll.
 
 An experimental process-isolation slice can be enabled with `FlowWorkers:IsolatedDataStages=true`
-(`FlowWorkers:IsolatedJsonParsing` is a compatibility alias). It runs only the built-in JSON and flat-file parsers,
-JSON/XML/flat-file renderers, and XML-parts renderer in a supervised per-flow worker. Configure absolute `FlowWorkers:DotnetPath` and
+(`FlowWorkers:IsolatedJsonParsing` is a compatibility alias). It runs the built-in JSON, flat-file, XSD-aware XML,
+and XML-envelope debatch parsers, plus the built-in JSON/XML/flat-file renderers and CompatibilityPack XML mapping,
+XSLT, SOAP-envelope, XML child-select, namespace-removal, and flat-file-schema renderers in a supervised per-flow worker.
+Configure absolute `FlowWorkers:DotnetPath` and
 `FlowWorkers:AssemblyPath` values; the worker pool defaults to eight processes, retires idle workers after
 300 seconds (`FlowWorkers:IdleTimeoutSeconds`), and stops a data-stage invocation after 300 seconds
 (`FlowWorkers:StageTimeoutSeconds`). A timed-out worker is terminated and the timeout is surfaced to the existing stage retry policy;
@@ -1690,8 +1692,20 @@ there is no automatic replay or in-process fallback. Fetch, augment, delivery, t
 still run in the Service process. This opt-in process boundary has no OS-enforced CPU/memory limits and is not a
 security sandbox; cross-platform deployment and full-flow recovery remain incomplete.
 
-Admission limits still do not provide CPU/memory isolation. Most module execution continues in the Service
-process; isolated mode currently covers only the data stages listed above.
+The `flow-worker-gates` CI workflow exercises published framework-dependent workers on Windows and Linux, builds the
+Linux Dockerfile and checks that the worker is present in the image, and runs worker journal/fencing/recovery tests
+against SQLite, PostgreSQL and SQL Server on Linux. That provider coverage is not yet available on Windows; AppHost,
+self-contained and RID-specific publish paths remain unverified. JSON mode remains outside the fenced worker recovery
+prototype. The workflow is a gate, not evidence of a passing release by itself; isolated mode remains opt-in and must
+not become the default until every release gate in the isolation plan is green on both supported operating systems.
+
+Built-in parser inspection in the flow designer uses the worker when isolation is enabled; unsupported parser previews
+fail closed instead of invoking plugin code in Service. Mapping-transform previews and package discovery, initialization,
+reload, disposal and most lifecycle work remain in Service. Fetch, augment, delivery, triggers, external plugins and
+other module categories also remain service-owned. The worker diagnostics endpoint reports pool capacity and process
+state, including backoff and held failures. The Storage operations panel can retry cleanup/reconciliation for a held
+worker, but unknown external effects and unresolved assignment ownership still require manual inspection. Isolation
+covers only the parser and renderer stages listed above and does not provide CPU/memory limits or a security sandbox.
 `Persistence:History:MaxPendingMessages`
 (`Persistence__History__MaxPendingMessages`) defaults to **10000**, range 1-1000000, and bounds Pending,
 Claimed and Held database inbox messages. New acceptance fails explicitly when full; an identical existing

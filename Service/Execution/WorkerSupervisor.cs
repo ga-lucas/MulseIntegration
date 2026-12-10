@@ -167,17 +167,12 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
         ArgumentNullException.ThrowIfNull(step);
         ArgumentNullException.ThrowIfNull(batch);
         var supported = render
-            ? step.Module.Equals("json-render", StringComparison.OrdinalIgnoreCase)
-                || step.Module.Equals("xml-render", StringComparison.OrdinalIgnoreCase)
-                || step.Module.Equals("xml-parts-render", StringComparison.OrdinalIgnoreCase)
-                || step.Module.Equals("flat-file-render", StringComparison.OrdinalIgnoreCase)
-            : step.Module.Equals("json-parse", StringComparison.OrdinalIgnoreCase)
-                || step.Module.Equals("flat-file-parse", StringComparison.OrdinalIgnoreCase);
+            ? WorkerStageModules.SupportsRender(step.Module)
+            : WorkerStageModules.SupportsParse(step.Module);
         if (!supported) throw new NotSupportedException($"The isolated worker does not support {(render ? "render" : "parse")} module '{step.Module}'.");
 
-        var payloadBytes = batch.Payloads.Select(payload => payload.Content.ToArray()).ToArray();
-        var envelope = new WorkerBatchEnvelope(batch.Payloads.Select((payload, index) =>
-            new WorkerPayloadDescriptor(payload.Name, payload.ContentType, payloadBytes[index].LongLength,
+        var envelope = new WorkerBatchEnvelope(batch.Payloads.Select(payload =>
+            new WorkerPayloadDescriptor(payload.Name, payload.ContentType, payload.Content.Length,
                 new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase))).ToArray());
         WorkerBatchProtocol.ValidateEnvelope(envelope);
 
@@ -203,17 +198,27 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                     if (entry.Status.State != "Ready" || entry.Worker is not WorkerProcess readyWorker)
                         throw new InvalidOperationException("The isolated worker is not ready for a stage invocation.");
                     worker = readyWorker;
-                    entry.LastUsedAt = _clock.GetUtcNow();
-                    entry.Status = entry.Status with { State = "Running" };
                 }
 
                 using var stageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
-                if (_options.StageTimeout is { } timeout) stageDeadline.CancelAfter(timeout);
-                var inputs = payloadBytes.Select(bytes => (Stream)new MemoryStream(bytes, writable: false)).ToArray();
-                Stream[] outputs = render ? [] : batch.Payloads.Select(_ => (Stream)new MemoryStream()).ToArray();
+                Stream[] inputs = [];
+                Stream[] outputs = [];
+                var invocationStarted = false;
                 try
                 {
+                    inputs = batch.Payloads.Select(payload => (Stream)payload.Content.ToStream()).ToArray();
+                    outputs = render ? [] : batch.Payloads.Select(_ => (Stream)new MemoryStream()).ToArray();
+                    lock (_sync)
+                    {
+                        ObjectDisposedException.ThrowIf(_closing, this);
+                        if (entry.Status.State != "Ready" || !ReferenceEquals(entry.Worker, worker) || worker.HasExited)
+                            throw new InvalidOperationException("The isolated worker stopped before its data stage was admitted.");
+                        entry.LastUsedAt = _clock.GetUtcNow();
+                        entry.Status = entry.Status with { State = "Running" };
+                    }
+                    if (_options.StageTimeout is { } timeout) stageDeadline.CancelAfter(timeout);
                     IntegrationBatch result;
+                    invocationStarted = true;
                     if (render)
                     {
                         var rendered = await worker.InvokeRenderStageAsync(context.ExecutionId, context.StartedAt, stageId,
@@ -263,7 +268,7 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                 }
                 catch
                 {
-                    await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
+                    if (invocationStarted) await CleanupFailedWorkerAsync(entry, worker).ConfigureAwait(false);
                     throw;
                 }
                 finally
@@ -287,6 +292,25 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
         }
         if (entry is null) throw new KeyNotFoundException($"No worker is tracked for flow '{flowId}'.");
         try { await StopEntryAsync(entry, cancellationToken).ConfigureAwait(false); }
+        finally { ReleaseReference(entry); }
+    }
+
+    public async Task<WorkerStatus> ReconcileHeldWorkerAsync(string flowId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(flowId);
+        Entry? entry;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            _entries.TryGetValue(flowId, out entry);
+            if (entry is not null) entry.References++;
+        }
+        if (entry is null) throw new KeyNotFoundException($"No worker is tracked for flow '{flowId}'.");
+        try
+        {
+            await StopEntryAsync(entry, cancellationToken, requireHeld: true).ConfigureAwait(false);
+            lock (_sync) return entry.Status;
+        }
         finally { ReleaseReference(entry); }
     }
 
@@ -598,11 +622,23 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
         }
     }
 
-    private async Task StopEntryAsync(Entry entry, CancellationToken cancellationToken, DateTimeOffset? idleBefore = null)
+    private async Task StopEntryAsync(Entry entry, CancellationToken cancellationToken, DateTimeOffset? idleBefore = null,
+        bool requireHeld = false)
     {
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (requireHeld)
+            {
+                lock (_sync)
+                {
+                    ObjectDisposedException.ThrowIf(_closing, this);
+                    if (entry.Status.State != "Held")
+                        throw new InvalidOperationException("Only a held worker can be reconciled.");
+                    if (entry.Worker is null)
+                        throw new FlowDurabilityException("No retained worker process is available; inspect persisted ownership before manual recovery.");
+                }
+            }
             if (idleBefore is { } cutoff)
             {
                 lock (_sync)
@@ -651,7 +687,7 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                             ProcessId = null,
                             Generation = null,
                             RetryAfter = null,
-                            Error = stopFailure is null ? null : "Worker did not stop gracefully."
+                            Error = stopFailure is null || requireHeld ? null : "Worker did not stop gracefully."
                         };
                     }
                 }
@@ -662,7 +698,7 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                 throw new WorkerCleanupException("Worker cleanup or ownership reconciliation failed; replacement remains blocked.",
                     stopFailure is null ? exception : new AggregateException(stopFailure, exception));
             }
-            if (stopFailure is not null)
+            if (stopFailure is not null && !requireHeld)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(stopFailure).Throw();
         }
         finally { entry.Gate.Release(); }

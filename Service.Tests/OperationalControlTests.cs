@@ -15,6 +15,19 @@ namespace Service.Tests;
 
 public sealed class OperationalControlTests
 {
+    [Fact]
+    public void IsolatedDataStages_RemainsDisabledByDefault()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var registrations = new ServiceCollection().AddLogging();
+        registrations.AddMulsePlatform(configuration, Path.GetTempPath());
+
+        using var services = registrations.BuildServiceProvider();
+
+        Assert.Null(services.GetService<WorkerSupervisor>());
+        Assert.Null(services.GetService<IIsolatedDataStageExecutor>());
+    }
+
     [Theory]
     [InlineData("execute")]
     [InlineData("deadline")]
@@ -43,6 +56,48 @@ public sealed class OperationalControlTests
         };
         await Assert.ThrowsAsync<AdmissionRejectedException>(action);
         Assert.Equal(0, coordinator.GetStatus().ActiveExecutions);
+    }
+
+    [Fact]
+    public async Task HeldWorkerCanBeReconciledThroughOperationsEndpointAfterExitIsConfirmed()
+    {
+        var worker = new ReconciliationWorker();
+        var supervisor = new WorkerSupervisor(new WorkerSupervisorOptions(1, 4, TimeSpan.FromSeconds(5),
+            TimeSpan.FromHours(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(2)), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromResult<IWorkerProcess>(worker));
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.StopAsync("orders", TestContext.Current.CancellationToken));
+        Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(supervisor);
+        await using var app = builder.Build();
+        app.MapProcessingEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            using var response = await http.PostAsync("/api/workspace/processing/workers/orders/reconcile", null, TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<FlowWorkerStatusResponse>(TestContext.Current.CancellationToken);
+            Assert.NotNull(result);
+            Assert.Equal("Stopped", result.State);
+            Assert.True(worker.HasExited);
+            using var poolResponse = await http.GetAsync("/api/workspace/processing/workers", TestContext.Current.CancellationToken);
+            var pool = await poolResponse.Content.ReadFromJsonAsync<FlowWorkerPoolResponse>(TestContext.Current.CancellationToken);
+            Assert.NotNull(pool);
+            Assert.Equal(0, pool.AllocatedWorkers);
+
+            using var repeated = await http.PostAsync("/api/workspace/processing/workers/orders/reconcile", null, TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+        await supervisor.DisposeAsync();
     }
 
     [Fact]
@@ -220,6 +275,29 @@ public sealed class OperationalControlTests
             if (key.StartsWith("Processing:", StringComparison.Ordinal)) _ = services.GetRequiredService<IOptions<ProcessingOptions>>().Value;
             else _ = services.GetRequiredService<IOptions<FlowHistoryOptions>>().Value;
         });
+    }
+
+    private sealed class ReconciliationWorker : IWorkerProcess
+    {
+        private int _stopCalls;
+        private int _disposeCalls;
+
+        public int ProcessId => 2345;
+        public string Generation => "reconciliation-generation";
+        public bool HasExited { get; private set; }
+        public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _stopCalls) == 1) throw new IOException("Simulated stop failure.");
+            HasExited = true;
+            return Task.CompletedTask;
+        }
+        public ValueTask DisposeAsync()
+        {
+            if (Interlocked.Increment(ref _disposeCalls) == 1) throw new IOException("Simulated cleanup failure.");
+            HasExited = true;
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class DiagnosticsWorker : IWorkerProcess

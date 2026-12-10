@@ -104,6 +104,94 @@ public sealed class WorkerProcessTests
         Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
     }
 
+    [Theory]
+    [InlineData("xml-xsd-parse", "<Order><Id>7</Id></Order>", "", "xmlRootElement", "Order")]
+    [InlineData("xml-envelope-debatch-parse", "<Envelope><Body><Order>7</Order></Body></Envelope>", "//*[local-name()='Body']", "debatchCount", "1")]
+    public async Task RealWorkerRunsCompatibilityParseModules(string module, string inputText, string selector, string metadataKey, string metadataValue)
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var step = new ModuleStepDefinition { Module = module };
+        if (selector.Length > 0) step.Settings["bodyXPath"] = selector;
+        var parsed = await supervisor.ParseAsync(new("orders", "execution-compat-parse", DateTimeOffset.UtcNow), $"parse:{module}", step,
+            new IntegrationBatch([new IntegrationPayload("message.xml", BinaryData.FromString(inputText), "application/xml", new Dictionary<string, string>())]),
+            TestContext.Current.CancellationToken);
+
+        var payload = Assert.Single(parsed.Payloads);
+        Assert.Equal(metadataValue, payload.Metadata[metadataKey]);
+        Assert.Equal(module, payload.Metadata["parsedBy"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerRunsCompatibilityRenderModules()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-compat-render", DateTimeOffset.UtcNow);
+        var invocation = 0;
+        async Task<IntegrationPayload> Render(string module, string input, Dictionary<string, string>? settings = null)
+        {
+            var batch = new IntegrationBatch([new IntegrationPayload("message.xml", BinaryData.FromString(input), "application/xml", new Dictionary<string, string>())]);
+            var rendered = await supervisor.RenderAsync(context, $"delivery:{invocation++}:render",
+                new ModuleStepDefinition { Module = module, Settings = settings ?? new() }, batch, TestContext.Current.CancellationToken);
+            return Assert.Single(rendered.Payloads);
+        }
+
+        var noNamespaces = await Render("xml-remove-namespaces-render", "<n:Order xmlns:n='urn:orders'><n:Id>7</n:Id></n:Order>");
+        Assert.Equal("<Order><Id>7</Id></Order>", noNamespaces.Content.ToString());
+
+        var flatFile = await Render("flat-file-schema-render", FlatFileSchemaRenderTests.Xml("<Title>T</Title><Line><Name>Ada</Name><Qty>1</Qty><Note>n</Note></Line>"),
+            new() { ["schemaText"] = FlatFileSchemaRenderTests.DelimitedSchema() });
+        Assert.Equal("T\r\nAda,1,n\r\n", flatFile.Content.ToString());
+
+        var selected = await Render("xml-child-select", "<Envelope><Header/><Body><Order>7</Order></Body></Envelope>", new() { ["partNumber"] = "2" });
+        Assert.Equal("<Body><Order>7</Order></Body>", selected.Content.ToString());
+        Assert.Empty(selected.Metadata);
+
+        var xslt = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'>"
+            + "<Result><xsl:value-of select='/Order/Id'/></Result></xsl:template></xsl:stylesheet>";
+        var transformed = await Render("xslt-render", "<Order><Id>7</Id></Order>", new() { ["xsltText"] = xslt });
+        Assert.Contains("<Result>7</Result>", transformed.Content.ToString(), StringComparison.Ordinal);
+        Assert.Equal("xslt-render", transformed.Metadata["renderedBy"]);
+
+        var mapped = await Render("xml-mapping-render", XmlMappingTests.Sample, new() { ["mappingJson"] = XmlMappingTests.Json() });
+        var mappedXml = System.Xml.Linq.XDocument.Parse(mapped.Content.ToString());
+        Assert.Equal("42", mappedXml.Descendants().Single(element => element.Name.LocalName == "Number").Value);
+        Assert.Equal("xml-mapping-render", mapped.Metadata["renderedBy"]);
+
+        var soap = await Render("soap-envelope-render", "<Order><Id>7</Id></Order>");
+        Assert.Contains("<Envelope", soap.Content.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Soap", soap.Metadata["renderedFormat"]);
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
+    [Fact]
+    public async Task RealWorkerContainsCompatibilityModuleFailureAndRemainsReady()
+    {
+        var options = new WorkerSupervisorOptions(1, 4, StartupTimeout, TimeSpan.FromHours(1), TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+        await using var supervisor = new WorkerSupervisor(options, TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, DotnetHost, WorkerAssembly, StartupTimeout, cancellationToken).ConfigureAwait(false));
+        var context = new FlowExecutionContext("orders", "execution-module-failure", DateTimeOffset.UtcNow);
+        var input = new IntegrationBatch([new IntegrationPayload("message.xml", BinaryData.FromString("<Order />"), "application/xml", new Dictionary<string, string>())]);
+        var missingStylesheet = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing.xslt");
+
+        await Assert.ThrowsAsync<WorkerStageException>(() => supervisor.RenderAsync(context, "delivery:0:render",
+            new ModuleStepDefinition { Module = "xslt-render", Settings = new() { ["xsltPath"] = missingStylesheet } }, input,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+        var rendered = await supervisor.RenderAsync(context, "delivery:0:render",
+            new ModuleStepDefinition { Module = "xml-render" }, input, TestContext.Current.CancellationToken);
+        Assert.Equal("<Order />", Assert.Single(rendered.Payloads).Content.ToString());
+        Assert.Equal("Ready", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
     [Fact]
     public async Task RealWorkerRendersCombinedJsonBatchWithDifferentOutputCount()
     {

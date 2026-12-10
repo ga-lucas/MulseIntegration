@@ -362,6 +362,19 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<ProcessingBacklogViewModel>(response, cancellationToken, "processing backlog").ConfigureAwait(false);
     }
 
+    public async Task<FlowWorkerPoolViewModel> GetFlowWorkersAsync(CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync("/api/workspace/processing/workers", cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<FlowWorkerPoolViewModel>(response, cancellationToken, "worker status").ConfigureAwait(false);
+    }
+
+    public async Task<FlowWorkerStatusViewModel> ReconcileHeldWorkerAsync(string flowId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsync($"/api/workspace/processing/workers/{Uri.EscapeDataString(flowId)}/reconcile",
+            content: null, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<FlowWorkerStatusViewModel>(response, cancellationToken, "worker reconciliation").ConfigureAwait(false);
+    }
+
     public async Task<ProcessingStatusViewModel> SetMaintenanceAsync(bool requested, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PutAsJsonAsync("/api/workspace/processing/maintenance", new { Requested = requested }, cancellationToken).ConfigureAwait(false);

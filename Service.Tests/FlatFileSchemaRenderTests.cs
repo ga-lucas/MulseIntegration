@@ -17,7 +17,7 @@ public sealed class FlatFileSchemaRenderTests
         => $"<xs:element name=\"{name}\" type=\"{type}\" {occurs}>{FieldInfo($"sequence_number=\"{sequence}\" justification=\"left\" {attributes}")}</xs:element>";
 
     // Header line, then comma-separated detail lines, each line ended by CRLF.
-    private static string DelimitedSchema(string fieldAttributes = "") =>
+    internal static string DelimitedSchema(string fieldAttributes = "") =>
         Header + Info("File") +
         "<xs:element name=\"File\">" + Record("structure=\"delimited\" child_delimiter_type=\"hex\" child_delimiter=\"0x0D 0x0A\" child_order=\"postfix\" sequence_number=\"1\"") +
         "<xs:complexType><xs:sequence>" +
@@ -26,7 +26,7 @@ public sealed class FlatFileSchemaRenderTests
         "<xs:complexType><xs:sequence>" + Field("Name", 1, fieldAttributes) + Field("Qty", 2) + Field("Note", 3, occurs: "minOccurs=\"0\"") + "</xs:sequence></xs:complexType></xs:element>" +
         "</xs:sequence></xs:complexType></xs:element></xs:schema>";
 
-    private static string Xml(string body) => $"<File xmlns=\"urn:t\">{body}</File>";
+    internal static string Xml(string body) => $"<File xmlns=\"urn:t\">{body}</File>";
 
     private static string Render(string schema, string xml, FlatFileRenderOptions? options = null)
         => FlatFileSchema.Compile([schema]).Render(xml, options);

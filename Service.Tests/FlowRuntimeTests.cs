@@ -91,6 +91,8 @@ public sealed class FlowRuntimeTests
     [Theory]
     [InlineData("json-parse")]
     [InlineData("flat-file-parse")]
+    [InlineData("xml-xsd-parse")]
+    [InlineData("xml-envelope-debatch-parse")]
     public async Task ExecuteAsync_UsesIsolatedExecutorForSupportedParseModule(string module)
     {
         var delivered = new List<IntegrationBatch>();
@@ -118,9 +120,49 @@ public sealed class FlowRuntimeTests
     }
 
     [Theory]
+    [InlineData("parse")]
+    [InlineData("render")]
+    public async Task ExecuteAsync_RejectsUnsupportedIsolatedStageBeforeFetching(string stageKind)
+    {
+        var fetchCalls = 0;
+        var parseModule = stageKind == "parse" ? "plugin-parse" : "json-parse";
+        var renderModule = stageKind == "render" ? "plugin-render" : "fake-render";
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.PassthroughFetch("fake-fetch", () => fetchCalls++))
+            .AddParse(DelegateModuleFactory.PassthroughParse(parseModule))
+            .AddRender(DelegateModuleFactory.PassthroughRender(renderModule))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", []));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Parses[0] = new ParseNodeDefinition
+        {
+            Id = "primary",
+            Parse = new ModuleStepDefinition { Module = parseModule },
+            FetchNodeIds = ["primary-fetch"]
+        };
+        pipeline.Deliveries[0] = new DeliveryRouteDefinition
+        {
+            Render = new ModuleStepDefinition { Module = renderModule },
+            Delivers = pipeline.Deliveries[0].Delivers
+        };
+        var (runtime, _, _) = CreateRuntime(catalog, new CapturingIsolatedParseExecutor(), pipeline);
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(() => runtime.ExecuteAsync("flow-1", CancellationToken.None));
+
+        Assert.Contains("no in-process fallback", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fetchCalls);
+    }
+
+    [Theory]
     [InlineData("json-render")]
     [InlineData("xml-render")]
     [InlineData("xml-parts-render")]
+    [InlineData("flat-file-render")]
+    [InlineData("xml-remove-namespaces-render")]
+    [InlineData("flat-file-schema-render")]
+    [InlineData("xml-child-select")]
+    [InlineData("xslt-render")]
+    [InlineData("xml-mapping-render")]
+    [InlineData("soap-envelope-render")]
     public async Task ExecuteAsync_UsesIsolatedExecutorForSupportedRenderModule(string module)
     {
         var delivered = new List<IntegrationBatch>();

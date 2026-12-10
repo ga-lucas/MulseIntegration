@@ -42,6 +42,28 @@ public static class ProcessingEndpoints
             }
             return TypedResults.Ok(result);
         }).WithTags("Operations");
+        app.MapPost("/api/workspace/processing/workers/{flowId}/reconcile", async (string flowId, IServiceProvider services,
+            HttpResponse response, CancellationToken token) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            var supervisor = services.GetService<WorkerSupervisor>();
+            if (supervisor is null)
+                return Results.Conflict(new { error = "Worker isolation is disabled; there is no worker to reconcile." });
+            try
+            {
+                var worker = await supervisor.ReconcileHeldWorkerAsync(flowId, token).ConfigureAwait(false);
+                return Results.Ok(new FlowWorkerStatusResponse(worker.FlowId, worker.State, worker.ProcessId,
+                    worker.ConsecutiveFailures, worker.RetryAfter, worker.Error));
+            }
+            catch (KeyNotFoundException)
+            {
+                return Results.NotFound();
+            }
+            catch (InvalidOperationException exception)
+            {
+                return Results.Conflict(new { error = exception.Message });
+            }
+        }).WithTags("Operations");
         app.MapGet("/api/workspace/processing/backlog", async (ProcessingCoordinator coordinator, IServiceProvider services, HttpResponse response, CancellationToken token) =>
         {
             response.Headers.CacheControl = "no-store";

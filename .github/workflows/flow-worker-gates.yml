@@ -1,0 +1,116 @@
+name: Flow worker release gates
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+jobs:
+  worker-platform:
+    name: Worker process and publish (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Publish Service and exercise the published worker
+        shell: pwsh
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP "mulse-service-publish"
+          dotnet publish Service/Service.csproj -c Release -o $publish
+          if ($LASTEXITCODE -ne 0) { throw "Service publish failed." }
+
+          $worker = Join-Path (Join-Path $publish "flow-worker") "Mulse.FlowWorker.dll"
+          if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "Published worker is missing: $worker" }
+          $env:MULSE_TEST_WORKER_ASSEMBLY = $worker
+
+          $testProject = "Service.Tests/Service.Tests.csproj"
+          $testClasses = @(
+            "WorkerProcessTests",
+            "WorkerSupervisorTests",
+            "FlowRuntimeTests",
+            "OperationalControlTests",
+            "ModulePackageLifecycleTests"
+          )
+          foreach ($testClass in $testClasses) {
+            dotnet test $testProject -c Release -v quiet -- --filter-class "Service.Tests.$testClass"
+            if ($LASTEXITCODE -ne 0) { throw "Release gate failed: $testClass" }
+          }
+      - name: Build Linux container and verify worker artifact
+        if: runner.os == 'Linux'
+        run: |
+          docker build -f Service/Dockerfile -t mulse-service:flow-worker-gates .
+          docker run --rm --entrypoint sh mulse-service:flow-worker-gates -c "test -s /app/flow-worker/Mulse.FlowWorker.dll"
+
+  database-provider-gates:
+    name: Worker journal providers (Linux)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: Mulse_test_Postgres_2026!
+        ports:
+          - 5432:5432
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Mulse_test_Sa_2026!
+        ports:
+          - 1433:1433
+    env:
+      MULSE_TEST_POSTGRESQL: Host=127.0.0.1;Port=5432;Username=postgres;Password=Mulse_test_Postgres_2026!
+      MULSE_TEST_SQLSERVER: Server=127.0.0.1,1433;User Id=sa;Password=Mulse_test_Sa_2026!;TrustServerCertificate=True;Encrypt=False
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Wait for provider services
+        shell: pwsh
+        run: |
+          foreach ($port in @(5432, 1433)) {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $client = [System.Net.Sockets.TcpClient]::new()
+              try {
+                $client.Connect("127.0.0.1", $port)
+                $ready = $true
+                break
+              }
+              catch {
+                Start-Sleep -Seconds 5
+              }
+              finally {
+                $client.Dispose()
+              }
+            }
+            if (-not $ready) { throw "Database provider did not open port $port in time." }
+          }
+          Start-Sleep -Seconds 15
+      - name: Run journal, fencing and recovery tests on SQLite, PostgreSQL and SQL Server
+        shell: pwsh
+        run: |
+          $testProject = "Service.Tests/Service.Tests.csproj"
+          $testClasses = @(
+            "WorkerAssignmentJournalTests",
+            "WorkerDeliveryFencingTests",
+            "WorkerExecutionFencingTests",
+            "WorkerJournalChannelIntegrationTests",
+            "WorkerRecoveryJournalTests",
+            "WorkerRetryAdmissionTests",
+            "WorkerRuntimeSafetyTests",
+            "WorkerSupervisorJournalTests",
+            "FencedWorkerJournalSessionTests",
+            "FencedWorkerSupervisorTests"
+          )
+          foreach ($testClass in $testClasses) {
+            dotnet test $testProject -c Release -v quiet -- --filter-class "Service.Tests.$testClass"
+            if ($LASTEXITCODE -ne 0) { throw "Provider gate failed: $testClass" }
+          }

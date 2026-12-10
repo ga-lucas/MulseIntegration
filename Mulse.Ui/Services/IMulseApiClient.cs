@@ -180,6 +180,12 @@ public interface IMulseApiClient
     Task<ProcessingBacklogViewModel> GetProcessingBacklogAsync(CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support processing backlog diagnostics.");
 
+    Task<FlowWorkerPoolViewModel> GetFlowWorkersAsync(CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support worker diagnostics.");
+
+    Task<FlowWorkerStatusViewModel> ReconcileHeldWorkerAsync(string flowId, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support worker reconciliation.");
+
     Task<ProcessingStatusViewModel> SetMaintenanceAsync(bool requested, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support processing controls.");
 

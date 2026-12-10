@@ -104,8 +104,7 @@ public static class Program
                             || message.ModuleId is null || string.IsNullOrWhiteSpace(message.ExecutionId) || message.StartedAt is null)
                             throw new InvalidDataException("Invalid data-stage invocation context.");
                         var moduleId = message.ModuleId.ToLowerInvariant();
-                        if ((!isRender && moduleId is not ("json-parse" or "flat-file-parse"))
-                            || (isRender && moduleId is not ("json-render" or "xml-render" or "xml-parts-render" or "flat-file-render")))
+                        if (!(isRender ? WorkerStageModules.SupportsRender(moduleId) : WorkerStageModules.SupportsParse(moduleId)))
                             throw new InvalidDataException($"Module '{message.ModuleId}' is not hosted by this worker build.");
                         if (journal is not null)
                             await journal.StageAsync(message.Stage, "Started", null, false, CancellationToken.None).ConfigureAwait(false);
@@ -136,16 +135,24 @@ public static class Program
                                 {
                                     "invoke-parse-stage" => moduleId switch
                                     {
-                                        "json-parse" => await new JsonParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
-                                        "flat-file-parse" => await new FlatFileParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.JsonParse => await new JsonParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.FlatFileParse => await new FlatFileParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlXsdParse => await new XmlXsdParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlEnvelopeDebatchParse => await new XmlEnvelopeDebatchParseModule().ParseAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
                                         _ => throw new InvalidDataException("Unsupported parse module.")
                                     },
                                     "invoke-render-stage" => moduleId switch
                                     {
-                                        "json-render" => await new JsonRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
-                                        "xml-render" => await new XmlRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
-                                        "xml-parts-render" => await new XmlPartsRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
-                                        "flat-file-render" => await new FlatFileRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.JsonRender => await new JsonRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlRender => await new XmlRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlPartsRender => await new XmlPartsRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.FlatFileRender => await new FlatFileRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlRemoveNamespacesRender => await new XmlRemoveNamespacesRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.FlatFileSchemaRender => await new FlatFileSchemaRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlChildSelect => await new XmlChildSelectModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XsltRender => await new XsltRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.XmlMappingRender => await new XmlMappingRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
+                                        WorkerStageModules.SoapEnvelopeRender => await new SoapEnvelopeRenderModule().RenderAsync(context, inputBatch, step, CancellationToken.None).ConfigureAwait(false),
                                         _ => throw new InvalidDataException("Unsupported render module.")
                                     },
                                     _ => throw new InvalidDataException("Unsupported data-stage command.")
@@ -171,13 +178,24 @@ public static class Program
                                 responseType = null;
                                 continue;
                             }
-                            if (journal is not null)
-                                await journal.StageAsync(message.Stage, "Succeeded", null, false, CancellationToken.None).ConfigureAwait(false);
+                            catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+                            {
+                                if (journal is not null)
+                                    await journal.StageAsync(message.Stage, "Failed", "Module execution failed", false, CancellationToken.None).ConfigureAwait(false);
+                                await Wire.WriteAsync(pipe, new("stage-failed", Wire.Version, FlowId: initialization.FlowId,
+                                    Generation: generation, RequestId: message.RequestId, Stage: message.Stage, State: "ModuleFailure"),
+                                    CancellationToken.None).ConfigureAwait(false);
+                                responseType = null;
+                                continue;
+                            }
                             var outputEnvelope = new WorkerBatchEnvelope(parsed.Payloads.Select(payload =>
-                                new WorkerPayloadDescriptor(payload.Name, payload.ContentType, payload.Content.ToArray().LongLength, payload.Metadata)).ToArray());
-                            var outputStreams = parsed.Payloads.Select(payload => (Stream)new MemoryStream(payload.Content.ToArray(), writable: false)).ToArray();
+                                new WorkerPayloadDescriptor(payload.Name, payload.ContentType, payload.Content.Length, payload.Metadata)).ToArray());
+                            WorkerBatchProtocol.ValidateEnvelope(outputEnvelope);
+                            var outputStreams = parsed.Payloads.Select(payload => (Stream)payload.Content.ToStream()).ToArray();
                             try
                             {
+                                if (journal is not null)
+                                    await journal.StageAsync(message.Stage, "Succeeded", null, false, CancellationToken.None).ConfigureAwait(false);
                                 await Wire.WriteAsync(pipe, new("stage-completed", Wire.Version, FlowId: initialization.FlowId,
                                     Generation: generation, RequestId: message.RequestId, Stage: message.Stage), CancellationToken.None).ConfigureAwait(false);
                                 await WorkerBatchProtocol.WriteEnvelopeAsync(pipe, outputEnvelope, CancellationToken.None).ConfigureAwait(false);

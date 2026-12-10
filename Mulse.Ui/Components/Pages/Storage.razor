@@ -16,6 +16,7 @@
     <StatusBanner Error="@_errorMessage" />
     <StatusBanner Error="@_processingError" />
     <StatusBanner Error="@_backlogError" />
+    <StatusBanner Error="@_workerError" />
 
     <Panel Title="Processing and maintenance" Description="Pause new flow work, let admitted work finish, and keep the pause across Service restarts.">
         @if (_processing is not null)
@@ -51,6 +52,39 @@
             {
                 <p role="alert">Inbox capacity is at least 90% used. New acceptance will be rejected when full; inspect blocked work and upstream retry behavior.</p>
             }
+        }
+        @if (_workers?.Enabled == true)
+        {
+            <h3>Isolated data-stage workers</h3>
+            <p>Pool capacity: @_workers.AllocatedWorkers / @_workers.MaxWorkers; tracked flows: @_workers.TrackedFlows / @_workers.MaxTrackedFlows.</p>
+            @if (_workers.Workers.Count == 0)
+            {
+                <p>No flow workers are currently tracked.</p>
+            }
+            else
+            {
+                <table class="module-table">
+                    <thead><tr><th>Flow</th><th>State</th><th>Process</th><th>Failures / retry</th><th>Action</th></tr></thead>
+                    <tbody>
+                        @foreach (var worker in _workers.Workers)
+                        {
+                            <tr>
+                                <td><code>@worker.FlowId</code></td>
+                                <td>@worker.State@if (worker.Error is not null) { <span> — @worker.Error</span> }</td>
+                                <td>@(worker.ProcessId?.ToString() ?? "—")</td>
+                                <td>@worker.ConsecutiveFailures@if (worker.RetryAfter is not null) { <span> / @worker.RetryAfter.Value.ToLocalTime().ToString("g")</span> }</td>
+                                <td>
+                                    @if (worker.State == "Held")
+                                    {
+                                        <button class="secondary-button" disabled="@_isUpdating" @onclick="() => ReconcileWorkerAsync(worker.FlowId)">Stop and reconcile</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            <p>Reconciliation retries termination and durable recovery only after the retained worker exits. If ownership is uncertain or the process cannot be confirmed stopped, the worker remains held for manual inspection. This does not resolve unknown external delivery effects.</p>
         }
         <p>Paused means no admitted flow or HTTP intake remains. New requests receive 503 with Retry-After; persisted pending work stays queued. Refresh until the state is Paused before maintenance. Resume explicitly when ready.</p>
         <p><strong>Paused is not database-offline:</strong> management operations and the ownership connection remain active. Stop the Service after draining before copying, migrating or taking its database offline. Graceful host shutdown drains automatically within its time budget; forced termination cannot.</p>
@@ -129,8 +163,10 @@
     private string? _errorMessage;
     private string? _processingError;
     private string? _backlogError;
+    private string? _workerError;
     private ProcessingStatusViewModel? _processing;
     private ProcessingBacklogViewModel? _backlog;
+    private FlowWorkerPoolViewModel? _workers;
     private string EngineName => _storage?.Provider switch
     {
         "Sqlite" => "SQLite",
@@ -166,7 +202,34 @@
         }
     }
 
-    private Task LoadProcessingAsync() => Task.WhenAll(LoadProcessingStateAsync(), LoadBacklogAsync());
+    private Task LoadProcessingAsync() => Task.WhenAll(LoadProcessingStateAsync(), LoadBacklogAsync(), LoadWorkerDiagnosticsAsync());
+
+    private async Task LoadWorkerDiagnosticsAsync()
+    {
+        _workerError = null;
+        try { _workers = await ApiClient.GetFlowWorkersAsync(CancellationToken.None); }
+        catch (Exception exception)
+        {
+            _workers = null;
+            _workerError = $"Unable to load worker diagnostics: {exception.Message}";
+        }
+    }
+
+    private async Task ReconcileWorkerAsync(string flowId)
+    {
+        _isUpdating = true;
+        _workerError = null;
+        try
+        {
+            await ApiClient.ReconcileHeldWorkerAsync(flowId, CancellationToken.None);
+            await LoadWorkerDiagnosticsAsync();
+        }
+        catch (Exception exception)
+        {
+            _workerError = $"Worker reconciliation was not confirmed. Inspect worker ownership and any uncertain effects before retrying: {exception.Message}";
+        }
+        finally { _isUpdating = false; }
+    }
 
     private async Task LoadBacklogAsync()
     {

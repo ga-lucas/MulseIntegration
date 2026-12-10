@@ -1,5 +1,7 @@
 using Mulse.Modules;
 using Mulse.Modules.Mapping;
+using Mulse.WorkerProtocol;
+using Service.Execution;
 using Service.Modules;
 
 namespace Service.Mapping;
@@ -38,13 +40,26 @@ public static class ParsedDataMappingEndpoints
             catch (FormatException ex) { throw new ArgumentException("Binary sample is not base64.", ex); }
             if (bytes.Length > 10 * 1024 * 1024) throw new ArgumentException("Binary samples are limited to 10 MiB.");
         }
-        var catalog = services.GetRequiredService<IModuleCatalog>();
-        await using var parser = await catalog.LeaseParseAsync(request.ParserModule, ct);
         var payload = new IntegrationPayload(Path.GetFileName(request.FileName ?? "sample"),
             bytes is null ? BinaryData.FromString(request.Text) : BinaryData.FromBytes(bytes),
             request.ContentType ?? (bytes is null ? "text/plain" : "application/octet-stream"), new Dictionary<string, string>());
-        var parsed = await parser.Module.ParseAsync(new("mapping-sample", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow),
-            new IntegrationBatch([payload]), new ModuleStepDefinition { Module = request.ParserModule, Settings = request.ParserSettings ?? [] }, ct);
+        var batch = new IntegrationBatch([payload]);
+        var context = new FlowExecutionContext("mapping-sample", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow);
+        var step = new ModuleStepDefinition { Module = request.ParserModule, Settings = request.ParserSettings ?? [] };
+        var isolatedExecutor = services.GetService<IIsolatedDataStageExecutor>();
+        IntegrationBatch parsed;
+        if (isolatedExecutor is not null)
+        {
+            if (!WorkerStageModules.SupportsParse(request.ParserModule))
+                throw new NotSupportedException($"Parser '{request.ParserModule}' is not supported in isolated data-stage mode; no in-process preview fallback will occur.");
+            parsed = await isolatedExecutor.ParseAsync(context, "designer:parsed-sample", step, batch, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var catalog = services.GetRequiredService<IModuleCatalog>();
+            await using var parser = await catalog.LeaseParseAsync(request.ParserModule, ct).ConfigureAwait(false);
+            parsed = await parser.Module.ParseAsync(context, batch, step, ct).ConfigureAwait(false);
+        }
         if (parsed.Count == 0) throw new ArgumentException("The selected parser produced no sample records.");
         var fields = new HashSet<string>(StringComparer.Ordinal);
         var samples = new List<string>();

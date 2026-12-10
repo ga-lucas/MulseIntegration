@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 using Mulse.Modules;
+using Mulse.WorkerProtocol;
 
 namespace Service.Execution;
 
@@ -196,9 +197,7 @@ public sealed partial class FlowRuntime(
                         var parsedBatches = new List<IntegrationBatch>(rawBatches.Length);
                         foreach (var rawBatch in rawBatches)
                         {
-                            if (isolatedStageExecutor is not null
-                                && (parseStep.Module.Equals("json-parse", StringComparison.OrdinalIgnoreCase)
-                                    || parseStep.Module.Equals("flat-file-parse", StringComparison.OrdinalIgnoreCase)))
+                            if (isolatedStageExecutor is not null && WorkerStageModules.SupportsParse(parseStep.Module))
                             {
                                 parsedBatches.Add(await ProcessConditionalStepAsync(rawBatch, parseStep,
                                     applicableBatch => isolatedStageExecutor.ParseAsync(context, stageId, parseStep, applicableBatch, ct), ct).ConfigureAwait(false));
@@ -409,11 +408,7 @@ public sealed partial class FlowRuntime(
                         renderApplicableBatch, committedAtomicDeliveries, failedAtomicScopes, postAugmentBatchForSnapshot: postAugmentBatch, resolvedFetchesForSnapshot: null, resolvedParsesForSnapshot: null,
                         invoke: async ct =>
                         {
-                            if (isolatedStageExecutor is not null
-                                && (delivery.Render.Module.Equals("json-render", StringComparison.OrdinalIgnoreCase)
-                                    || delivery.Render.Module.Equals("xml-render", StringComparison.OrdinalIgnoreCase)
-                                    || delivery.Render.Module.Equals("xml-parts-render", StringComparison.OrdinalIgnoreCase)
-                                    || delivery.Render.Module.Equals("flat-file-render", StringComparison.OrdinalIgnoreCase)))
+                            if (isolatedStageExecutor is not null && WorkerStageModules.SupportsRender(delivery.Render.Module))
                                 return await isolatedStageExecutor.RenderAsync(context, $"delivery:{routeIndex}:render", delivery.Render,
                                     renderApplicableBatch, ct).ConfigureAwait(false);
 
@@ -865,6 +860,19 @@ public sealed partial class FlowRuntime(
         var resolved = configValueResolver.Resolve(pipeline);
         DurableBatchSafety.Validate(resolved);
         DurableBatchSafety.ValidateResolvedSchedule(resolved);
+        if (isolatedStageExecutor is not null)
+        {
+            foreach (var parseNode in resolved.Parses)
+            {
+                if (!WorkerStageModules.SupportsParse(parseNode.Parse.Module))
+                    throw new NotSupportedException($"Flow '{resolved.Id}' uses parse module '{parseNode.Parse.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
+            }
+            foreach (var delivery in resolved.Deliveries)
+            {
+                if (!WorkerStageModules.SupportsRender(delivery.Render.Module))
+                    throw new NotSupportedException($"Flow '{resolved.Id}' uses render module '{delivery.Render.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
+            }
+        }
         FlowModuleDependencies.EnsureAvailable(resolved, moduleCatalog.GetAll());
         return resolved;
     }

@@ -14,12 +14,40 @@ using Mulse.Modules.Mapping;
 using Mulse.Ui.Models;
 using Mulse.Ui.Services;
 using Service.Endpoints;
+using Service.Execution;
 using Service.Middleware;
 
 namespace Service.Tests;
 
 public sealed class ParsedDataMappingApiTests
 {
+    [Fact]
+    public async Task ParserInspectionUsesIsolatedExecutorInsteadOfModuleCatalogWhenEnabled()
+    {
+        var isolated = new CapturingIsolatedExecutor();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddProblemDetails();
+        builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+        ApiTestValidation.Register(builder.Services);
+        builder.Services.AddSingleton<IIsolatedDataStageExecutor>(isolated);
+        await using var app = builder.Build();
+        app.UseExceptionHandler(); app.MapDesignerEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            var result = await new MulseApiClient(http).InspectParsedDataAsync(
+                new("[{\"id\":\"001\"}]", ParserModule: "json-parse"), TestContext.Current.CancellationToken);
+            Assert.Equal(1, result.RecordCount);
+            Assert.Equal("json-parse", isolated.Module);
+            Assert.Equal("designer:parsed-sample", isolated.StageId);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
     [Fact]
     public async Task DiscoveryAndPreview_ParseSuppliedSamplesOnlyAndShareRuntimeSemantics()
     {
@@ -115,6 +143,24 @@ public sealed class ParsedDataMappingApiTests
             Assert.Contains("must be an array", await invalidArray.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }
         finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
+    private sealed class CapturingIsolatedExecutor : IIsolatedDataStageExecutor
+    {
+        public string? Module { get; private set; }
+        public string? StageId { get; private set; }
+
+        public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+            IntegrationBatch batch, CancellationToken cancellationToken)
+        {
+            Module = step.Module;
+            StageId = stageId;
+            return Task.FromResult(batch);
+        }
+
+        public Task<IntegrationBatch> RenderAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
+            IntegrationBatch batch, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 
     private sealed class SampleCatalog : IModuleCatalog
