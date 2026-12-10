@@ -623,8 +623,8 @@ public sealed class FlowRuntimeTests
             .AddFetch(CountingFetch("fetch-customers", "customers.json", fetchCalls))
             .AddParse(new DelegateParseModule("orders-parse", (_, batch, _, _) =>
             {
-                parsedBatches.Add(batch.Payloads.Select(static payload => payload.Name).ToArray());
-                return Task.FromResult(new IntegrationBatch(batch.Payloads.Select(static payload => payload with { Name = $"parsed-{payload.Name}" }).ToArray()));
+                parsedBatches.Add([.. batch.Payloads.Select(static payload => payload.Name)]);
+                return Task.FromResult(new IntegrationBatch([.. batch.Payloads.Select(static payload => payload with { Name = $"parsed-{payload.Name}" })]));
             }))
             .AddParse(DelegateModuleFactory.PassthroughParse("customers-parse"))
             .AddRender(DelegateModuleFactory.PassthroughRender("fake-render"))

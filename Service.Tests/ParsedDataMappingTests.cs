@@ -259,12 +259,12 @@ public sealed class ParsedDataMappingTests
             inputs[0]!["value"] = 2;
             return Task.FromResult(inputs[0]!["value"]);
         });
-        Assert.Equal("[{\"changed\":2,\"original\":1}]", await ParsedDataMapping.MapAsync(mapping, "{\"value\":1}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
-        invoker = new ObservedInvoker((_, _) => throw new ArgumentException("transform failed"));
-        Assert.Equal("transform failed", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
-        invoker = new ObservedInvoker((_, _) => Task.FromResult<JsonNode?>(JsonValue.Create(new string('x', 4_000_000))));
-        Assert.Contains("4000000", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
-        using var cts = new CancellationTokenSource();
+Assert.Equal("[{\"changed\":2,\"original\":1}]", await ParsedDataMapping.MapAsync(mapping, "{\"value\":1}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken));
+invoker = new ObservedInvoker((_, _) => throw new ArgumentException("transform failed"));
+Assert.Equal("transform failed", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
+invoker = new ObservedInvoker((_, _) => Task.FromResult<JsonNode?>(JsonValue.Create(new string('x', 4_000_000))));
+Assert.Contains("4000000", (await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping, "{}", moduleInvoker: invoker, context: Context, cancellationToken: TestContext.Current.CancellationToken))).Message);
+using var cts = new CancellationTokenSource();
         invoker = new ObservedInvoker(async (_, token) => { cts.Cancel(); await Task.Delay(1, token); return null; });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ParsedDataMapping.MapAsync(mapping, "{}", cancellationToken: cts.Token, moduleInvoker: invoker, context: Context));
         field.TransformInputs = Enumerable.Range(0, 257).Select(_ => new ParsedDataTransformInput()).ToList();
