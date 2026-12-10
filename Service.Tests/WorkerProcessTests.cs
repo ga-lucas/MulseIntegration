@@ -14,8 +14,21 @@ public sealed class WorkerProcessTests
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
     private static string WorkerAssembly => Environment.GetEnvironmentVariable("MULSE_TEST_WORKER_ASSEMBLY")
         ?? typeof(Mulse.FlowWorker.Program).Assembly.Location;
+    private static string WorkerExecutable => Environment.GetEnvironmentVariable("MULSE_TEST_WORKER_EXECUTABLE")
+        ?? Path.Combine(Path.GetDirectoryName(WorkerAssembly)!, OperatingSystem.IsWindows() ? "Mulse.FlowWorker.exe" : "Mulse.FlowWorker");
     private static string DotnetHost => Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
         OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+
+    [Fact]
+    public async Task AppHostWorkerRespondsAndStopsIndependently()
+    {
+        Assert.True(File.Exists(WorkerExecutable), $"Worker executable was not found: {WorkerExecutable}");
+        await using var worker = await WorkerProcess.StartAsync("apphost-orders", WorkerExecutable, null, StartupTimeout, TestContext.Current.CancellationToken);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await worker.PingAsync(timeout.Token);
+        await worker.StopAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.True(worker.HasExited);
+    }
 
     [Fact]
     public async Task SeparateWorkersRespondAndStopIndependently()

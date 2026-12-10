@@ -8,6 +8,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 RUN test -s /app/flow-worker/Mulse.FlowWorker.dll \
+    && test -x /app/flow-worker/Mulse.FlowWorker \
     && mkdir -p Data Runtime SampleData/Outbox \
     && chown "$APP_UID" Data Runtime SampleData/Outbox
 USER $APP_UID

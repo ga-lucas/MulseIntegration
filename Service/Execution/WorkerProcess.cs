@@ -85,7 +85,7 @@ internal sealed class WorkerProcess : IWorkerProcess
     public string Generation => _generation;
     public bool HasExited => _exitConfirmed || (!_disposed && _process.HasExited);
 
-    public static async Task<WorkerProcess> StartAsync(string flowId, string dotnetPath, string workerAssemblyPath,
+    public static async Task<WorkerProcess> StartAsync(string flowId, string workerHostPath, string? workerAssemblyPath,
         TimeSpan startupTimeout, CancellationToken cancellationToken, TimeSpan? terminationTimeout = null,
         IWorkerProcessTerminator? terminator = null)
     {
@@ -95,10 +95,10 @@ internal sealed class WorkerProcess : IWorkerProcess
         terminator ??= WorkerProcessTerminator.Instance;
         if (string.IsNullOrWhiteSpace(flowId) || flowId.Length > 256)
             throw new ArgumentException("A flow ID of at most 256 characters is required.", nameof(flowId));
-        if (!Path.IsPathFullyQualified(dotnetPath) || !File.Exists(dotnetPath))
-            throw new ArgumentException("An existing absolute .NET host path is required.", nameof(dotnetPath));
-        if (!Path.IsPathFullyQualified(workerAssemblyPath) || !File.Exists(workerAssemblyPath))
-            throw new ArgumentException("An existing absolute worker assembly path is required.", nameof(workerAssemblyPath));
+        if (!Path.IsPathFullyQualified(workerHostPath) || !File.Exists(workerHostPath))
+            throw new ArgumentException("An existing absolute worker host or executable path is required.", nameof(workerHostPath));
+        if (workerAssemblyPath is not null && (!Path.IsPathFullyQualified(workerAssemblyPath) || !File.Exists(workerAssemblyPath)))
+            throw new ArgumentException("An existing absolute worker assembly path is required when using a .NET host.", nameof(workerAssemblyPath));
         if (startupTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(startupTimeout));
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -107,13 +107,13 @@ internal sealed class WorkerProcess : IWorkerProcess
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        var startInfo = new ProcessStartInfo(dotnetPath)
+        var startInfo = new ProcessStartInfo(workerHostPath)
         {
             UseShellExecute = false,
             RedirectStandardInput = true,
             CreateNoWindow = true
         };
-        startInfo.ArgumentList.Add(workerAssemblyPath);
+        if (workerAssemblyPath is not null) startInfo.ArgumentList.Add(workerAssemblyPath);
         startInfo.ArgumentList.Add(pipeName);
         var environment = startInfo.Environment;
         var allowedEnvironment = new[] { "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_X86" }

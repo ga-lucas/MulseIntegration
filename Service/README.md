@@ -17,7 +17,7 @@ The image runs as a non-root user (`1654`). Make bind-mounted data and output di
 
 ## Opt in to isolated data stages
 
-Service publishing places the worker in `flow-worker/Mulse.FlowWorker.dll` beside `Service.dll`. Enable the experimental worker only after publishing the Service and its worker together. For a container, set the following environment variables (the .NET host is `/usr/share/dotnet/dotnet` in the standard .NET ASP.NET image):
+Service publishing places the worker in `flow-worker/` beside `Service.dll`. Enable the experimental worker only after publishing the Service and its worker together. For a framework-dependent container, set the following environment variables (the .NET host is `/usr/share/dotnet/dotnet` in the standard .NET ASP.NET image):
 
 ```text
 FlowWorkers__IsolatedDataStages=true
@@ -25,9 +25,18 @@ FlowWorkers__DotnetPath=/usr/share/dotnet/dotnet
 FlowWorkers__AssemblyPath=/app/flow-worker/Mulse.FlowWorker.dll
 ```
 
+For a self-contained RID publish, configure the worker apphost directly instead; use `Mulse.FlowWorker.exe` on Windows or `Mulse.FlowWorker` on Linux. Do not combine this setting with the host-plus-assembly pair:
+
+```text
+FlowWorkers__IsolatedDataStages=true
+FlowWorkers__WorkerExecutablePath=/app/flow-worker/Mulse.FlowWorker
+```
+
+Optionally set `FlowWorkers__ValidateOnStartup=true` to require a real worker handshake and clean shutdown before the Service becomes ready. A failed probe prevents startup; it adds one short worker launch to cold start.
+
 For a local framework-dependent publish, use the absolute path to the `dotnet` executable and the absolute path to `<publish-directory>\flow-worker\Mulse.FlowWorker.dll`. The setting is off by default. Configure a worker path for the exact published Service version; do not point at a different checkout's worker. The authenticated `GET /api/workspace/processing/workers` operations endpoint reports pool capacity, tracked flows, process IDs, and worker states (including backoff/held failures); it returns an empty disabled snapshot when isolation is off. `FlowWorkers__StageTimeoutSeconds` defaults to 300. Isolated stages include the built-in JSON, flat-file, XSD-aware XML and XML-envelope debatch parsers, plus JSON/XML/flat-file and CompatibilityPack XML mapping, XSLT, SOAP-envelope, XML child-select, namespace-removal and flat-file-schema renderers. Fetch, augment, delivery and plugins remain in the Service process; the worker boundary provides crash containment, not sandboxing or full-flow recovery.
 
-Compatibility execution remains the default. The release-gate workflow exercises published framework-dependent workers on Windows and Linux, checks the worker artifact in the Linux container image, and runs database-backed fencing/recovery tests on Linux only; Windows PostgreSQL/SQL Server coverage, JSON-mode worker recovery, AppHost and self-contained/RID publish paths remain unverified. Built-in parser inspection is worker-routed when isolation is enabled; plugin discovery, initialization, reload, disposal and transform previews still execute in the Service. The Storage page exposes a held-worker reconciliation action that requires confirmed exit; uncertain assignments or external effects still require manual inspection. To roll back this opt-in slice, unset or set both `FlowWorkers__IsolatedDataStages` and `FlowWorkers__IsolatedJsonParsing` to `false`; no persisted formats or database schema change.
+Compatibility execution remains the default. The release-gate workflow exercises framework-dependent and self-contained worker launches on Windows and Linux, starts the Linux container with isolation and the worker startup probe enabled, and runs database-backed fencing/recovery tests on Linux only; Windows PostgreSQL/SQL Server coverage and JSON-mode worker recovery remain unverified. Workflow execution must pass before these publish lanes are considered release-qualified. Built-in parser inspection is worker-routed when isolation is enabled; plugin discovery, initialization, reload, disposal and transform previews still execute in the Service. The Storage page exposes a held-worker reconciliation action that requires confirmed exit; uncertain assignments or external effects still require manual inspection. To roll back this opt-in slice, unset or set both `FlowWorkers__IsolatedDataStages` and `FlowWorkers__IsolatedJsonParsing` to `false`; no persisted formats or database schema change.
 
 ## Publish an archive with the .NET SDK
 

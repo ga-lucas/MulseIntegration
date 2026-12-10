@@ -28,6 +28,41 @@ public sealed class OperationalControlTests
         Assert.Null(services.GetService<IIsolatedDataStageExecutor>());
     }
 
+    [Fact]
+    public async Task IsolatedDataStages_AcceptsDirectWorkerExecutableConfiguration()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["FlowWorkers:IsolatedDataStages"] = "true",
+            ["FlowWorkers:WorkerExecutablePath"] = Path.GetFullPath(Environment.ProcessPath!)
+        }).Build();
+        var registrations = new ServiceCollection().AddLogging();
+        registrations.AddMulsePlatform(configuration, Path.GetTempPath());
+
+        await using var services = registrations.BuildServiceProvider();
+
+        Assert.NotNull(services.GetService<WorkerSupervisor>());
+        Assert.NotNull(services.GetService<IIsolatedDataStageExecutor>());
+    }
+
+    [Fact]
+    public async Task WorkerStartupValidationStartsAndStopsWorker()
+    {
+        var worker = new DiagnosticsWorker();
+        await using var supervisor = new WorkerSupervisor(new WorkerSupervisorOptions(1, 4, TimeSpan.FromSeconds(5),
+            TimeSpan.FromHours(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(2)), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromResult<IWorkerProcess>(worker));
+        var validation = new WorkerStartupValidationService(supervisor,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkerStartupValidationService>.Instance);
+
+        await validation.StartAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(worker.HasExited);
+        Assert.Equal("Stopped", Assert.Single(supervisor.GetStatuses()).State);
+    }
+
     [Theory]
     [InlineData("execute")]
     [InlineData("deadline")]
@@ -75,6 +110,7 @@ public sealed class OperationalControlTests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(supervisor);
+        builder.Services.AddSingleton<ProcessingCoordinator>();
         await using var app = builder.Build();
         app.MapProcessingEndpoints();
         await app.StartAsync(TestContext.Current.CancellationToken);
@@ -83,7 +119,8 @@ public sealed class OperationalControlTests
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             using var response = await http.PostAsync("/api/workspace/processing/workers/orders/reconcile", null, TestContext.Current.CancellationToken);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var responseBody = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.True(response.StatusCode == HttpStatusCode.OK, responseBody);
             var result = await response.Content.ReadFromJsonAsync<FlowWorkerStatusResponse>(TestContext.Current.CancellationToken);
             Assert.NotNull(result);
             Assert.Equal("Stopped", result.State);

@@ -41,11 +41,49 @@ jobs:
             dotnet test $testProject -c Release -v quiet -- --filter-class "Service.Tests.$testClass"
             if ($LASTEXITCODE -ne 0) { throw "Release gate failed: $testClass" }
           }
+      - name: Publish and exercise self-contained worker executable
+        shell: pwsh
+        run: |
+          $rid = if ($env:RUNNER_OS -eq "Windows") { "win-x64" } else { "linux-x64" }
+          $publish = Join-Path $env:RUNNER_TEMP "mulse-service-self-contained-$rid"
+          dotnet publish Service/Service.csproj -c Release -r $rid --self-contained true -o $publish
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained Service publish failed for $rid." }
+
+          $workerDirectory = Join-Path $publish "flow-worker"
+          $workerName = if ($env:RUNNER_OS -eq "Windows") { "Mulse.FlowWorker.exe" } else { "Mulse.FlowWorker" }
+          $worker = Join-Path $workerDirectory $workerName
+          if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "Self-contained worker executable is missing: $worker" }
+          $env:MULSE_TEST_WORKER_EXECUTABLE = $worker
+          dotnet test Service.Tests/Service.Tests.csproj -c Release -v quiet -- --filter-class Service.Tests.WorkerProcessTests
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained worker execution failed for $rid." }
       - name: Build Linux container and verify worker artifact
         if: runner.os == 'Linux'
         run: |
           docker build -f Service/Dockerfile -t mulse-service:flow-worker-gates .
-          docker run --rm --entrypoint sh mulse-service:flow-worker-gates -c "test -s /app/flow-worker/Mulse.FlowWorker.dll"
+          docker run --rm --entrypoint sh mulse-service:flow-worker-gates -c "test -s /app/flow-worker/Mulse.FlowWorker.dll && test -x /app/flow-worker/Mulse.FlowWorker"
+      - name: Start container with isolated-worker configuration
+        if: runner.os == 'Linux'
+        run: |
+          name="mulse-worker-smoke-${GITHUB_RUN_ID}"
+          cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$name" -p 127.0.0.1:18080:8080 \
+            -e ASPNETCORE_ENVIRONMENT=Development \
+            -e ASPNETCORE_URLS=http://+:8080 \
+            -e Authentication__Authority=http://127.0.0.1:8081/realms/test \
+            -e FlowWorkers__IsolatedDataStages=true \
+            -e FlowWorkers__WorkerExecutablePath=/app/flow-worker/Mulse.FlowWorker \
+            -e FlowWorkers__ValidateOnStartup=true \
+            mulse-service:flow-worker-gates
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$name"
+          echo "Service container did not become healthy with isolated worker configuration."
+          exit 1
 
   database-provider-gates:
     name: Worker journal providers (Linux)

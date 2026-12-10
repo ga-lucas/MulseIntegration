@@ -37,10 +37,25 @@ public static class ServiceCollectionExtensions
         {
             var dotnetPath = configuration["FlowWorkers:DotnetPath"];
             var workerAssemblyPath = configuration["FlowWorkers:AssemblyPath"];
-            if (string.IsNullOrWhiteSpace(dotnetPath) || !Path.IsPathFullyQualified(dotnetPath) || !File.Exists(dotnetPath))
-                throw new InvalidOperationException("FlowWorkers:DotnetPath must name an existing absolute .NET host executable when isolated data stages are enabled.");
-            if (string.IsNullOrWhiteSpace(workerAssemblyPath) || !Path.IsPathFullyQualified(workerAssemblyPath) || !File.Exists(workerAssemblyPath))
-                throw new InvalidOperationException("FlowWorkers:AssemblyPath must name an existing absolute Mulse.FlowWorker.dll when isolated data stages are enabled.");
+            var workerExecutablePath = configuration["FlowWorkers:WorkerExecutablePath"];
+            string workerHostPath;
+            if (!string.IsNullOrWhiteSpace(workerExecutablePath))
+            {
+                if (!string.IsNullOrWhiteSpace(dotnetPath) || !string.IsNullOrWhiteSpace(workerAssemblyPath))
+                    throw new InvalidOperationException("Configure either FlowWorkers:WorkerExecutablePath or the FlowWorkers:DotnetPath and FlowWorkers:AssemblyPath pair, not both.");
+                if (!Path.IsPathFullyQualified(workerExecutablePath) || !File.Exists(workerExecutablePath))
+                    throw new InvalidOperationException("FlowWorkers:WorkerExecutablePath must name an existing absolute worker executable when isolated data stages are enabled.");
+                workerHostPath = workerExecutablePath;
+                workerAssemblyPath = null;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(dotnetPath) || !Path.IsPathFullyQualified(dotnetPath) || !File.Exists(dotnetPath))
+                    throw new InvalidOperationException("FlowWorkers:DotnetPath must name an existing absolute .NET host executable when isolated data stages are enabled.");
+                if (string.IsNullOrWhiteSpace(workerAssemblyPath) || !Path.IsPathFullyQualified(workerAssemblyPath) || !File.Exists(workerAssemblyPath))
+                    throw new InvalidOperationException("FlowWorkers:AssemblyPath must name an existing absolute Mulse.FlowWorker.dll when isolated data stages are enabled.");
+                workerHostPath = dotnetPath;
+            }
 
             var workerOptions = new WorkerSupervisorOptions(
                 configuration.GetValue("FlowWorkers:MaxWorkers", 8),
@@ -57,10 +72,12 @@ public static class ServiceCollectionExtensions
             services.AddSingleton(serviceProvider => new WorkerSupervisor(workerOptions,
                 serviceProvider.GetRequiredService<TimeProvider>(),
                 serviceProvider.GetRequiredService<ILogger<WorkerSupervisor>>(),
-                async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, dotnetPath, workerAssemblyPath,
+                async (flowId, cancellationToken) => await WorkerProcess.StartAsync(flowId, workerHostPath, workerAssemblyPath,
                     workerOptions.StartupTimeout, cancellationToken).ConfigureAwait(false)));
             services.AddSingleton<IIsolatedDataStageExecutor>(serviceProvider => serviceProvider.GetRequiredService<WorkerSupervisor>());
             services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<WorkerSupervisor>());
+            if (configuration.GetValue<bool>("FlowWorkers:ValidateOnStartup"))
+                services.AddHostedService<WorkerStartupValidationService>();
         }
         services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(
             configuration.GetValue("Processing:ShutdownDrainSeconds", 90) + 30));
@@ -77,4 +94,18 @@ public static class ServiceCollectionExtensions
 
         return services;
     }
+}
+
+internal sealed class WorkerStartupValidationService(WorkerSupervisor supervisor,
+    ILogger<WorkerStartupValidationService> logger) : IHostedService
+{
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        var probeFlowId = $"__worker-startup-probe-{Guid.NewGuid():N}";
+        await supervisor.EnsureStartedAsync(probeFlowId, cancellationToken).ConfigureAwait(false);
+        await supervisor.StopAsync(probeFlowId, cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Flow worker startup probe completed successfully.");
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
