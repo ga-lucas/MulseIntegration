@@ -18,6 +18,9 @@ internal sealed record WorkerSupervisorOptions(
 internal sealed record WorkerStatus(string FlowId, string State, int? ProcessId, string? Generation,
     int ConsecutiveFailures, DateTimeOffset? RetryAfter, string? Error);
 
+internal sealed record WorkerPoolDiagnostics(int MaxWorkers, int MaxTrackedFlows, int AllocatedWorkers,
+    IReadOnlyList<WorkerStatus> Workers);
+
 internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedService, IAsyncDisposable
 {
     private readonly object _sync = new();
@@ -51,6 +54,12 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
     public IReadOnlyList<WorkerStatus> GetStatuses()
     {
         lock (_sync) return _entries.Values.Select(entry => entry.Status).ToArray();
+    }
+
+    internal WorkerPoolDiagnostics GetDiagnostics()
+    {
+        lock (_sync) return new(_options.MaxWorkers, _options.MaxTrackedFlows, _allocated,
+            _entries.Values.Select(entry => entry.Status).ToArray());
     }
 
     public async Task<WorkerStatus> EnsureStartedAsync(string flowId, CancellationToken cancellationToken)

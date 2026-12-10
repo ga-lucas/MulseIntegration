@@ -7,6 +7,12 @@ namespace Service.Endpoints;
 public sealed record ProcessingBacklog(bool DurableInboxSupported, int? UnfinishedMessages, int? PendingMessages,
     int? ClaimedMessages, int? HeldMessages, int? HeldExecutions, int? UnknownDeliveries, int? InFlightDeliveries, int? MaxPendingMessages);
 
+public sealed record FlowWorkerStatusResponse(string FlowId, string State, int? ProcessId, int ConsecutiveFailures,
+    DateTimeOffset? RetryAfter, string? Error);
+
+public sealed record FlowWorkerPoolResponse(bool Enabled, int MaxWorkers, int MaxTrackedFlows, int AllocatedWorkers,
+    int TrackedFlows, IReadOnlyList<FlowWorkerStatusResponse> Workers);
+
 public static class ProcessingEndpoints
 {
     public sealed record MaintenanceRequest(bool Requested);
@@ -17,6 +23,24 @@ public static class ProcessingEndpoints
         {
             response.Headers.CacheControl = "no-store";
             return TypedResults.Ok(coordinator.GetStatus());
+        }).WithTags("Operations");
+        app.MapGet("/api/workspace/processing/workers", (IServiceProvider services, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            var supervisor = services.GetService<WorkerSupervisor>();
+            FlowWorkerPoolResponse result;
+            if (supervisor is null)
+            {
+                result = new(false, 0, 0, 0, 0, Array.Empty<FlowWorkerStatusResponse>());
+            }
+            else
+            {
+                var diagnostics = supervisor.GetDiagnostics();
+                var workers = diagnostics.Workers.Select(worker => new FlowWorkerStatusResponse(worker.FlowId, worker.State,
+                    worker.ProcessId, worker.ConsecutiveFailures, worker.RetryAfter, worker.Error)).ToArray();
+                result = new(true, diagnostics.MaxWorkers, diagnostics.MaxTrackedFlows, diagnostics.AllocatedWorkers, workers.Length, workers);
+            }
+            return TypedResults.Ok(result);
         }).WithTags("Operations");
         app.MapGet("/api/workspace/processing/backlog", async (ProcessingCoordinator coordinator, IServiceProvider services, HttpResponse response, CancellationToken token) =>
         {

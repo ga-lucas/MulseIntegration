@@ -45,6 +45,109 @@ public sealed class OperationalControlTests
         Assert.Equal(0, coordinator.GetStatus().ActiveExecutions);
     }
 
+    [Fact]
+    public async Task WorkerDiagnostics_ReturnsDisabledWhenIsolationIsNotRegistered()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<ProcessingCoordinator>();
+        await using var app = builder.Build();
+        app.MapProcessingEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            using var response = await http.GetAsync("/api/workspace/processing/workers", TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<FlowWorkerPoolResponse>(TestContext.Current.CancellationToken);
+
+            Assert.True(response.Headers.CacheControl!.NoStore);
+            Assert.NotNull(result);
+            Assert.False(result.Enabled);
+            Assert.Equal(0, result.AllocatedWorkers);
+            Assert.Empty(result.Workers);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
+    [Fact]
+    public async Task WorkerDiagnostics_ReportsCapacityAndTrackedWorkerStateWithoutGeneration()
+    {
+        await using var supervisor = new WorkerSupervisor(new WorkerSupervisorOptions(2, 8, TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(2)), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromResult<IWorkerProcess>(new DiagnosticsWorker()));
+        await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(supervisor);
+        builder.Services.AddSingleton<ProcessingCoordinator>();
+        await using var app = builder.Build();
+        app.MapProcessingEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            using var response = await http.GetAsync("/api/workspace/processing/workers", TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<FlowWorkerPoolResponse>(TestContext.Current.CancellationToken);
+
+            Assert.True(response.Headers.CacheControl!.NoStore);
+            Assert.NotNull(result);
+            Assert.True(result.Enabled);
+            Assert.Equal(2, result.MaxWorkers);
+            Assert.Equal(8, result.MaxTrackedFlows);
+            Assert.Equal(1, result.AllocatedWorkers);
+            Assert.Equal(1, result.TrackedFlows);
+            var worker = Assert.Single(result.Workers);
+            Assert.Equal("orders", worker.FlowId);
+            Assert.Equal("Ready", worker.State);
+            Assert.Equal(1234, worker.ProcessId);
+            Assert.DoesNotContain("Generation", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
+    [Fact]
+    public async Task WorkerDiagnostics_ReportsStartupBackoffForOperatorRecovery()
+    {
+        await using var supervisor = new WorkerSupervisor(new WorkerSupervisorOptions(1, 4, TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(2)), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkerSupervisor>.Instance,
+            (_, _) => Task.FromException<IWorkerProcess>(new IOException("worker could not start")));
+        await Assert.ThrowsAsync<IOException>(() => supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken));
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(supervisor);
+        builder.Services.AddSingleton<ProcessingCoordinator>();
+        await using var app = builder.Build();
+        app.MapProcessingEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            using var response = await http.GetAsync("/api/workspace/processing/workers", TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<FlowWorkerPoolResponse>(TestContext.Current.CancellationToken);
+
+            Assert.NotNull(result);
+            var worker = Assert.Single(result.Workers);
+            Assert.Equal("Backoff", worker.State);
+            Assert.Equal(1, worker.ConsecutiveFailures);
+            Assert.NotNull(worker.RetryAfter);
+            Assert.Equal("Worker startup failed.", worker.Error);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task Backlog_ReturnsExactMetadataCountersWithoutPayloads(string provider)
@@ -117,6 +220,24 @@ public sealed class OperationalControlTests
             if (key.StartsWith("Processing:", StringComparison.Ordinal)) _ = services.GetRequiredService<IOptions<ProcessingOptions>>().Value;
             else _ = services.GetRequiredService<IOptions<FlowHistoryOptions>>().Value;
         });
+    }
+
+    private sealed class DiagnosticsWorker : IWorkerProcess
+    {
+        public int ProcessId => 1234;
+        public string Generation => "internal-generation";
+        public bool HasExited { get; private set; }
+        public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            HasExited = true;
+            return Task.CompletedTask;
+        }
+        public ValueTask DisposeAsync()
+        {
+            HasExited = true;
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class RejectRuntime : IFlowRuntime

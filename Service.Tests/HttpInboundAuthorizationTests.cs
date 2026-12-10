@@ -120,7 +120,11 @@ public sealed class HttpInboundAuthorizationTests
             Assert.Equal(HttpStatusCode.Forbidden, forbiddenMigration.StatusCode);
             using var anonymousProcessing = await http.GetAsync("/api/workspace/processing", TestContext.Current.CancellationToken);
             using var anonymousBacklog = await http.GetAsync("/api/workspace/processing/backlog", TestContext.Current.CancellationToken);
+            using var anonymousWorkers = await http.GetAsync("/api/workspace/processing/workers", TestContext.Current.CancellationToken);
             using var anonymousPause = await http.PutAsync("/api/workspace/processing/maintenance", new StringContent("{\"requested\":true}", System.Text.Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
+            using var forbiddenWorkersRequest = CreateManagementRequest("other-role", "mulse-service");
+            forbiddenWorkersRequest.RequestUri = new Uri("/api/workspace/processing/workers", UriKind.Relative);
+            using var forbiddenWorkers = await http.SendAsync(forbiddenWorkersRequest, TestContext.Current.CancellationToken);
             using var forbiddenPauseRequest = CreateManagementRequest("other-role", "mulse-service");
             forbiddenPauseRequest.Method = HttpMethod.Put;
             forbiddenPauseRequest.RequestUri = new Uri("/api/workspace/processing/maintenance", UriKind.Relative);
@@ -128,6 +132,8 @@ public sealed class HttpInboundAuthorizationTests
             using var forbiddenPause = await http.SendAsync(forbiddenPauseRequest, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousProcessing.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousBacklog.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymousWorkers.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, forbiddenWorkers.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymousPause.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, forbiddenPause.StatusCode);
             Assert.False(app.Services.GetRequiredService<IRuntimeConfigurationStore>().GetState().MaintenanceRequested);

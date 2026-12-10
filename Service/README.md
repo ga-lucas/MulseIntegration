@@ -25,7 +25,7 @@ FlowWorkers__DotnetPath=/usr/share/dotnet/dotnet
 FlowWorkers__AssemblyPath=/app/flow-worker/Mulse.FlowWorker.dll
 ```
 
-For a local framework-dependent publish, use the absolute path to the `dotnet` executable and the absolute path to `<publish-directory>\flow-worker\Mulse.FlowWorker.dll`. The setting is off by default. Configure a worker path for the exact published Service version; do not point at a different checkout's worker. `FlowWorkers__StageTimeoutSeconds` defaults to 300. Only the built-in JSON/flat-file parsers and JSON/XML/flat-file renderers plus XML-parts renderer are currently isolated; this boundary is process crash containment, not a sandbox.
+For a local framework-dependent publish, use the absolute path to the `dotnet` executable and the absolute path to `<publish-directory>\flow-worker\Mulse.FlowWorker.dll`. The setting is off by default. Configure a worker path for the exact published Service version; do not point at a different checkout's worker. The authenticated `GET /api/workspace/processing/workers` operations endpoint reports pool capacity, tracked flows, process IDs, and worker states (including backoff/held failures); it returns an empty disabled snapshot when isolation is off. `FlowWorkers__StageTimeoutSeconds` defaults to 300. Only the built-in JSON/flat-file parsers and JSON/XML/flat-file renderers plus XML-parts renderer are currently isolated; this boundary is process crash containment, not a sandbox.
 
 ## Publish an archive with the .NET SDK
 
