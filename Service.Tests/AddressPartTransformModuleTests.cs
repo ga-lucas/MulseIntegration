@@ -63,9 +63,9 @@ public sealed class AddressPartTransformModuleTests
     {
         var module = new AddressPartTransformModule();
         var step = new ModuleStepDefinition { Settings = new() { ["format"] = "Url", ["part"] = "Host" } };
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [], step, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create(5)], step, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create("ftp://h/f")], new(), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [], step, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create(5)], step, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create("ftp://h/f")], new(), TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.InvokeAsync(Context(), [JsonValue.Create("ftp://h/f")], step, new CancellationToken(true)));
     }
 }

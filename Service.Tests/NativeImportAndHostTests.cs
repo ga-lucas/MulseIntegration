@@ -87,11 +87,11 @@ public sealed class NativeImportAndHostTests : IDisposable
         catalog.AddAugment(new NativeControlFlowAugmentModule(new AugmentModuleInvoker(provider), new RenderModuleInvoker(provider), checkpoints, clock, new DeliverModuleInvoker(provider)));
         var flow = Flow(new() { Module = step.Module, Settings = new(step.Settings) });
         var runtime = Runtime(flow, catalog, checkpoints, retries, clock);
-        var result = await runtime.ExecuteAsync(flow.Id, default);
+        var result = await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
         Assert.Equal("{\"value\":42}", Assert.Single(Assert.Single(observed).Payloads).GetText());
         Assert.Equal("{\"value\":42}", Assert.Single(result.ResponsePayloads!).GetText());
-        Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, default));
+        Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Throws<Service.Flows.FlowMigrationBlockedException>(() => Service.Flows.FlowMigrationReadiness.EnsureReady(new() { Id = "imported", Migration = candidate.DraftFlow.Migration }));
     }
 
@@ -128,14 +128,14 @@ public sealed class NativeImportAndHostTests : IDisposable
         catalog.AddAugment(new NativeControlFlowAugmentModule(new AugmentModuleInvoker(provider), new RenderModuleInvoker(provider), checkpoints, clock, new DeliverModuleInvoker(provider)));
         var flow = Flow(new() { Module = step.Module, Settings = new(step.Settings) });
         var runtime = Runtime(flow, catalog, checkpoints, retries, clock);
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         Assert.Empty(observed); Assert.Empty(source.Outcomes);
-        clock.Now = clock.Now.AddSeconds(1); Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
+        clock.Now = clock.Now.AddSeconds(1); Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         clock.Now = clock.Now.AddSeconds(1);
-        var completed = await Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, default);
+        var completed = await Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionOutcome.Completed, completed!.Outcome);
         Assert.Equal(1, source.Fetches); Assert.Single(observed); Assert.True(Assert.Single(source.Outcomes).Succeeded);
-        Assert.Empty(await checkpoints.GetAllAsync(flow.Id, default));
+        Assert.Empty(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -187,24 +187,24 @@ public sealed class NativeImportAndHostTests : IDisposable
              new() { Kind = NativeFlowNodeKind.Deliver, Module = "destination", MessageName = "original" }, new() { Kind = NativeFlowNodeKind.Reply, MessageName = "original" }] };
         var flow = Flow(new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } }, new() { MaxAttempts = 3, Delay = TimeSpan.Zero });
         var runtime = Runtime(flow, catalog, checkpoints, retries, clock);
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         Assert.Empty(source.Outcomes); Assert.Equal(0, effects);
-        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
+        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         clock.Now = clock.Now.AddMinutes(1);
         if (failEffect)
         {
-            await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, default));
-            Assert.True(Assert.Single(await checkpoints.GetAllAsync(flow.Id, default)).Native!.RecoveryPending);
+            await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+            Assert.True(Assert.Single(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken)).Native!.RecoveryPending);
             Assert.Empty(retries.States); Assert.Empty(source.Outcomes);
-            Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, default));
-            await ReconcileViaUi(flow, runtime, catalog, Assert.Single(await checkpoints.GetAllAsync(flow.Id, default)));
-            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, default));
+            Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
+            await ReconcileViaUi(flow, runtime, catalog, Assert.Single(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken)));
+            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken));
         }
         else
         {
-            Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, default))!.Outcome);
-            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, default));
+            Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, checkpoints, retries, clock).ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken))!.Outcome);
+            Assert.True(Assert.Single(source.Outcomes).Succeeded); Assert.Empty(await checkpoints.GetAllAsync(flow.Id, TestContext.Current.CancellationToken));
         }
         Assert.Equal(1, source.Fetches); Assert.Equal(1, parses); Assert.Equal(1, effects);
     }
@@ -235,13 +235,13 @@ public sealed class NativeImportAndHostTests : IDisposable
         var flow = Flow(new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } });
         var state = new RuntimeMulseState { Pipelines = [flow], OrchestrationCheckpoints = [new() { FlowId = flow.Id, CorrelationKey = "held", Native = new() }],
             ConfigValues = new() { ["map"] = "original" } };
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(state, Json));
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(state, Json), TestContext.Current.CancellationToken);
         var disk = new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = path }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteFlowAsync(flow.Id, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteAllFlowsAsync(default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.RestoreWorkspaceAsync(new(), true, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.SetConfigValueAsync("map", "changed", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteConfigValueAsync("map", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteFlowAsync(flow.Id, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteAllFlowsAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.RestoreWorkspaceAsync(new(), true, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.SetConfigValueAsync("map", "changed", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteConfigValueAsync("map", TestContext.Current.CancellationToken));
         Assert.Equal("original", disk.GetState().ConfigValues["map"]); Assert.Single(disk.GetState().OrchestrationCheckpoints);
     }
 

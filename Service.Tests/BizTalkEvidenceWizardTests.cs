@@ -40,7 +40,7 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
     [Fact]
     public async Task AnalysisAsksForBindingsPoliciesAndMissingProjectsWithReasonsAndSteps()
     {
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = WriteProject() }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = WriteProject() }, TestContext.Current.CancellationToken);
         Assert.Equal(["bindings", "rule-policies", "unresolved-projects"], result.EvidenceRequests.Select(request => request.Id));
         Assert.All(result.EvidenceRequests, request =>
         {
@@ -59,13 +59,13 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
     {
         var service = new BizTalkImportService();
         var project = WriteProject();
-        var first = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, default);
+        var first = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, TestContext.Current.CancellationToken);
         var second = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
         {
             SourcePath = project,
             PreviousSummary = first.Summary,
             Evidence = [Text("policy", BizTalkEvidenceKind.RulePolicy, BizTalkRulePolicyTests.Export(BizTalkRulePolicyTests.Policy(1, 2)), "rules.xml")]
-        }, default);
+        }, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(second.EvidenceRequests, request => request.Id == "rule-policies");
         Assert.Equal(["rule-policies"], second.Delta!.ClearedRequests.Select(request => request.Id));
         Assert.Empty(second.Delta.NewRequests);
@@ -78,13 +78,13 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
     {
         var service = new BizTalkImportService();
         var project = WriteProject();
-        var first = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, default);
+        var first = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, TestContext.Current.CancellationToken);
         var second = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
         {
             SourcePath = project,
             PreviousSummary = first.Summary,
             Evidence = [Text("unrelated", BizTalkEvidenceKind.RulePolicy, BizTalkRulePolicyTests.Export(BizTalkRulePolicyTests.Policy(1, 2)).Replace("Any Policy", "Other Policy"), "other.xml")]
-        }, default);
+        }, TestContext.Current.CancellationToken);
         Assert.Contains(second.EvidenceRequests, request => request.Id == "rule-policies");
         Assert.Empty(second.Delta!.ClearedRequests);
     }
@@ -95,7 +95,7 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
         var service = new BizTalkImportService();
         var project = WriteProject();
         var export = BizTalkRulePolicyTests.Export(BizTalkRulePolicyTests.Policy(1, 2), BizTalkRulePolicyTests.Policy(1, 3));
-        var open = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true, Evidence = [Text("policy", BizTalkEvidenceKind.RulePolicy, export, "rules.xml")] }, default);
+        var open = await service.AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true, Evidence = [Text("policy", BizTalkEvidenceKind.RulePolicy, export, "rules.xml")] }, TestContext.Current.CancellationToken);
         var versions = Assert.Single(open.EvidenceRequests, request => request.Id == "policy-versions");
         Assert.Contains("Any Policy", versions.Impact);
         Assert.Empty(versions.Accepts);
@@ -104,7 +104,7 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
         {
             SourcePath = project, GenerateNativeFlow = true, NativePolicyVersions = new Dictionary<string, string> { ["Any Policy"] = "1.3" },
             Evidence = [Text("policy", BizTalkEvidenceKind.RulePolicy, export, "rules.xml")]
-        }, default);
+        }, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(chosen.EvidenceRequests, request => request.Id == "policy-versions");
     }
 
@@ -116,7 +116,7 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
         var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest
         {
             SourcePath = "evidence:tree", Evidence = [Upload("tree", BizTalkEvidenceKind.Source, "tree.zip", zip)]
-        }, default);
+        }, TestContext.Current.CancellationToken);
         Assert.Single(result.FlowCandidates);
         Assert.Contains(result.EvidenceRequests, request => request.Id == "rule-policies");
         Assert.Equal(before, TemporaryFolders());
@@ -125,8 +125,7 @@ public sealed class BizTalkEvidenceWizardTests : IDisposable
     [Fact]
     public async Task NamingEvidenceThatWasNotSuppliedIsANamedError()
     {
-        var exception = await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(
-            new AnalyzeBizTalkSolutionRequest { SourcePath = "evidence:missing", Evidence = [Text("other", BizTalkEvidenceKind.Source, "x")] }, default));
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() => new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = "evidence:missing", Evidence = [Text("other", BizTalkEvidenceKind.Source, "x")] }, TestContext.Current.CancellationToken));
         Assert.Contains("evidence:missing", exception.Message, StringComparison.Ordinal);
     }
 

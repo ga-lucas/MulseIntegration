@@ -254,12 +254,12 @@ public sealed class MapReviewTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/map-review/billing");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/map-review/billing", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -268,9 +268,9 @@ public sealed class MapReviewTests
             Assert.Equal(1, document.RootElement.GetProperty("mapsReviewed").GetInt32());
             Assert.Equal(1, document.RootElement.GetProperty("blockers").GetInt32());
 
-            using var missing = await client.GetAsync("/api/assist/map-review/unknown");
+            using var missing = await client.GetAsync("/api/assist/map-review/unknown", TestContext.Current.CancellationToken);
             Assert.False(missing.IsSuccessStatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

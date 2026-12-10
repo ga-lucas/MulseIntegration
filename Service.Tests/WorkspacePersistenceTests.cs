@@ -39,17 +39,17 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider);
         var store = fixture.Store();
-        await store.UpsertFlowAsync(Flow(), default);
-        await store.UpsertFlowAsync(Flow("Edited"), default);
-        await store.SetConfigValueAsync("credential", "private-payload-sentinel", default);
-        await store.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "C:\\plugins\\example.dll", Enabled = false }, default);
-        await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", Bookmark = "waiting" }, default);
+        await store.UpsertFlowAsync(Flow(), TestContext.Current.CancellationToken);
+        await store.UpsertFlowAsync(Flow("Edited"), TestContext.Current.CancellationToken);
+        await store.SetConfigValueAsync("credential", "private-payload-sentinel", TestContext.Current.CancellationToken);
+        await store.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "C:\\plugins\\example.dll", Enabled = false }, TestContext.Current.CancellationToken);
+        await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", Bookmark = "waiting" }, TestContext.Current.CancellationToken);
         await store.UpsertRetryStateAsync(new()
         {
             FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch", PipelineSnapshot = Flow(), AttemptsMade = 2,
             NextAttemptAt = new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.FromHours(2)),
             InputPayloads = [new() { Name = "input", ContentBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("private-payload-sentinel")), ContentType = "text/plain" }]
-        }, default);
+        }, TestContext.Current.CancellationToken);
         var reloaded = fixture.Store().GetState();
         Assert.Equal("Edited", Assert.Single(reloaded.Pipelines).Name);
         Assert.Equal("private-payload-sentinel", reloaded.ConfigValues["CREDENTIAL"]);
@@ -69,10 +69,10 @@ public sealed class WorkspacePersistenceTests
         Assert.Equal(1, db.Workspaces.Count());
         Assert.Equal(5, db.Database.GetAppliedMigrations().Count());
         Assert.False(db.Database.HasPendingModelChanges());
-        await store.DeleteRetryStateAsync("ORDERS", "EXECUTION", "FETCH:FETCH", default);
-        await store.DeleteOrchestrationCheckpointAsync("orders", "tenant", default);
-        await store.DeleteManagedPackageAsync("PLUGIN", default);
-        await store.DeleteConfigValueAsync("credential", default);
+        await store.DeleteRetryStateAsync("ORDERS", "EXECUTION", "FETCH:FETCH", TestContext.Current.CancellationToken);
+        await store.DeleteOrchestrationCheckpointAsync("orders", "tenant", TestContext.Current.CancellationToken);
+        await store.DeleteManagedPackageAsync("PLUGIN", TestContext.Current.CancellationToken);
+        await store.DeleteConfigValueAsync("credential", TestContext.Current.CancellationToken);
         using var after = fixture.Factory.CreateDbContext();
         Assert.Equal(firstBytes, after.FlowRevisions.Single(row => row.Id == firstRevision.Id).Definition);
         Assert.Equal(2, after.FlowRevisions.Count());
@@ -88,22 +88,22 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider);
         var legacy = fixture.Legacy();
-        await legacy.UpsertFlowAsync(Flow(), default);
-        await legacy.SetConfigValueAsync("credential", "private-payload-sentinel", default);
-        await legacy.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "C:\\plugin.dll", Enabled = false }, default);
-        await legacy.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "legacy", StageId = "augment:0" }, default);
-        await legacy.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", Batch = new() }, default);
-        await legacy.SetEncryptionAsync(true, default);
-        var originalFile = await File.ReadAllBytesAsync(fixture.StatePath);
+        await legacy.UpsertFlowAsync(Flow(), TestContext.Current.CancellationToken);
+        await legacy.SetConfigValueAsync("credential", "private-payload-sentinel", TestContext.Current.CancellationToken);
+        await legacy.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "C:\\plugin.dll", Enabled = false }, TestContext.Current.CancellationToken);
+        await legacy.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "legacy", StageId = "augment:0" }, TestContext.Current.CancellationToken);
+        await legacy.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", Batch = new() }, TestContext.Current.CancellationToken);
+        await legacy.SetEncryptionAsync(true, TestContext.Current.CancellationToken);
+        var originalFile = await File.ReadAllBytesAsync(fixture.StatePath, TestContext.Current.CancellationToken);
         var imported = fixture.Store();
         Assert.True(imported.GetEncryptionStatus().Enabled);
         Assert.Equal(JsonSerializer.Serialize(legacy.GetState()), JsonSerializer.Serialize(imported.GetState()));
         Assert.Null(Assert.Single(imported.GetState().PendingRetries).PipelineSnapshot);
         Assert.NotNull(Assert.Single(imported.GetState().OrchestrationCheckpoints).Batch);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => imported.DeleteFlowAsync("orders", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => imported.UpsertFlowAsync(Flow("Unsafe edit"), default));
-        Assert.Equal(originalFile, await File.ReadAllBytesAsync(fixture.StatePath));
-        await legacy.SetConfigValueAsync("unimported", "later-file-change", default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => imported.DeleteFlowAsync("orders", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => imported.UpsertFlowAsync(Flow("Unsafe edit"), TestContext.Current.CancellationToken));
+        Assert.Equal(originalFile, await File.ReadAllBytesAsync(fixture.StatePath, TestContext.Current.CancellationToken));
+        await legacy.SetConfigValueAsync("unimported", "later-file-change", TestContext.Current.CancellationToken);
         Assert.False(fixture.Store().GetState().ConfigValues.ContainsKey("unimported"));
         using var db = fixture.Factory.CreateDbContext();
         Assert.Equal(fixture.StatePath, Assert.Single(db.Workspaces).ImportSource);
@@ -116,13 +116,13 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider);
         var store = fixture.Store();
-        await store.UpsertFlowAsync(Flow(), default);
-        await store.UpsertFlowAsync(Flow("Edited"), default);
-        await store.SetConfigValueAsync("credential", "private-payload-sentinel", default);
-        await store.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "private-payload-sentinel" }, default);
-        await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", StateValues = new() { ["sensitive"] = "private-payload-sentinel" } }, default);
-        await store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch", PipelineSnapshot = Flow() }, default);
-        Assert.True((await store.SetEncryptionAsync(true, default)).Enabled);
+        await store.UpsertFlowAsync(Flow(), TestContext.Current.CancellationToken);
+        await store.UpsertFlowAsync(Flow("Edited"), TestContext.Current.CancellationToken);
+        await store.SetConfigValueAsync("credential", "private-payload-sentinel", TestContext.Current.CancellationToken);
+        await store.UpsertManagedPackageAsync(new() { Id = "plugin", AssemblyPath = "private-payload-sentinel" }, TestContext.Current.CancellationToken);
+        await store.UpsertOrchestrationCheckpointAsync(new() { FlowId = "orders", CorrelationKey = "tenant", StateValues = new() { ["sensitive"] = "private-payload-sentinel" } }, TestContext.Current.CancellationToken);
+        await store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch", PipelineSnapshot = Flow() }, TestContext.Current.CancellationToken);
+        Assert.True((await store.SetEncryptionAsync(true, TestContext.Current.CancellationToken)).Enabled);
         using (var db = fixture.Factory.CreateDbContext())
         {
             Assert.All(AllPayloads(db), payload => Assert.DoesNotContain("private-payload-sentinel", Encoding.UTF8.GetString(payload)));
@@ -139,7 +139,7 @@ public sealed class WorkspacePersistenceTests
         Assert.Throws<AuthenticationTagMismatchException>(() => fixture.Store());
         Environment.SetEnvironmentVariable(fixture.KeyVariable, originalKey);
         Assert.Throws<InvalidOperationException>(() => fixture.Store(keyId: "wrong-key-id"));
-        Assert.False((await reloaded.SetEncryptionAsync(false, default)).Enabled);
+        Assert.False((await reloaded.SetEncryptionAsync(false, TestContext.Current.CancellationToken)).Enabled);
         Environment.SetEnvironmentVariable(fixture.KeyVariable, null);
         var disabled = fixture.Store(encryptedDefault: true);
         Assert.False(disabled.GetEncryptionStatus().Enabled);
@@ -155,14 +155,14 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider);
         var store = fixture.Store();
-        await store.SetConfigValueAsync("first", "first-secret", default);
-        await store.SetConfigValueAsync("second", "second-secret", default);
-        await store.SetEncryptionAsync(true, default);
+        await store.SetConfigValueAsync("first", "first-secret", TestContext.Current.CancellationToken);
+        await store.SetConfigValueAsync("second", "second-secret", TestContext.Current.CancellationToken);
+        await store.SetEncryptionAsync(true, TestContext.Current.CancellationToken);
         using (var db = fixture.Factory.CreateDbContext())
         {
             var rows = db.ConfigurationValues.ToArray();
             (rows[0].Payload, rows[1].Payload) = (rows[1].Payload, rows[0].Payload);
-            await db.SaveChangesAsync();
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
         Assert.Throws<AuthenticationTagMismatchException>(() => fixture.Store());
     }
@@ -184,12 +184,12 @@ public sealed class WorkspacePersistenceTests
             if (cancel)
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch" }, cancellation.Token));
             else
-                await Assert.ThrowsAsync<IOException>(() => store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch" }, default));
+                await Assert.ThrowsAsync<IOException>(() => store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch" }, TestContext.Current.CancellationToken));
             Assert.Empty(store.GetState().PendingRetries);
             Assert.Empty(fixture.Store().GetState().PendingRetries);
         }
         fixture.Failure.OnRetryWrite = null;
-        await store.SetConfigValueAsync("successful", "after-failure", default);
+        await store.SetConfigValueAsync("successful", "after-failure", TestContext.Current.CancellationToken);
         Assert.Equal("after-failure", fixture.Store().GetState().ConfigValues["successful"]);
     }
 
@@ -200,8 +200,8 @@ public sealed class WorkspacePersistenceTests
         using var fixture = new DatabaseFixture(provider);
         var first = fixture.Store();
         var stale = fixture.Store();
-        await first.SetConfigValueAsync("first", "committed", default);
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => stale.SetConfigValueAsync("second", "must-not-commit", default));
+        await first.SetConfigValueAsync("first", "committed", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => stale.SetConfigValueAsync("second", "must-not-commit", TestContext.Current.CancellationToken));
         Assert.Throws<InvalidOperationException>(() => stale.GetState());
         var reloaded = fixture.Store().GetState();
         Assert.Equal("committed", reloaded.ConfigValues["first"]);
@@ -215,15 +215,15 @@ public sealed class WorkspacePersistenceTests
         using var fixture = new DatabaseFixture(provider);
         var store = fixture.Store();
         fixture.CommitFailure.Fail = true;
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("committed", "saved-before-acknowledgement-loss", default));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("committed", "saved-before-acknowledgement-loss", TestContext.Current.CancellationToken));
         Assert.Contains("commit was not acknowledged", error.Message);
         Assert.Throws<InvalidOperationException>(() => store.GetState());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("unsafe", "must-not-write", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetConfigValueAsync("unsafe", "must-not-write", TestContext.Current.CancellationToken));
         fixture.CommitFailure.Fail = false;
         var reloaded = fixture.Store();
         Assert.Equal("saved-before-acknowledgement-loss", reloaded.GetState().ConfigValues["committed"]);
         Assert.False(reloaded.GetState().ConfigValues.ContainsKey("unsafe"));
-        await reloaded.SetConfigValueAsync("restarted", "safe-to-continue", default);
+        await reloaded.SetConfigValueAsync("restarted", "safe-to-continue", TestContext.Current.CancellationToken);
         Assert.Equal("safe-to-continue", fixture.Store().GetState().ConfigValues["restarted"]);
     }
 
@@ -265,15 +265,15 @@ public sealed class WorkspacePersistenceTests
             new FlowOrchestrationStateStore(store), new FlowRetryStateStore(store), new ConfigValueResolver(store), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FlowRuntime>.Instance);
         var store = fixture.Store();
-        await store.UpsertFlowAsync(flow, default);
-        await store.SetConfigValueAsync("destination", "original-destination", default);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(store).ExecuteAsync(flow.Id, default)).Outcome);
+        await store.UpsertFlowAsync(flow, TestContext.Current.CancellationToken);
+        await store.SetConfigValueAsync("destination", "original-destination", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(store).ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         var pending = Assert.Single(fixture.Store().GetState().PendingRetries);
         Assert.Equal("delivery:0:deliver:1", pending.StageId);
-        await store.UpsertFlowAsync(new() { Id = "orders", Enabled = true }, default);
-        await store.DeleteConfigValueAsync("destination", default);
+        await store.UpsertFlowAsync(new() { Id = "orders", Enabled = true }, TestContext.Current.CancellationToken);
+        await store.DeleteConfigValueAsync("destination", TestContext.Current.CancellationToken);
         var restarted = fixture.Store();
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(restarted).ResumeRetryAsync(pending, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(restarted).ResumeRetryAsync(pending, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal(1, fetches);
         Assert.Single(before);
         Assert.Equal("retained-message", Assert.Single(Assert.Single(after).Payloads).GetText());
@@ -287,9 +287,9 @@ public sealed class WorkspacePersistenceTests
     {
         using var fixture = new DatabaseFixture(provider);
         var legacy = fixture.Legacy();
-        await legacy.UpsertFlowAsync(Flow(), default);
-        await legacy.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch" }, default);
-        var original = await File.ReadAllBytesAsync(fixture.StatePath);
+        await legacy.UpsertFlowAsync(Flow(), TestContext.Current.CancellationToken);
+        await legacy.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "execution", StageId = "fetch:fetch" }, TestContext.Current.CancellationToken);
+        var original = await File.ReadAllBytesAsync(fixture.StatePath, TestContext.Current.CancellationToken);
         fixture.Failure.OnRetryWrite = () => throw new IOException("Injected import failure.");
         Assert.Throws<IOException>(() => fixture.Store());
         using (var db = fixture.Factory.CreateDbContext())
@@ -299,7 +299,7 @@ public sealed class WorkspacePersistenceTests
             Assert.Empty(db.Flows);
             Assert.Empty(db.Retries);
         }
-        Assert.Equal(original, await File.ReadAllBytesAsync(fixture.StatePath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(fixture.StatePath, TestContext.Current.CancellationToken));
         fixture.Failure.OnRetryWrite = null;
         Assert.Equal("execution", Assert.Single(fixture.Store().GetState().PendingRetries).ExecutionId);
     }
@@ -329,7 +329,7 @@ public sealed class WorkspacePersistenceTests
             .AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(new FakeHostEnvironment { ContentRootPath = fixture.DirectoryPath })
             .AddMulsePlatform(config, fixture.DirectoryPath).BuildServiceProvider();
         var store = services.GetRequiredService<IRuntimeConfigurationStore>();
-        await store.SetConfigValueAsync("registered", "persisted", default);
+        await store.SetConfigValueAsync("registered", "persisted", TestContext.Current.CancellationToken);
         Assert.True(File.Exists(Path.Combine(fixture.DirectoryPath, "Data", "registered.db")));
         Assert.False(File.Exists(Path.Combine(fixture.DirectoryPath, "Data", "mulse-runtime.json")));
         using var db = services.GetRequiredService<IDbContextFactory<MulseDbContext>>().CreateDbContext();
@@ -366,7 +366,7 @@ public sealed class WorkspacePersistenceTests
         var first = fixture.Journal(encrypted: true);
         var id = Guid.NewGuid();
         var batch = new IntegrationBatch([new("accepted", BinaryData.FromString("durable-message-sentinel"), "text/plain", new Dictionary<string, string> { ["correlationId"] = "request-one" })]);
-        await first.Journal.EnqueueAsync("http:orders", "orders", id, batch, default);
+        await first.Journal.EnqueueAsync("http:orders", "orders", id, batch, TestContext.Current.CancellationToken);
         using (var db = fixture.Factory.CreateDbContext())
         {
             var saved = Assert.Single(db.Messages);
@@ -375,27 +375,27 @@ public sealed class WorkspacePersistenceTests
         }
         var restarted = fixture.Journal();
         var context = new FlowExecutionContext("orders", "run-one", DateTimeOffset.UtcNow);
-        await restarted.Journal.BeginAsync(Flow(), context, default);
-        var claimed = await restarted.Journal.ClaimAsync("HTTP:ORDERS", context, default);
+        await restarted.Journal.BeginAsync(Flow(), context, TestContext.Current.CancellationToken);
+        var claimed = await restarted.Journal.ClaimAsync("HTTP:ORDERS", context, TestContext.Current.CancellationToken);
         Assert.Equal("durable-message-sentinel", Assert.Single(claimed.Payloads).GetText());
         Assert.Equal("request-one", claimed.Payloads[0].Metadata["correlationId"]);
-        Assert.Empty((await restarted.Journal.ClaimAsync("http:orders", context, default)).Payloads);
+        Assert.Empty((await restarted.Journal.ClaimAsync("http:orders", context, TestContext.Current.CancellationToken)).Payloads);
         var recovered = fixture.Journal();
-        await recovered.Journal.RecoverAsync(default);
-        Assert.True(await recovered.Journal.IsBlockedAsync("ORDERS", default));
-        Assert.Empty((await recovered.Journal.ClaimAsync("http:orders", new("orders", "another", DateTimeOffset.UtcNow), default)).Payloads);
+        await recovered.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        Assert.True(await recovered.Journal.IsBlockedAsync("ORDERS", TestContext.Current.CancellationToken));
+        Assert.Empty((await recovered.Journal.ClaimAsync("http:orders", new("orders", "another", DateTimeOffset.UtcNow), TestContext.Current.CancellationToken)).Payloads);
         using (var db = fixture.Factory.CreateDbContext())
         {
             Assert.Equal("Held", Assert.Single(db.Messages).State);
             Assert.Equal("Held", Assert.Single(db.Executions).State);
         }
-        await recovered.Store.SetEncryptionAsync(false, default);
-        var plaintext = await recovered.Journal.ReadMessageAsync(id, default);
+        await recovered.Store.SetEncryptionAsync(false, TestContext.Current.CancellationToken);
+        var plaintext = await recovered.Journal.ReadMessageAsync(id, TestContext.Current.CancellationToken);
         Assert.Equal("durable-message-sentinel", Assert.Single(JsonSerializer.Deserialize<List<FlowOrchestrationPayloadSnapshot>>(plaintext, JsonSerializerOptions.Web)!).Restore().GetText());
-        await recovered.Store.SetEncryptionAsync(true, default);
-        Assert.Equal(plaintext, await fixture.Journal().Journal.ReadMessageAsync(id, default));
-        await fixture.Journal().Journal.EnqueueAsync("http:orders", "orders", id, batch, default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => fixture.Journal().Journal.EnqueueAsync("http:other", "orders", id, batch, default));
+        await recovered.Store.SetEncryptionAsync(true, TestContext.Current.CancellationToken);
+        Assert.Equal(plaintext, await fixture.Journal().Journal.ReadMessageAsync(id, TestContext.Current.CancellationToken));
+        await fixture.Journal().Journal.EnqueueAsync("http:orders", "orders", id, batch, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => fixture.Journal().Journal.EnqueueAsync("http:other", "orders", id, batch, TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -417,7 +417,7 @@ public sealed class WorkspacePersistenceTests
         FlowRuntime Runtime((RuntimeConfigurationStore Store, FlowJournal Journal) pair) => new(new FakeFlowDefinitionService(pipeline), catalog,
             new FlowOrchestrationStateStore(pair.Store), new FlowRetryStateStore(pair.Store), new ConfigValueResolver(pair.Store),
             TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FlowRuntime>.Instance, pair.Journal);
-        var error = await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(setup).ExecuteAsync("orders", default));
+        var error = await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(setup).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         Assert.Contains("outcome is uncertain", error.Message);
         Assert.Equal(1, invocations);
         using (var db = fixture.Factory.CreateDbContext())
@@ -427,21 +427,21 @@ public sealed class WorkspacePersistenceTests
             Assert.Single(db.Retries);
         }
         var recovered = fixture.Journal();
-        await recovered.Journal.RecoverAsync(default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(recovered).ExecuteAsync("orders", default));
+        await recovered.Journal.RecoverAsync(TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(recovered).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal(1, invocations);
-        Assert.Single(await recovered.Journal.ListAsync("orders", 50, default));
+        Assert.Single(await recovered.Journal.ListAsync("orders", 50, TestContext.Current.CancellationToken));
         var retry = Assert.Single(recovered.Store.GetState().PendingRetries);
         using var inspected = fixture.Factory.CreateDbContext();
         var delivery = Assert.Single(inspected.Deliveries);
-        await Assert.ThrowsAsync<ArgumentException>(() => recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "guess", default));
-        await recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "Destination audit independently confirms receipt 123.", default);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "Destination confirms again.", default));
-        Assert.False(await recovered.Journal.IsDeliveryHeldAsync(retry.ExecutionId, default));
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(recovered).ResumeRetryAsync(retry, default))!.Outcome);
+        await Assert.ThrowsAsync<ArgumentException>(() => recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "guess", TestContext.Current.CancellationToken));
+        await recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "Destination audit independently confirms receipt 123.", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => recovered.Journal.ConfirmDeliveredAsync(retry.ExecutionId, delivery.Id, "Destination confirms again.", TestContext.Current.CancellationToken));
+        Assert.False(await recovered.Journal.IsDeliveryHeldAsync(retry.ExecutionId, TestContext.Current.CancellationToken));
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(recovered).ResumeRetryAsync(retry, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal(1, invocations);
         Assert.Empty(recovered.Store.GetState().PendingRetries);
-        Assert.Equal("Completed", Assert.Single(await recovered.Journal.ListAsync("orders", 50, default)).State);
+        Assert.Equal("Completed", Assert.Single(await recovered.Journal.ListAsync("orders", 50, TestContext.Current.CancellationToken)).State);
     }
 
     [Theory]
@@ -452,20 +452,20 @@ public sealed class WorkspacePersistenceTests
         var setup = fixture.Journal(encrypted: true);
         var context = new FlowExecutionContext("orders", "committed", DateTimeOffset.UtcNow);
         var batch = new IntegrationBatch([new("message", BinaryData.FromString("body"), "text/plain", new Dictionary<string, string>())]);
-        await setup.Journal.BeginAsync(Flow(), context, default);
-        Assert.True(await setup.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", new() { Module = "external" }, batch, default));
-        await setup.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "InFlight", default);
+        await setup.Journal.BeginAsync(Flow(), context, TestContext.Current.CancellationToken);
+        Assert.True(await setup.Journal.PrepareDeliveryAsync(context, "delivery:0:deliver:0", new() { Module = "external" }, batch, TestContext.Current.CancellationToken));
+        await setup.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "InFlight", TestContext.Current.CancellationToken);
         context.CaptureResponse(new IntegrationBatch([new("reply", BinaryData.FromString("response-sentinel"), "text/plain", new Dictionary<string, string>())]));
-        await setup.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "Succeeded", default);
+        await setup.Journal.DeliveryStateAsync(context, "delivery:0:deliver:0", "Succeeded", TestContext.Current.CancellationToken);
         var restarted = fixture.Journal();
         var resumed = new FlowExecutionContext("orders", "committed", context.StartedAt);
-        Assert.False(await restarted.Journal.PrepareDeliveryAsync(resumed, "delivery:0:deliver:0", new() { Module = "external" }, batch, default));
+        Assert.False(await restarted.Journal.PrepareDeliveryAsync(resumed, "delivery:0:deliver:0", new() { Module = "external" }, batch, TestContext.Current.CancellationToken));
         Assert.Equal("response-sentinel", Assert.Single(resumed.CapturedResponses).GetText());
         using var db = fixture.Factory.CreateDbContext();
         Assert.DoesNotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("response-sentinel")), Encoding.UTF8.GetString(Assert.Single(db.Deliveries).Payload));
-        await restarted.Store.SetEncryptionAsync(false, default);
+        await restarted.Store.SetEncryptionAsync(false, TestContext.Current.CancellationToken);
         using var unencrypted = fixture.Factory.CreateDbContext();
-        Assert.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes("response-sentinel")), Encoding.UTF8.GetString((await unencrypted.Deliveries.AsNoTracking().SingleAsync()).Payload));
+        Assert.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes("response-sentinel")), Encoding.UTF8.GetString((await unencrypted.Deliveries.AsNoTracking().SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).Payload));
     }
 
     [Theory]
@@ -477,29 +477,29 @@ public sealed class WorkspacePersistenceTests
         var options = new FlowHistoryOptions { CaptureStagePayloads = true, RetentionDays = 1 };
         var pair = fixture.Journal(history: options, clock: clock);
         var context = new FlowExecutionContext("orders", "terminal", clock.Now);
-        await pair.Journal.BeginAsync(Flow(), context, default);
-        await pair.Journal.StageAsync(context, "parse:p", "Succeeded", new IntegrationBatch([new("body", BinaryData.FromString("history-sentinel"), "text/plain", new Dictionary<string, string>())]), "event-detail-sentinel", default);
-        await pair.Journal.FinishAsync(context, "Completed", null, default);
+        await pair.Journal.BeginAsync(Flow(), context, TestContext.Current.CancellationToken);
+        await pair.Journal.StageAsync(context, "parse:p", "Succeeded", new IntegrationBatch([new("body", BinaryData.FromString("history-sentinel"), "text/plain", new Dictionary<string, string>())]), "event-detail-sentinel", TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(context, "Completed", null, TestContext.Current.CancellationToken);
         var pendingId = Guid.NewGuid();
-        await pair.Journal.EnqueueAsync("http:pending", "pending", pendingId, IntegrationBatch.Empty, default);
-        await pair.Store.SetEncryptionAsync(true, default);
+        await pair.Journal.EnqueueAsync("http:pending", "pending", pendingId, IntegrationBatch.Empty, TestContext.Current.CancellationToken);
+        await pair.Store.SetEncryptionAsync(true, TestContext.Current.CancellationToken);
         using (var db = fixture.Factory.CreateDbContext())
         {
             Assert.All(db.ExecutionEvents, row => Assert.DoesNotContain("event-detail-sentinel", Encoding.UTF8.GetString(row.Detail)));
             Assert.All(db.Messages, row => Assert.DoesNotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("history-sentinel")), Encoding.UTF8.GetString(row.Payload)));
         }
-        var detail = JsonSerializer.Serialize(await pair.Journal.DetailAsync("terminal", default));
+        var detail = JsonSerializer.Serialize(await pair.Journal.DetailAsync("terminal", TestContext.Current.CancellationToken));
         Assert.Contains("event-detail-sentinel", detail);
         Assert.DoesNotContain("history-sentinel", detail);
         clock.Now = clock.Now.AddDays(2);
-        Assert.Equal(1, await pair.Journal.PurgeAsync(default));
+        Assert.Equal(1, await pair.Journal.PurgeAsync(TestContext.Current.CancellationToken));
         using (var db = fixture.Factory.CreateDbContext())
         {
             Assert.Empty(db.Executions);
             Assert.Empty(db.ExecutionEvents);
             Assert.Equal(pendingId, Assert.Single(db.Messages).Id);
         }
-        Assert.NotEmpty(await pair.Journal.PendingChannelsAsync(default));
+        Assert.NotEmpty(await pair.Journal.PendingChannelsAsync(TestContext.Current.CancellationToken));
     }
 
     private sealed class JournalClock : TimeProvider

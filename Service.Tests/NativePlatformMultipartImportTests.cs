@@ -104,7 +104,7 @@ public sealed class NativePlatformMultipartImportTests : IDisposable
         Assert.Equal("hl7", write.Target.MessageName);
         Assert.Equal("a.txt", write.Expression!.Literal!.Value);
         var project = Path.Combine(_directory, "Fixture.btproj");
-        var warnings = Assert.Single((await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, default)).FlowCandidates).DraftFlow.Warnings;
+        var warnings = Assert.Single((await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, TestContext.Current.CancellationToken)).FlowCandidates).DraftFlow.Warnings;
         Assert.Contains(warnings, warning => warning.Contains("MIME.FileName written on the BodySegments part", StringComparison.Ordinal));
     }
 
@@ -122,7 +122,7 @@ public sealed class NativePlatformMultipartImportTests : IDisposable
         Directory.CreateDirectory(_directory);
         await Import(("fields", Prelude + " hl7(BTAHL7Schemas.ToBeBatched) = false;", "hl7"));
         var project = Path.Combine(_directory, "Fixture.btproj");
-        var result = await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, TestContext.Current.CancellationToken);
         var warnings = Assert.Single(result.FlowCandidates).DraftFlow.Warnings;
         Assert.Contains(warnings, warning => warning.Contains("metadata", StringComparison.OrdinalIgnoreCase) && warning.Contains("BTAHL7Schemas"));
         Assert.Contains(warnings, warning => warning.Contains("HL7vXGeneric multipart"));
@@ -144,7 +144,7 @@ public sealed class NativePlatformMultipartImportTests : IDisposable
         Assert.Equal(["hl7"], select.InputMessages);
         Assert.Equal(target, select.MessageName);
         var project = Path.Combine(_directory, "Fixture.btproj");
-        var warnings = Assert.Single((await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, default)).FlowCandidates).DraftFlow.Warnings;
+        var warnings = Assert.Single((await new BizTalkImportService().AnalyzeAsync(new() { SourcePath = project, GenerateNativeFlow = true }, TestContext.Current.CancellationToken)).FlowCandidates).DraftFlow.Warnings;
         Assert.Contains(warnings, warning => warning.Contains("xml-child-select", StringComparison.Ordinal));
     }
 

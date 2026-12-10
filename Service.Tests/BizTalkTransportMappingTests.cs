@@ -175,7 +175,7 @@ public sealed class BizTalkTransportMappingTests : IDisposable
         var port = SendPort("Out", "FILE", "C:\\out", Props("<FileName>x.xml</FileName>"), "<TransmitPipeline Name=\"Shs.Pipelines.SendX, Shs, Version=1.0\"/>");
         var binding = Path.Combine(_directory, "bindings.xml");
         File.WriteAllText(binding, string.Format(Wrap, "<SendPortRef Name=\"Out\"/>", port));
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalBindingPaths = [binding] }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalBindingPaths = [binding] }, TestContext.Current.CancellationToken);
         var candidate = result.FlowCandidates.First();
 
         var step = Assert.Single(candidate.DraftFlow.Augments, s => s.Module == "set-context-property-augment");
@@ -224,7 +224,7 @@ public sealed class BizTalkTransportMappingTests : IDisposable
         var project = Path.Combine(_directory, "Term.btproj");
         File.WriteAllText(project, "<Project><PropertyGroup><AssemblyName>Term</AssemblyName></PropertyGroup><ItemGroup><XLang Include='Flow.odx'/></ItemGroup></Project>");
         File.WriteAllText(Path.Combine(_directory, "Flow.odx"), "<?xml version='1.0'?>" + source);
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true }, TestContext.Current.CancellationToken);
         var candidate = Assert.Single(result.FlowCandidates);
         var flow = Mulse.Modules.ControlFlow.NativeFlowDefinition.Read(candidate.DraftFlow.Augments.Single().Settings["flowJson"], allowBlocked: true);
         var terminate = flow.AllNodes().Single(node => node.Name == "bad");
@@ -290,7 +290,7 @@ public sealed class BizTalkTransportMappingTests : IDisposable
         var project = Path.Combine(_directory, "Decl.btproj");
         File.WriteAllText(project, "<Project><PropertyGroup><AssemblyName>Decl</AssemblyName></PropertyGroup><ItemGroup><XLang Include='Flow.odx'/></ItemGroup></Project>");
         File.WriteAllText(Path.Combine(_directory, "Flow.odx"), "<?xml version='1.0'?>" + source);
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, GenerateNativeFlow = true }, TestContext.Current.CancellationToken);
         var blockers = Assert.Single(result.FlowCandidates).DraftFlow.Migration!.Diagnostics.Where(d => d.Code == "BT-NATIVE-UNRESOLVED").Select(d => d.Message).ToArray();
         Assert.DoesNotContain(blockers, m => m.StartsWith("PortType") || m.StartsWith("OperationDeclaration") || m.StartsWith("PortDeclaration")
             || m.StartsWith("PhysicalBindingAttribute") || m.StartsWith("MessageRef 'Request'") || m.StartsWith("MessageRef 'constructed'"));

@@ -54,10 +54,10 @@ public sealed class FlowMigrationReadinessTests
     {
         var store = new FakeRuntimeConfigurationStore(new RuntimeMulseState());
         var service = new FlowDefinitionService(store, Catalog);
-        var exception = await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => service.CreateAsync(Pipeline(true, Report(status)), default));
+        var exception = await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => service.CreateAsync(Pipeline(true, Report(status)), TestContext.Current.CancellationToken));
         Assert.Contains("verified translation support", exception.Message);
         Assert.Empty(store.GetState().Pipelines);
-        var draft = await service.CreateAsync(Pipeline(false, Report(status)), default);
+        var draft = await service.CreateAsync(Pipeline(false, Report(status)), TestContext.Current.CancellationToken);
         Assert.False(draft.Enabled);
         Assert.NotNull(draft.Migration);
     }
@@ -69,16 +69,16 @@ public sealed class FlowMigrationReadinessTests
         var definitions = new FlowDefinitionService(store, Catalog);
         var designer = new FlowDesignService(Catalog, definitions);
         var request = JsonSerializer.Deserialize<CreateDesignedFlowRequest>(JsonSerializer.Serialize(FlowMappings.MapFlow(Pipeline(true, Report())), JsonOptions), JsonOptions)!;
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => designer.CreateFlowAsync(request, default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => designer.CreateFlowAsync(request, TestContext.Current.CancellationToken));
         Assert.Empty(store.GetState().Pipelines);
-        Assert.False((await designer.CreateFlowAsync(request with { Enabled = false }, default)).Enabled);
+        Assert.False((await designer.CreateFlowAsync(request with { Enabled = false }, TestContext.Current.CancellationToken)).Enabled);
     }
 
     [Fact]
     public async Task EmptyAndFutureReports_CannotApproveExecution()
     {
         var report = new FlowMigrationReport("Anything", "", null, [], [], []) { Version = 999 };
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(new FakeFlowDefinitionService(Pipeline(true, report))).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(new FakeFlowDefinitionService(Pipeline(true, report))).ExecuteAsync("orders", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -92,12 +92,12 @@ public sealed class FlowMigrationReadinessTests
         var submitted = omit ? null : new FlowMigrationReport("Approved", "unrelated", null, [], [], []);
         if (!omit)
         {
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateAsync("orders", Pipeline(false, submitted), default));
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateAsync("orders", Pipeline(false, submitted), TestContext.Current.CancellationToken));
             Assert.Contains("provenance cannot be replaced", exception.Message);
         }
-        var updated = await service.UpdateAsync("orders", Pipeline(false, omit ? null : original.Migration), default);
+        var updated = await service.UpdateAsync("orders", Pipeline(false, omit ? null : original.Migration), TestContext.Current.CancellationToken);
         Assert.Same(original.Migration, updated.Migration);
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => service.UpdateAsync("orders", Pipeline(true, omit ? null : original.Migration), default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => service.UpdateAsync("orders", Pipeline(true, omit ? null : original.Migration), TestContext.Current.CancellationToken));
         Assert.False(service.GetById("orders").Enabled);
         Assert.Same(original.Migration, service.GetById("orders").Migration);
     }
@@ -108,14 +108,14 @@ public sealed class FlowMigrationReadinessTests
         var original = Pipeline(true, Report());
         var store = new FakeRuntimeConfigurationStore(new RuntimeMulseState { Pipelines = [original] });
         var service = new FlowDefinitionService(store, Catalog);
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("orders", default));
-        var disabled = await service.UpdateAsync("orders", FlowMappings.WithEnabled(original, false), default);
-        var categorized = await service.UpdateAsync("orders", FlowMappings.CopyPipeline(disabled, disabled.Id, false, "Migration"), default);
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("orders", TestContext.Current.CancellationToken));
+        var disabled = await service.UpdateAsync("orders", FlowMappings.WithEnabled(original, false), TestContext.Current.CancellationToken);
+        var categorized = await service.UpdateAsync("orders", FlowMappings.CopyPipeline(disabled, disabled.Id, false, "Migration"), TestContext.Current.CancellationToken);
         Assert.Equal("Migration", categorized.Category);
-        var copy = await service.DuplicateAsync("orders", "copy", default);
+        var copy = await service.DuplicateAsync("orders", "copy", TestContext.Current.CancellationToken);
         Assert.False(copy.Enabled);
         Assert.NotNull(copy.Migration);
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("copy", default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("copy", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -126,7 +126,7 @@ public sealed class FlowMigrationReadinessTests
     {
         // Catalog throws on any lease, so a migration conflict proves processing was never reached.
         var runtime = Runtime(new FakeFlowDefinitionService(Pipeline(true, Report(), mode)));
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => runtime.ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => runtime.ExecuteAsync("orders", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -139,9 +139,9 @@ public sealed class FlowMigrationReadinessTests
     {
         var retries = new InMemoryFlowRetryStateStore();
         var state = new FlowRetryState { FlowId = "orders", ExecutionId = "execution", StageId = stage };
-        await retries.UpsertAsync(state, default);
+        await retries.UpsertAsync(state, TestContext.Current.CancellationToken);
         var runtime = Runtime(new FakeFlowDefinitionService(Pipeline(true, Report())), retries: retries);
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => runtime.ResumeRetryAsync(state, default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => runtime.ResumeRetryAsync(state, TestContext.Current.CancellationToken));
         Assert.Same(state, Assert.Single(retries.States));
     }
 
@@ -162,7 +162,7 @@ public sealed class FlowMigrationReadinessTests
     {
         var store = new FakeRuntimeConfigurationStore(new RuntimeMulseState());
         var service = new FlowDefinitionService(store, Catalog);
-        var flow = await service.CreateAsync(Pipeline(true), default);
+        var flow = await service.CreateAsync(Pipeline(true), TestContext.Current.CancellationToken);
         Assert.True(flow.Enabled);
         var delivered = new List<IntegrationBatch>();
         var catalog = new FakeExecutableModuleCatalog()
@@ -170,7 +170,7 @@ public sealed class FlowMigrationReadinessTests
             .AddParse(DelegateModuleFactory.PassthroughParse("parse"))
             .AddRender(DelegateModuleFactory.PassthroughRender("render"))
             .AddDeliver(DelegateModuleFactory.Deliver("deliver", delivered));
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(service, catalog).ExecuteAsync("orders", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(service, catalog).ExecuteAsync("orders", TestContext.Current.CancellationToken)).Outcome);
     }
 
     [Fact]
@@ -181,16 +181,16 @@ public sealed class FlowMigrationReadinessTests
             new FakeHostEnvironment(), Mulse.Modules.Security.NoOpRuntimeStatePayloadProtector.Instance);
         try
         {
-            await Store().UpsertFlowAsync(Pipeline(true, Report(MigrationTranslationStatus.FullyTranslated)), default);
+            await Store().UpsertFlowAsync(Pipeline(true, Report(MigrationTranslationStatus.FullyTranslated)), TestContext.Current.CancellationToken);
             var reloaded = Store();
             var service = new FlowDefinitionService(reloaded, Catalog);
-            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("orders", default));
-            await reloaded.RestoreWorkspaceAsync(reloaded.GetState(), true, default);
+            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(service).ExecuteAsync("orders", TestContext.Current.CancellationToken));
+            await reloaded.RestoreWorkspaceAsync(reloaded.GetState(), true, TestContext.Current.CancellationToken);
             var restored = Store();
             Assert.True(restored.GetState().Pipelines.Single().Enabled);
             var restoredService = new FlowDefinitionService(restored, Catalog);
-            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(restoredService).ExecuteAsync("orders", default));
-            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => restoredService.UpdateAsync("orders", FlowMappings.WithEnabled(restoredService.GetById("orders"), true), default));
+            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => Runtime(restoredService).ExecuteAsync("orders", TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => restoredService.UpdateAsync("orders", FlowMappings.WithEnabled(restoredService.GetById("orders"), true), TestContext.Current.CancellationToken));
         }
         finally
         {
@@ -203,12 +203,12 @@ public sealed class FlowMigrationReadinessTests
     {
         var logger = new ExceptionLogger<ScheduledFlowService>();
         using var scheduler = new ScheduledFlowService(Runtime(new FakeFlowDefinitionService(Pipeline(true, Report(), PipelineTriggerMode.Interval))), TimeProvider.System, logger);
-        await scheduler.StartAsync(default);
+        await scheduler.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            Assert.IsType<FlowMigrationBlockedException>(await logger.Exception.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.IsType<FlowMigrationBlockedException>(await logger.Exception.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         }
-        finally { await scheduler.StopAsync(default); }
+        finally { await scheduler.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -221,15 +221,15 @@ public sealed class FlowMigrationReadinessTests
             .AddRender(DelegateModuleFactory.PassthroughRender("render"))
             .AddDeliver(DelegateModuleFactory.Deliver("deliver", delivered));
         var retries = new InMemoryFlowRetryStateStore();
-        await Assert.ThrowsAsync<AggregateException>(() => Runtime(new FakeFlowDefinitionService(Pipeline(true)), catalog, retries).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<AggregateException>(() => Runtime(new FakeFlowDefinitionService(Pipeline(true)), catalog, retries).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         Assert.True(Assert.Single(retries.States).SourceCompletion!.NotificationsExhausted);
         var blocked = Runtime(new FakeFlowDefinitionService(Pipeline(false, Report())), catalog, retries);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await blocked.RetrySourceOutcomesAsync("orders", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await blocked.RetrySourceOutcomesAsync("orders", TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal(1, source.Fetches);
         Assert.Equal(2, source.Callbacks);
         Assert.Single(delivered);
         Assert.Empty(retries.States);
-        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => blocked.ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowMigrationBlockedException>(() => blocked.ExecuteAsync("orders", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -251,40 +251,40 @@ public sealed class FlowMigrationReadinessTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapFlowEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var request = JsonSerializer.Deserialize<CreateFlowRequest>(JsonSerializer.Serialize(FlowMappings.MapFlow(Pipeline(true, Report())), JsonOptions), JsonOptions)!;
-            using var deniedCreate = await http.PostAsJsonAsync("/api/flows", request, JsonOptions);
+            using var deniedCreate = await http.PostAsJsonAsync("/api/flows", request, JsonOptions, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, deniedCreate.StatusCode);
             Assert.Empty(store.GetState().Pipelines);
-            using var created = await http.PostAsJsonAsync("/api/flows", request with { Enabled = false }, JsonOptions);
+            using var created = await http.PostAsJsonAsync("/api/flows", request with { Enabled = false }, JsonOptions, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-            using var enable = await http.PatchAsJsonAsync("/api/flows/orders/enabled", new { Enabled = true });
+            using var enable = await http.PatchAsJsonAsync("/api/flows/orders/enabled", new { Enabled = true }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, enable.StatusCode);
-            using var run = await http.PostAsync("/api/flows/orders/run", null);
+            using var run = await http.PostAsync("/api/flows/orders/run", null, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, run.StatusCode);
-            Assert.Contains("verified translation support", await run.Content.ReadAsStringAsync());
+            Assert.Contains("verified translation support", await run.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             var update = JsonSerializer.Deserialize<UpdateFlowRequest>(JsonSerializer.Serialize(request, JsonOptions), JsonOptions)! with { Migration = null };
-            using var deniedUpdate = await http.PutAsJsonAsync("/api/flows/orders", update, JsonOptions);
+            using var deniedUpdate = await http.PutAsJsonAsync("/api/flows/orders", update, JsonOptions, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, deniedUpdate.StatusCode);
-            using var replaced = await http.PutAsJsonAsync("/api/flows/orders", update with { Enabled = false, Migration = Report(MigrationTranslationStatus.FullyTranslated) }, JsonOptions);
+            using var replaced = await http.PutAsJsonAsync("/api/flows/orders", update with { Enabled = false, Migration = Report(MigrationTranslationStatus.FullyTranslated) }, JsonOptions, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, replaced.StatusCode);
-            Assert.Contains("provenance cannot be replaced", await replaced.Content.ReadAsStringAsync());
-            using var saved = await http.PutAsJsonAsync("/api/flows/orders", update with { Enabled = false }, JsonOptions);
+            Assert.Contains("provenance cannot be replaced", await replaced.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            using var saved = await http.PutAsJsonAsync("/api/flows/orders", update with { Enabled = false }, JsonOptions, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
             Assert.Equal(MigrationTranslationStatus.Unsupported, definitions.GetById("orders").Migration!.Artifacts.Single().Status);
             Assert.False(definitions.GetById("orders").Enabled);
-            using var duplicate = await http.PostAsJsonAsync("/api/flows/orders/duplicate", new { Id = "copy" });
+            using var duplicate = await http.PostAsJsonAsync("/api/flows/orders/duplicate", new { Id = "copy" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Created, duplicate.StatusCode);
-            using var enableCopy = await http.PatchAsJsonAsync("/api/flows/copy/enabled", new { Enabled = true });
+            using var enableCopy = await http.PatchAsJsonAsync("/api/flows/copy/enabled", new { Enabled = true }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, enableCopy.StatusCode);
-            using var disable = await http.PatchAsJsonAsync("/api/flows/orders/enabled", new { Enabled = false });
+            using var disable = await http.PatchAsJsonAsync("/api/flows/orders/enabled", new { Enabled = false }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, disable.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private sealed class ExceptionLogger<T> : ILogger<T>

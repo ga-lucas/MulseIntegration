@@ -19,14 +19,14 @@ public sealed class XmlMappingFirstOccurrenceTests
     [Fact]
     public void RepeatingSource_UsesTheFirstOccurrenceInDocumentOrder()
     {
-        var output = XDocument.Parse(Engine(Map()).Transform("<Input><Item><Code>b</Code></Item><Item><Code>a</Code></Item></Input>")).Root!;
+        var output = XDocument.Parse(Engine(Map()).Transform("<Input><Item><Code>b</Code></Item><Item><Code>a</Code></Item></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("b", output.Element("Code")!.Value);
     }
 
     [Fact]
     public void SingleOccurrence_StillMaps()
     {
-        var output = XDocument.Parse(Engine(Map()).Transform("<Input><Item><Code>only</Code></Item></Input>")).Root!;
+        var output = XDocument.Parse(Engine(Map()).Transform("<Input><Item><Code>only</Code></Item></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("only", output.Element("Code")!.Value);
     }
 
@@ -34,20 +34,20 @@ public sealed class XmlMappingFirstOccurrenceTests
     public void NoOccurrence_FailsUnderTheErrorPolicy()
     {
         var engine = Engine(Map());
-        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input/>"));
+        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input/>", TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public void NoOccurrence_IsOmittedUnderTheOmitPolicy()
     {
-        var output = XDocument.Parse(Engine(Map(MissingXmlValueBehavior.Omit)).Transform("<Input/>")).Root!;
+        var output = XDocument.Parse(Engine(Map(MissingXmlValueBehavior.Omit)).Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Empty(output.Elements());
     }
 
     [Fact]
     public void NoOccurrence_UsesTheDefaultUnderTheDefaultPolicy()
     {
-        var output = XDocument.Parse(Engine(Map(MissingXmlValueBehavior.Default, "fallback")).Transform("<Input/>")).Root!;
+        var output = XDocument.Parse(Engine(Map(MissingXmlValueBehavior.Default, "fallback")).Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("fallback", output.Element("Code")!.Value);
     }
 
@@ -55,14 +55,14 @@ public sealed class XmlMappingFirstOccurrenceTests
     public void ComplexFirstOccurrence_StillFails()
     {
         var engine = Engine(Map());
-        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input><Item><Code><X>1</X></Code></Item></Input>"));
+        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input><Item><Code><X>1</X></Code></Item></Input>", TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public void WithoutTheFlag_ARepeatingSourceStillFails()
     {
         var engine = Engine(Single(new() { SourcePath = "/Input/Item/Code", TargetPath = "Code" }));
-        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input><Item><Code>a</Code></Item><Item><Code>b</Code></Item></Input>"));
+        Assert.ThrowsAny<Exception>(() => engine.Transform("<Input><Item><Code>a</Code></Item><Item><Code>b</Code></Item></Input>", TestContext.Current.CancellationToken));
     }
 
     [Fact]

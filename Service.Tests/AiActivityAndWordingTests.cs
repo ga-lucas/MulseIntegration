@@ -265,19 +265,19 @@ public sealed class AiActivityAndWordingTests : IDisposable
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/activity?flowId=flow-1&take=10");
+            using var response = await client.GetAsync("/api/assist/activity?flowId=flow-1&take=10", TestContext.Current.CancellationToken);
             Assert.True(response.IsSuccessStatusCode);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
-            var list = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var list = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(1, list.GetArrayLength());
             Assert.Equal("flow-1", list[0].GetProperty("flowId").GetString());
-            using var bad = await client.GetAsync("/api/assist/activity?take=0");
+            using var bad = await client.GetAsync("/api/assist/activity?take=0", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, bad.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

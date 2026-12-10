@@ -54,11 +54,11 @@ public sealed class NativeControlFlowTests
             new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
         if (missingElseModule)
         {
-            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
             Assert.False(fetched); Assert.Empty(calls); Assert.Empty(delivered);
             return;
         }
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         Assert.True(fetched);
         Assert.Equal(new[] { "a:one", "b:two" }, calls);
         Assert.Equal(new[] { "one", "two" }, delivered.Single().Payloads.Select(payload => payload.Name));
@@ -83,8 +83,7 @@ public sealed class NativeControlFlowTests
         var flow = new PipelineDefinition { Id = "native", Augments = [Step(native)] };
         var resolved = new ConfigValueResolver(new FakeRuntimeConfigurationStore(new())).Resolve(flow);
         Assert.Empty(Service.Flows.FlowModuleDependencies.FindMissing(resolved, catalog.AddAugment(new NativeControlFlowAugmentModule(new AugmentModuleInvoker(provider), new RenderModuleInvoker(provider))).GetAll()));
-        var output = await new NativeControlFlowAugmentModule(new AugmentModuleInvoker(provider), new RenderModuleInvoker(provider)).AugmentAsync(new("native", "run", DateTimeOffset.UtcNow),
-            new([Payload("one", "A"), Payload("two", "B")]), resolved.Augments.Single(), default);
+        var output = await new NativeControlFlowAugmentModule(new AugmentModuleInvoker(provider), new RenderModuleInvoker(provider)).AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A"), Payload("two", "B")]), resolved.Augments.Single(), TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "a", "b" }, calls); Assert.Equal(new[] { "one", "two" }, output.Payloads.Select(payload => payload.Name));
         Assert.All(output.Payloads, payload => Assert.Equal("{}", payload.GetText()));
     }
@@ -117,10 +116,10 @@ public sealed class NativeControlFlowTests
     {
         var invoker = new Invoker(); var module = new NativeControlFlowAugmentModule(invoker, invoker);
         var loop = new NativeFlowNode { Kind = NativeFlowNodeKind.While, MaxIterations = 1, Conditions = [Condition("A")], Children = [RenderNode("change")] };
-        var result = await module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(new() { Nodes = [loop] }), default);
+        var result = await module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(new() { Nodes = [loop] }), TestContext.Current.CancellationToken);
         Assert.Equal("B", result.Payloads.Single().Metadata["kind"]); Assert.Equal(new[] { "change" }, invoker.Calls);
         loop.Children = [RenderNode("unchanged")]; invoker.Calls.Clear();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(new() { Nodes = [loop] }), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(new() { Nodes = [loop] }), TestContext.Current.CancellationToken));
         Assert.Single(invoker.Calls);
     }
 
@@ -131,7 +130,7 @@ public sealed class NativeControlFlowTests
         var definition = new NativeFlowDefinition { Nodes = [RenderNode("first"), new() { Kind = NativeFlowNodeKind.If, Conditions = [Condition("A")], Otherwise =
             [new() { Kind = NativeFlowNodeKind.Blocked, BlockReason = "untranslated custom component" }] }] };
         Assert.Equal(3, NativeFlowDefinition.Read(Serialize(definition), allowBlocked: true).AllNodes().Count());
-        await Assert.ThrowsAsync<NotSupportedException>(() => module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(definition), default));
+        await Assert.ThrowsAsync<NotSupportedException>(() => module.AugmentAsync(new("native", "run", DateTimeOffset.UtcNow), new([Payload("one", "A")]), Step(definition), TestContext.Current.CancellationToken));
         Assert.Empty(invoker.Calls);
         var missing = Service.Flows.FlowModuleDependencies.FindMissing(new() { Id = "native", Augments = [Step(definition)] }, []);
         Assert.Contains("untranslated custom component", missing.Single());
@@ -142,7 +141,7 @@ public sealed class NativeControlFlowTests
     {
         var invoker = new Invoker(); var module = new NativeControlFlowAugmentModule(invoker, invoker);
         var step = Step(new() { Nodes = [RenderNode("fail"), RenderNode("later")] });
-        await Assert.ThrowsAsync<IOException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), new([Payload("one", "A")]), step, default));
+        await Assert.ThrowsAsync<IOException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), new([Payload("one", "A")]), step, TestContext.Current.CancellationToken));
         Assert.Equal(new[] { "fail" }, invoker.Calls);
         invoker.Calls.Clear();
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
@@ -173,10 +172,8 @@ public sealed class NativeControlFlowTests
     {
         var invoker = new Invoker(); var module = new NativeControlFlowAugmentModule(invoker, invoker);
         var batch = new IntegrationBatch([Payload("one", "A"), Payload("two", "B")]);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), batch,
-            Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.ForEach, MaxIterations = 1, Children = [RenderNode("first")] }] }), default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), batch,
-            Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.If, Conditions = [Condition("A")] }] }), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), batch, Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.ForEach, MaxIterations = 1, Children = [RenderNode("first")] }] }), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), batch, Step(new() { Nodes = [new() { Kind = NativeFlowNodeKind.If, Conditions = [Condition("A")] }] }), TestContext.Current.CancellationToken));
         Assert.Empty(invoker.Calls);
     }
 
@@ -214,8 +211,7 @@ public sealed class NativeControlFlowTests
         Assert.Contains("Move node earlier", rendered); Assert.DoesNotContain("Source program", rendered);
         await Invoke(body, "Remove", second); Assert.Single(NativeFlowDefinition.Read(saved).Nodes.Single().Children);
         var invoker = new Invoker();
-        Assert.Single((await new NativeControlFlowAugmentModule(invoker, invoker).AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), new([Payload("one", "A")]),
-            new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = saved } }, default)).Payloads);
+        Assert.Single((await new NativeControlFlowAugmentModule(invoker, invoker).AugmentAsync(new("n", "r", DateTimeOffset.UtcNow), new([Payload("one", "A")]), new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = saved } }, TestContext.Current.CancellationToken)).Payloads);
         Assert.Equal(new[] { "a" }, invoker.Calls);
     }
 

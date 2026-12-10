@@ -49,7 +49,7 @@ public sealed class CopilotModelDiscoveryTests
     public async Task DiscoveryRejectsInvalidCredentialsAndCancellationBeforeLaunchingRuntime()
     {
         var runtime = new CopilotAuthoringRuntime(NullLogger<CopilotAuthoringRuntime>.Instance, Options.Create(new AiAuthoringOptions()));
-        var error = await Assert.ThrowsAsync<AiAuthoringException>(() => runtime.ListModelsAsync("bad token", default));
+        var error = await Assert.ThrowsAsync<AiAuthoringException>(() => runtime.ListModelsAsync("bad token", TestContext.Current.CancellationToken));
         Assert.Equal(409, error.StatusCode);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
@@ -68,21 +68,21 @@ public sealed class CopilotModelDiscoveryTests
         builder.Services.AddSingleton<ICopilotAuthoringRuntime>(runtime);
         await using var app = builder.Build();
         app.MapAiAuthoringEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         using var http = new HttpClient { BaseAddress = new(app.Urls.Single()) };
         var settings = app.Services.GetRequiredService<AiAuthoringSettingsService>();
         Assert.Equal("OpenAI", settings.Get().Provider);
         Assert.Equal("", settings.Get().Model);
         Assert.False(settings.Get().Enabled);
-        using var missing = await http.PostAsync("/api/authoring/copilot/models", null);
+        using var missing = await http.PostAsync("/api/authoring/copilot/models", null, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.Conflict, missing.StatusCode);
         foreach (var values in new[] { new[] { "bad token" }, new[] { "gho_a", "gho_b" } })
         {
             using var invalid = new HttpRequestMessage(HttpMethod.Post, "/api/authoring/copilot/models");
             invalid.Headers.Add(CopilotUserCredential.HeaderName, values);
-            using var response = await http.SendAsync(invalid);
+            using var response = await http.SendAsync(invalid, TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.DoesNotContain("gho_", await response.Content.ReadAsStringAsync());
+            Assert.DoesNotContain("gho_", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }
         Assert.Empty(runtime.Tokens);
         await Task.WhenAll(Discover("gho_alice", "alice-model"), Discover("gho_bob", "bob-model"));

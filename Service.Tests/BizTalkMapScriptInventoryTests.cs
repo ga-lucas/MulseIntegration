@@ -53,7 +53,7 @@ public sealed class BizTalkMapScriptInventoryTests : IDisposable
         var pipeline = FlowMappings.MapPipeline(new BizTalkDraftFlowResponse("script-draft", false, new(PipelineTriggerMode.OnDemand, null, false), [], [], [], [], [], [], report));
         var store = new RuntimeConfigurationStore(Microsoft.Extensions.Options.Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(_directory, "state.json") }),
             new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
-        await store.UpsertFlowAsync(pipeline, default);
+        await store.UpsertFlowAsync(pipeline, TestContext.Current.CancellationToken);
         var restored = new RuntimeConfigurationStore(Microsoft.Extensions.Options.Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(_directory, "state.json") }),
             new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance).GetState().Pipelines.Single().Migration;
         Assert.Equal(serialized, JsonSerializer.Serialize(restored, Options));

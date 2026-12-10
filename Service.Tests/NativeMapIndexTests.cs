@@ -125,7 +125,7 @@ public sealed class NativeMapIndexTests
             """;
         var links = Wire(1, "Root/InputMessagePart_0/Order/Case/Item/Id", 10) + Wire(2, "Root/InputMessagePart_1/Indexer/Current", 10) + Out(9, 10, "Result/Pick");
         var map = Map(links, Functoid(10, 323, Link(1, 0), Constant("2", 1), Link(2, 2)), "Root", wrapper);
-        var conversion = BizTalkNativeMapConverter.Convert(map, [SourceXsd, IndexerXsd], [TargetXsd]);
+        var conversion = BizTalkNativeMapConverter.Convert(map, [SourceXsd, IndexerXsd], [TargetXsd], TestContext.Current.CancellationToken);
         var aggregate = $"<Root xmlns='{AggregateNs}'><InputMessagePart_0 xmlns=''>{Input}</InputMessagePart_0><InputMessagePart_1 xmlns=''><Indexer xmlns='urn:indexer'><Current>1</Current></Indexer></InputMessagePart_1></Root>";
         Assert.Equal("b1", Pick(conversion, aggregate));
         Assert.Contains(conversion.Warnings, warning => warning.Contains("multi-input map", StringComparison.Ordinal));

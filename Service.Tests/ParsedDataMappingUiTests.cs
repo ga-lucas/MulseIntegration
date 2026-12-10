@@ -39,7 +39,7 @@ public sealed class ParsedDataMappingUiTests
         await (Task)Invoke(editor, "PreviewAsync")!;
         Assert.Contains("sensitive-sample-only", (string)Field(editor, "_preview").GetValue(editor)!);
         Assert.DoesNotContain("sensitive-sample-only", settings["mappingJson"]);
-        Assert.Equal(ParsedDataMapping.Map(settings["mappingJson"], "[{\"Order.Id\":\"sensitive-sample-only\",\"Amount\":12.5}]"), Field(editor, "_preview").GetValue(editor));
+        Assert.Equal(ParsedDataMapping.Map(settings["mappingJson"], "[{\"Order.Id\":\"sensitive-sample-only\",\"Amount\":12.5}]", cancellationToken: TestContext.Current.CancellationToken), Field(editor, "_preview").GetValue(editor));
         var reopened = Editor(new(settings), new MulseApiClient(http));
         var restored = (ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!;
         Assert.Equal("/Order.Id", Assert.Single(restored.Fields).SourcePath);

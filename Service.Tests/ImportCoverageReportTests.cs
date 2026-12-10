@@ -40,7 +40,7 @@ public sealed class ImportCoverageReportTests
                 var source = BizTalkNativeMapChoiceDeriver.SchemaDocuments(document, "SrcTree", catalog, path, out var sourceProblem);
                 var target = BizTalkNativeMapChoiceDeriver.SchemaDocuments(document, "TrgTree", catalog, path, out var targetProblem);
                 if (source is null || target is null) { lines.Add((path, "SCHEMA", sourceProblem ?? targetProblem ?? string.Empty)); continue; }
-                BizTalkNativeMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, default, embedSchemas: false);
+                BizTalkNativeMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, TestContext.Current.CancellationToken, embedSchemas: false);
                 lines.Add((path, "OK", string.Empty));
             }
             catch (Exception exception)

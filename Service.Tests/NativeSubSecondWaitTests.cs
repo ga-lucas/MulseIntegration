@@ -65,7 +65,7 @@ public sealed class NativeSubSecondWaitTests
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);
         var context = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
         var clockTime = Stopwatch.StartNew();
-        await module.AugmentAsync(context, input, step, default);
+        await module.AugmentAsync(context, input, step, TestContext.Current.CancellationToken);
         clockTime.Stop();
         Assert.NotEqual(FlowExecutionDisposition.Suspended, context.Disposition);
         Assert.NotNull(context.PendingCheckpointCompletion);
@@ -86,14 +86,14 @@ public sealed class NativeSubSecondWaitTests
         var input = new IntegrationBatch([new("one.json", BinaryData.FromString("{}"), "application/json",
             new Dictionary<string, string> { ["messageId"] = "one", ["group"] = "A" })]);
         var first = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
-        await module.AugmentAsync(first, input, step, default);
+        await module.AugmentAsync(first, input, step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
         Assert.Equal(clock.Now + TimeSpan.FromSeconds(seconds) + TimeSpan.FromMilliseconds(milliseconds), store.Checkpoints.Single().Native!.DeadlineUtc);
 
         clock.Now = clock.Now.AddSeconds(seconds).AddMilliseconds(milliseconds);
         var second = new FlowExecutionContext("native", Guid.NewGuid().ToString("N"), clock.Now);
         second.SetOrchestrationInstance("resume", first.OrchestrationCorrelationKey!, "native:resume", true);
-        await module.AugmentAsync(second, IntegrationBatch.Empty, step, default);
+        await module.AugmentAsync(second, IntegrationBatch.Empty, step, TestContext.Current.CancellationToken);
         Assert.NotEqual(FlowExecutionDisposition.Suspended, second.Disposition);
     }
 

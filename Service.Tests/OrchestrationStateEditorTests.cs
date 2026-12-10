@@ -37,15 +37,15 @@ public sealed class OrchestrationStateEditorTests
         var module = new StatefulOrchestrationAugmentModule(store, TimeProvider.System, NullLogger<StatefulOrchestrationAugmentModule>.Instance);
         var step = new ModuleStepDefinition { Module = module.Descriptor.Id, Settings = settings };
         var context = new FlowExecutionContext("capture", "first", DateTimeOffset.UtcNow);
-        await module.AugmentAsync(context, Input("A", "Map.A"), step, default);
+        await module.AugmentAsync(context, Input("A", "Map.A"), step, TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, context.Disposition);
-        Assert.Equal("Map.A", (await store.GetAsync("capture", "A", default))!.StateValues["map"]);
+        Assert.Equal("Map.A", (await store.GetAsync("capture", "A", TestContext.Current.CancellationToken))!.StateValues["map"]);
         var resumed = new FlowExecutionContext("capture", "second", DateTimeOffset.UtcNow);
-        var output = await module.AugmentAsync(resumed, Input("A", "Map.B"), step, default);
+        var output = await module.AugmentAsync(resumed, Input("A", "Map.B"), step, TestContext.Current.CancellationToken);
         Assert.True(resumed.IsResumedOrchestration);
         Assert.Equal(2, output.Count);
         Assert.All(output.Payloads, payload => Assert.Equal("Map.A", payload.Metadata["orchestration.state.map"]));
-        Assert.Null(await store.GetAsync("capture", "B", default));
+        Assert.Null(await store.GetAsync("capture", "B", TestContext.Current.CancellationToken));
         await using var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async () =>
@@ -72,8 +72,8 @@ public sealed class OrchestrationStateEditorTests
         await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(new("invalid", "test", DateTimeOffset.UtcNow), Input("A", "Map.A"), new()
         {
             Settings = new() { ["mode"] = "Suspend", ["bookmark"] = "next", ["correlationSource"] = "Metadata", ["correlationPath"] = "group", ["stateCaptureJson"] = json }
-        }, default));
-        Assert.Null(await store.GetAsync("invalid", "A", default));
+        }, TestContext.Current.CancellationToken));
+        Assert.Null(await store.GetAsync("invalid", "A", TestContext.Current.CancellationToken));
     }
 
     [Fact]

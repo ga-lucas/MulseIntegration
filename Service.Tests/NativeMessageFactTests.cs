@@ -107,7 +107,7 @@ public sealed class NativeMessageFactTests : IDisposable
         }] };
         if (durable) definition.Nodes.Insert(0, new() { Kind = NativeFlowNodeKind.Receive, MessageName = "request", Channel = "input" });
         var invoker = new Invoker();
-        await new NativeControlFlowAugmentModule(invoker, invoker, new InMemoryFlowOrchestrationStateStore()).AugmentAsync(new("facts", "run", DateTimeOffset.UtcNow), Input(), Step(definition), default);
+        await new NativeControlFlowAugmentModule(invoker, invoker, new InMemoryFlowOrchestrationStateStore()).AugmentAsync(new("facts", "run", DateTimeOffset.UtcNow), Input(), Step(definition), TestContext.Current.CancellationToken);
         Assert.Equal("selected", Assert.Single(invoker.Calls));
     }
 
@@ -158,16 +158,16 @@ public sealed class NativeMessageFactTests : IDisposable
         IFlowOrchestrationStateStore Store() => new FlowOrchestrationStateStore(new RuntimeConfigurationStore(Options.Create(new MulseOptions { RuntimeStatePath = Path.Combine(_directory, "state.json") }), new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance));
         var clock = new Clock(); var invoker = new Invoker();
         var first = new FlowExecutionContext("facts", "first", clock.Now);
-        await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(first, Input(), Step(definition), default);
+        await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(first, Input(), Step(definition), TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
-        var saved = Assert.Single(await Store().GetAllAsync("facts", default));
+        var saved = Assert.Single(await Store().GetAllAsync("facts", TestContext.Current.CancellationToken));
         Assert.Equal(Xml, Assert.Single(saved.Native!.State.Messages["request"]).Restore().GetText());
         clock.Now = clock.Now.AddSeconds(5);
         var resumed = new FlowExecutionContext("facts", "resumed", clock.Now);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, Step(definition), default);
+        await new NativeControlFlowAugmentModule(invoker, invoker, Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, Step(definition), TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "replace-working", "selected" }, invoker.Calls);
-        Assert.Equal(expected.ToString(), Assert.Single(await Store().GetAllAsync("facts", default)).Native!.State.Variables["count"].Value);
+        Assert.Equal(expected.ToString(), Assert.Single(await Store().GetAllAsync("facts", TestContext.Current.CancellationToken)).Native!.State.Variables["count"].Value);
         var html = await Render(Step(definition).Settings["flowJson"]);
         Assert.Contains("Message fact", html); Assert.Contains("request", html); Assert.DoesNotContain("Original JSON is preserved", html);
     }
@@ -190,12 +190,12 @@ public sealed class NativeMessageFactTests : IDisposable
             Operands = [Fact(fact), new() { Literal = NativeScalar.From(2) }] }, Children = [new() { Kind = NativeFlowNodeKind.Render, Module = "two" }], Otherwise = [new() { Kind = NativeFlowNodeKind.Render, Module = "other" }] };
         var definition = new NativeFlowDefinition { Nodes = [new() { Kind = NativeFlowNodeKind.ForEach, Children = [branch] }] };
         var invoker = new Invoker(); var module = new NativeControlFlowAugmentModule(invoker, invoker);
-        await module.AugmentAsync(new("facts", "sync", DateTimeOffset.UtcNow), new([.. Input("<r><i/><i/></r>").Payloads, .. Input("<r/>").Payloads]), Step(definition), default);
+        await module.AugmentAsync(new("facts", "sync", DateTimeOffset.UtcNow), new([.. Input("<r><i/><i/></r>").Payloads, .. Input("<r/>").Payloads]), Step(definition), TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "two", "other" }, invoker.Calls);
         fact.MessageName = "missing";
-        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("facts", "sync", DateTimeOffset.UtcNow), Input(), Step(definition), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => module.AugmentAsync(new("facts", "sync", DateTimeOffset.UtcNow), Input(), Step(definition), TestContext.Current.CancellationToken));
         definition.Durable = true;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(invoker, invoker, new InMemoryFlowOrchestrationStateStore()).AugmentAsync(new("facts", "durable", DateTimeOffset.UtcNow), Input(), Step(definition), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new NativeControlFlowAugmentModule(invoker, invoker, new InMemoryFlowOrchestrationStateStore()).AugmentAsync(new("facts", "durable", DateTimeOffset.UtcNow), Input(), Step(definition), TestContext.Current.CancellationToken));
         Assert.Equal(2, invoker.Calls.Count);
     }
 
@@ -220,7 +220,7 @@ public sealed class NativeMessageFactTests : IDisposable
         Assert.DoesNotContain("second", saved); Assert.DoesNotContain(" first ", saved);
         var html = await Render(saved);
         Assert.Contains("Choose XML path from a sample", html); Assert.DoesNotContain("Original JSON is preserved", html);
-        await new NativeControlFlowAugmentModule(new Invoker(), new Invoker()).AugmentAsync(new("facts", "run", DateTimeOffset.UtcNow), Input(), Step(definition), default);
+        await new NativeControlFlowAugmentModule(new Invoker(), new Invoker()).AugmentAsync(new("facts", "run", DateTimeOffset.UtcNow), Input(), Step(definition), TestContext.Current.CancellationToken);
         Field(facts, "_sample").SetValue(facts, "<!DOCTYPE r [<!ENTITY x 'blocked'>]><r>&x;</r>");
         Method(facts, "InspectSample").Invoke(facts, null);
         Assert.Empty((List<List<NativeXmlStepViewModel>>)Field(facts, "_paths").GetValue(facts)!);

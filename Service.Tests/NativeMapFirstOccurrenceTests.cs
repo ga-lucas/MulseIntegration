@@ -47,7 +47,7 @@ public sealed class NativeMapFirstOccurrenceTests
     public void DirectLinkBelowARepeatingRecord_WithoutARecordLink_TakesTheFirstOccurrence_AndWarns()
     {
         var conversion = Convert(Map(Direct(1, "Order/Line/Tag", "Result/FirstTag")));
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input)).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform(Input, cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("y", result.Element(Ns + "FirstTag")!.Value);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("only the first occurrence is mapped", StringComparison.Ordinal));
     }
@@ -56,7 +56,7 @@ public sealed class NativeMapFirstOccurrenceTests
     public void DirectLinkBelowARepeatingRecord_WithNoOccurrence_OmitsTheTarget()
     {
         var conversion = Convert(Map(Direct(1, "Order/Line/Tag", "Result/FirstTag")));
-        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:first'><Line><Sku>a</Sku></Line></Order>")).Root!;
+        var result = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson).Transform("<Order xmlns='urn:first'><Line><Sku>a</Sku></Line></Order>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Null(result.Element(Ns + "FirstTag"));
     }
 

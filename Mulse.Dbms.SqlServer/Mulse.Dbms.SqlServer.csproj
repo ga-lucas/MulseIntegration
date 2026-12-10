@@ -22,9 +22,10 @@
   </ItemGroup>
 
   <ItemGroup>
-	<PackageReference Include="Dapper" Version="2.1.100" />
-	<PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
-	<PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.0" />
+	<PackageReference Include="Dapper" />
+	<PackageReference Include="Microsoft.Bcl.Cryptography" />
+	<PackageReference Include="Microsoft.Data.SqlClient" />
+	<PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
 
 </Project>

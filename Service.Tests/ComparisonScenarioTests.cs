@@ -157,7 +157,7 @@ public sealed class ComparisonScenarioTests : IDisposable
         var saved = service.Save(new("Run me", [new("s1", "<a><ssn>123-45-6789</ssn></a>", "<a><ssn>999-99-9999</ssn></a>")]), null);
         time.Now = Start.AddHours(1);
 
-        var response = await service.RunAsync(saved.Id, null, default);
+        var response = await service.RunAsync(saved.Id, null, TestContext.Current.CancellationToken);
 
         Assert.Equal("Different", response.Results[0].Verdict);
         Assert.Contains(response.Results[0].Differences, difference => difference.Expected == "123-45-6789");
@@ -174,7 +174,7 @@ public sealed class ComparisonScenarioTests : IDisposable
 
     [Fact]
     public async Task RunOfAMissingScenarioIsNotFound()
-        => await Assert.ThrowsAsync<KeyNotFoundException>(() => new ComparisonScenarioService(new MemoryStore(), new FakeTime(Start)).RunAsync("nope", null, default));
+        => await Assert.ThrowsAsync<KeyNotFoundException>(() => new ComparisonScenarioService(new MemoryStore(), new FakeTime(Start)).RunAsync("nope", null, TestContext.Current.CancellationToken));
 
     [Fact]
     public async Task EndpointsSaveListGetRunAndDelete()
@@ -191,38 +191,38 @@ public sealed class ComparisonScenarioTests : IDisposable
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapComparisonScenarioEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
             const string root = "/api/flow-designer/native/compare/scenarios";
 
-            using var saved = await client.PostAsJsonAsync(root, new { name = "Claims", pairs = new[] { new { name = "s", expected = "<a>1</a>", actual = "<a>2</a>" } }, retentionDays = 7, savedBy = "me" });
-            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
-            var summary = await saved.Content.ReadFromJsonAsync<JsonElement>();
+            using var saved = await client.PostAsJsonAsync(root, new { name = "Claims", pairs = new[] { new { name = "s", expected = "<a>1</a>", actual = "<a>2</a>" } }, retentionDays = 7, savedBy = "me" }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var summary = await saved.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: TestContext.Current.CancellationToken);
             var id = summary.GetProperty("id").GetString()!;
             Assert.True(summary.GetProperty("containsRealData").GetBoolean());
             Assert.Equal("no-store", saved.Headers.CacheControl?.ToString());
 
-            var list = await client.GetStringAsync(root);
+            var list = await client.GetStringAsync(root, TestContext.Current.CancellationToken);
             Assert.Contains("Claims", list);
             Assert.DoesNotContain("<a>1</a>", list);
 
-            var full = await client.GetStringAsync($"{root}/{id}");
+            var full = await client.GetStringAsync($"{root}/{id}", TestContext.Current.CancellationToken);
             Assert.Contains("<a>1</a>", full);
 
-            using var run = await client.PostAsJsonAsync($"{root}/{id}/run", new { flowJson = (string?)null });
-            Assert.True(run.IsSuccessStatusCode, await run.Content.ReadAsStringAsync());
-            Assert.Equal("Different", (await run.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("verdict").GetString());
+            using var run = await client.PostAsJsonAsync($"{root}/{id}/run", new { flowJson = (string?)null }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(run.IsSuccessStatusCode, await run.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal("Different", (await run.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: TestContext.Current.CancellationToken)).GetProperty("results")[0].GetProperty("verdict").GetString());
 
-            using var bad = await client.PostAsJsonAsync(root, new { name = "../x", pairs = new[] { new { name = "s", expected = "e", actual = "a" } } });
+            using var bad = await client.PostAsJsonAsync(root, new { name = "../x", pairs = new[] { new { name = "s", expected = "e", actual = "a" } } }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, bad.StatusCode);
 
-            using var deleted = await client.DeleteAsync($"{root}/{id}");
+            using var deleted = await client.DeleteAsync($"{root}/{id}", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.NoContent, deleted.StatusCode);
-            using var gone = await client.GetAsync($"{root}/{id}");
+            using var gone = await client.GetAsync($"{root}/{id}", TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.NotFound, gone.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

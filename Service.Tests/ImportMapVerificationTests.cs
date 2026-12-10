@@ -36,8 +36,8 @@ public sealed class ImportMapVerificationTests
             var document = XmlMappingSchemas.ReadXmlFile(mapPath);
             var source = BizTalkNativeMapChoiceDeriver.SchemaDocuments(document, "SrcTree", catalog, mapPath, out var sourceProblem) ?? throw new ArgumentException(sourceProblem);
             var target = BizTalkNativeMapChoiceDeriver.SchemaDocuments(document, "TrgTree", catalog, mapPath, out var targetProblem) ?? throw new ArgumentException(targetProblem);
-            var conversion = BizTalkNativeMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, default, embedSchemas: false);
-            var actual = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson, allowStubs: true).Transform(File.ReadAllText(inputPath)));
+            var conversion = BizTalkNativeMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, TestContext.Current.CancellationToken, embedSchemas: false);
+            var actual = XDocument.Parse(new XmlMappingEngine(conversion.MappingJson, allowStubs: true).Transform(File.ReadAllText(inputPath), cancellationToken: TestContext.Current.CancellationToken));
             var expected = XDocument.Parse(File.ReadAllText(expectedPath).TrimStart('\uFEFF'));
             var differences = new List<string>();
             Compare(expected.Root!, actual.Root!, "/" + expected.Root!.Name.LocalName, differences, showValues);

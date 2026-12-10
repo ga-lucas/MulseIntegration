@@ -77,7 +77,7 @@ public sealed class WorkspaceOwnershipTests
         coordinator.Fail("Lost workspace ownership.");
         Assert.True(coordinator.ForcedCancellation.IsCancellationRequested);
         Assert.Equal("Faulted", coordinator.GetStatus().State);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => coordinator.SetMaintenanceAsync(false, default));
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => coordinator.SetMaintenanceAsync(false, TestContext.Current.CancellationToken));
     }
 
     private sealed class SwitchableGuard : IWorkspaceOwnershipGuard

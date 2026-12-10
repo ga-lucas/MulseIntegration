@@ -45,21 +45,21 @@ public sealed class ConfirmedDeliveryTests
         var module = new Destination { Confirmation = status };
         var flow = Pipeline();
         var catalog = Catalog(module);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, first).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, first).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         var id = Assert.Single(module.Sent);
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
-        Assert.False(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, default));
+        Assert.False(await restarted.Journal.IsDeliveryHeldAsync(retry.ExecutionId, TestContext.Current.CancellationToken));
         if (completes)
         {
-            var result = await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default);
+            var result = await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken);
             Assert.Equal(FlowExecutionOutcome.Completed, result!.Outcome);
             Assert.Empty(restarted.Store.GetState().PendingRetries);
         }
         else
         {
-            await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default));
+            await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken));
             Assert.Single(restarted.Store.GetState().PendingRetries);
         }
         Assert.Equal(expectedSends, module.Sent.Count);
@@ -78,15 +78,15 @@ public sealed class ConfirmedDeliveryTests
         var action = flow.Deliveries[0].Delivers[0];
         action.Deliver.Settings["expectsResponse"] = "true";
         var catalog = Catalog(module);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         var restarted = fixture.Journal();
-        await restarted.Journal.RecoverAsync(default);
+        await restarted.Journal.RecoverAsync(TestContext.Current.CancellationToken);
         var retry = Assert.Single(restarted.Store.GetState().PendingRetries);
-        var result = await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, default);
+        var result = await Runtime(flow, catalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken);
         Assert.Equal("one", Assert.Single(result!.ResponsePayloads!).GetText());
         var context = new FlowExecutionContext("orders", retry.ExecutionId, retry.ExecutionStartedAt);
         var input = new IntegrationBatch(retry.InputPayloads.Select(snapshot => snapshot.Restore()).ToArray());
-        var intent = await restarted.Journal.PrepareDeliveryIntentAsync(context, retry.StageId, retry.PipelineSnapshot!.Deliveries[0].Delivers[0], input, default);
+        var intent = await restarted.Journal.PrepareDeliveryIntentAsync(context, retry.StageId, retry.PipelineSnapshot!.Deliveries[0].Delivers[0], input, TestContext.Current.CancellationToken);
         Assert.Equal("Succeeded", intent.State);
         Assert.Equal("one", Assert.Single(context.CapturedResponses).GetText());
         Assert.Single(module.Sent);
@@ -102,12 +102,12 @@ public sealed class ConfirmedDeliveryTests
         var catalog = Catalog(module, () => fetched++);
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal();
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         var capable = Catalog(new Destination(), () => fetched++);
         var legacy = fixture.Legacy();
         var runtime = new FlowRuntime(new FakeFlowDefinitionService(flow), capable, new FlowOrchestrationStateStore(legacy),
             new FlowRetryStateStore(legacy), new ConfigValueResolver(legacy), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => runtime.ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => runtime.ExecuteAsync("orders", TestContext.Current.CancellationToken));
         Assert.Equal(0, fetched);
     }
 
@@ -121,13 +121,13 @@ public sealed class ConfirmedDeliveryTests
         var step = new ModuleStepDefinition { Module = "flow-link-deliver", Settings = new() { ["channel"] = "orders" } };
         var context = new FlowExecutionContext("producer", "run", DateTimeOffset.UtcNow);
         var id = Guid.NewGuid();
-        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await module.DeliverOnceAsync(id, context, Batch(), step, default)).Status);
+        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await module.DeliverOnceAsync(id, context, Batch(), step, TestContext.Current.CancellationToken)).Status);
         var consumer = new FlowExecutionContext("consumer", "consumer-run", DateTimeOffset.UtcNow);
-        Assert.Single((await pair.Journal.ClaimAsync("flow-link:orders", consumer, default)).Payloads);
+        Assert.Single((await pair.Journal.ClaimAsync("flow-link:orders", consumer, TestContext.Current.CancellationToken)).Payloads);
         var restarted = fixture.Journal();
         var restored = new FlowLinkDeliverModule(restarted.Journal);
-        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await restored.ConfirmAsync(id, context, Batch(), step, default)).Status);
-        await restored.DeliverOnceAsync(id, context, Batch(), step, default);
+        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await restored.ConfirmAsync(id, context, Batch(), step, TestContext.Current.CancellationToken)).Status);
+        await restored.DeliverOnceAsync(id, context, Batch(), step, TestContext.Current.CancellationToken);
         using var db = fixture.Factory.CreateDbContext();
         Assert.Single(db.Messages);
     }
@@ -143,15 +143,15 @@ public sealed class ConfirmedDeliveryTests
         var flow = Pipeline("flow-link-deliver");
         flow.Deliveries[0].Delivers[0].Deliver.Settings["channel"] = "retention";
         var catalog = Catalog(new FlowLinkDeliverModule(inbox));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => Runtime(flow, catalog, pair).ExecuteAsync("orders", TestContext.Current.CancellationToken));
         var retry = Assert.Single(pair.Store.GetState().PendingRetries);
         var consumer = new FlowExecutionContext("consumer", "consumer-run", clock.GetUtcNow());
-        await pair.Journal.BeginAsync(new() { Id = "consumer" }, consumer, default);
-        Assert.Single((await pair.Journal.ClaimAsync("flow-link:retention", consumer, default)).Payloads);
-        await pair.Journal.CompleteAsync(consumer, "flow-link:retention", true, default);
-        await pair.Journal.FinishAsync(consumer, "Completed", null, default);
+        await pair.Journal.BeginAsync(new() { Id = "consumer" }, consumer, TestContext.Current.CancellationToken);
+        Assert.Single((await pair.Journal.ClaimAsync("flow-link:retention", consumer, TestContext.Current.CancellationToken)).Payloads);
+        await pair.Journal.CompleteAsync(consumer, "flow-link:retention", true, TestContext.Current.CancellationToken);
+        await pair.Journal.FinishAsync(consumer, "Completed", null, TestContext.Current.CancellationToken);
         clock.Now = clock.Now.AddDays(31);
-        Assert.Equal(1, await pair.Journal.PurgeAsync(default));
+        Assert.Equal(1, await pair.Journal.PurgeAsync(TestContext.Current.CancellationToken));
         using (var db = fixture.Factory.CreateDbContext())
         {
             var message = Assert.Single(db.Messages);
@@ -160,9 +160,9 @@ public sealed class ConfirmedDeliveryTests
         }
         var restarted = fixture.Journal(clock: clock);
         var resumedCatalog = Catalog(new FlowLinkDeliverModule(restarted.Journal));
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, resumedCatalog, restarted).ResumeRetryAsync(retry, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, resumedCatalog, restarted).ResumeRetryAsync(retry, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Equal(1, inbox.Enqueues);
-        Assert.Empty((await restarted.Journal.ClaimAsync("flow-link:retention", new("other", "other-run", clock.GetUtcNow()), default)).Payloads);
+        Assert.Empty((await restarted.Journal.ClaimAsync("flow-link:retention", new("other", "other-run", clock.GetUtcNow()), TestContext.Current.CancellationToken)).Payloads);
         using var inspected = fixture.Factory.CreateDbContext();
         Assert.Single(inspected.Messages);
     }
@@ -174,10 +174,10 @@ public sealed class ConfirmedDeliveryTests
         using var fixture = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var pair = fixture.Journal(history: new FlowHistoryOptions { MaxPendingMessages = 1 });
         var id = Guid.NewGuid();
-        await pair.Journal.EnqueueAsync("flow-link:test", null, id, Batch(), default);
-        await pair.Journal.EnqueueAsync("flow-link:test", null, id, Batch(), default);
-        await Assert.ThrowsAsync<AdmissionRejectedException>(() => pair.Journal.EnqueueAsync("flow-link:test", null, Guid.NewGuid(), Batch(), default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.EnqueueAsync("http:test", "flow", id, Batch(), default));
+        await pair.Journal.EnqueueAsync("flow-link:test", null, id, Batch(), TestContext.Current.CancellationToken);
+        await pair.Journal.EnqueueAsync("flow-link:test", null, id, Batch(), TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<AdmissionRejectedException>(() => pair.Journal.EnqueueAsync("flow-link:test", null, Guid.NewGuid(), Batch(), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.EnqueueAsync("http:test", "flow", id, Batch(), TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -188,13 +188,13 @@ public sealed class ConfirmedDeliveryTests
         var pair = fixture.Journal();
         var flow = Pipeline();
         var context = new FlowExecutionContext("orders", "run", DateTimeOffset.UtcNow);
-        await pair.Journal.BeginAsync(flow, context, default);
+        await pair.Journal.BeginAsync(flow, context, TestContext.Current.CancellationToken);
         var action = flow.Deliveries[0].Delivers[0];
-        var intent = await pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", action, Batch(), default);
+        var intent = await pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", action, Batch(), TestContext.Current.CancellationToken);
         Assert.NotEqual(Guid.Empty, intent.Id);
         var changed = new IntegrationBatch([new("body", BinaryData.FromString("different"), "text/plain", new Dictionary<string, string>())]);
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", action, changed, default));
-        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", new() { Deliver = action.Deliver }, Batch(), default));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", action, changed, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<FlowDurabilityException>(() => pair.Journal.PrepareDeliveryIntentAsync(context, "delivery:0:deliver:0", new() { Deliver = action.Deliver }, Batch(), TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -209,15 +209,15 @@ public sealed class ConfirmedDeliveryTests
         var ordinary = new ModuleStepDefinition { Module = "flow-link-deliver", Settings = new() { ["channel"] = "ordinary" } };
         var confirmed = new ModuleStepDefinition { Module = "flow-link-deliver", Settings = new() { ["channel"] = "confirmed" } };
         var id = Guid.NewGuid();
-        await module.DeliverAsync(context, Batch(), ordinary, default);
-        await module.DeliverOnceAsync(id, context, Batch(), confirmed, default);
+        await module.DeliverAsync(context, Batch(), ordinary, TestContext.Current.CancellationToken);
+        await module.DeliverOnceAsync(id, context, Batch(), confirmed, TestContext.Current.CancellationToken);
         foreach (var channel in new[] { "ordinary", "confirmed" })
         {
             var consumer = new FlowExecutionContext("consumer", channel + "-run", clock.GetUtcNow());
-            await pair.Journal.BeginAsync(new() { Id = "consumer" }, consumer, default);
-            Assert.Single((await pair.Journal.ClaimAsync("flow-link:" + channel, consumer, default)).Payloads);
-            await pair.Journal.CompleteAsync(consumer, "flow-link:" + channel, true, default);
-            await pair.Journal.FinishAsync(consumer, "Completed", null, default);
+            await pair.Journal.BeginAsync(new() { Id = "consumer" }, consumer, TestContext.Current.CancellationToken);
+            Assert.Single((await pair.Journal.ClaimAsync("flow-link:" + channel, consumer, TestContext.Current.CancellationToken)).Payloads);
+            await pair.Journal.CompleteAsync(consumer, "flow-link:" + channel, true, TestContext.Current.CancellationToken);
+            await pair.Journal.FinishAsync(consumer, "Completed", null, TestContext.Current.CancellationToken);
         }
         using (var before = fixture.Factory.CreateDbContext())
         {
@@ -225,11 +225,11 @@ public sealed class ConfirmedDeliveryTests
             Assert.True(before.Messages.Single(row => row.Id == id).RetainForConfirmation);
         }
         clock.Now = clock.Now.AddDays(31);
-        Assert.Equal(2, await pair.Journal.PurgeAsync(default));
+        Assert.Equal(2, await pair.Journal.PurgeAsync(TestContext.Current.CancellationToken));
         var restarted = fixture.Journal(clock: clock);
         var restored = new FlowLinkDeliverModule(restarted.Journal);
-        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await restored.ConfirmAsync(id, context, Batch(), confirmed, default)).Status);
-        await restored.DeliverOnceAsync(id, context, Batch(), confirmed, default);
+        Assert.Equal(DeliveryConfirmationStatus.Confirmed, (await restored.ConfirmAsync(id, context, Batch(), confirmed, TestContext.Current.CancellationToken)).Status);
+        await restored.DeliverOnceAsync(id, context, Batch(), confirmed, TestContext.Current.CancellationToken);
         using var after = fixture.Factory.CreateDbContext();
         var receipt = Assert.Single(after.Messages);
         Assert.Equal(id, receipt.Id);

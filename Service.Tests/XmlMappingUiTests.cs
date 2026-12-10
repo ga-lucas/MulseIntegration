@@ -77,7 +77,7 @@ public sealed class XmlMappingUiTests
         Assert.Equal(settings["mappingJson"], handler.Saved!.Deliveries[0].Render.Settings["mappingJson"]);
         Invoke(designer, "BuildFromFlow", View(handler.Saved));
         Assert.Equal(editor.Value, RenderSettings(designer)["mappingJson"]);
-        var output = new Mulse.CompatibilityPack.XmlMappingEngine(RenderSettings(designer)["mappingJson"]).Transform(XmlMappingTests.Sample);
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(RenderSettings(designer)["mappingJson"]).Transform(XmlMappingTests.Sample, TestContext.Current.CancellationToken);
         Assert.Equal("id:FROM UI", System.Xml.Linq.XDocument.Parse(output).Root!.Element(System.Xml.Linq.XName.Get("EditorAdded", "urn:target"))!.Value);
         Assert.Equal("42", System.Xml.Linq.XDocument.Parse(output).Root!.Element("Text")!.Value);
         await (Task)Invoke(designer, "SaveAsync")!;
@@ -270,7 +270,7 @@ public sealed class XmlMappingUiTests
         Field(editor, "_sample").SetValue(editor, XmlMappingTests.Sample);
         await (Task)Invoke(editor, "PreviewAsync")!;
         Assert.Null(Field(editor, "_error").GetValue(editor));
-        Assert.Equal(new Mulse.CompatibilityPack.XmlMappingEngine(XmlMappingTests.Json()).Transform(XmlMappingTests.Sample),
+        Assert.Equal(new Mulse.CompatibilityPack.XmlMappingEngine(XmlMappingTests.Json()).Transform(XmlMappingTests.Sample, cancellationToken: TestContext.Current.CancellationToken),
             Assert.IsType<XmlMappingPreviewViewModel>(Field(editor, "_preview").GetValue(editor)).OutputXml);
         await (Task)Invoke(editor, "WriteAsync")!;
         Assert.Null(Field(editor, "_preview").GetValue(editor));
@@ -367,7 +367,7 @@ public sealed class XmlMappingUiTests
             File.WriteAllText(Path.Combine(directory, "Send.btp"), "<Document><Stages><Stage CategoryId='9d0e4107-4cce-4536-83fa-4a5040674ad6'><Components/></Stage></Stages></Document>");
             var project = Path.Combine(directory, "Pipelines.btproj");
             File.WriteAllText(project, "<Project><ItemGroup><Pipeline Include='Send.btp'/></ItemGroup></Project>");
-            var analysis = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, default);
+            var analysis = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, TestContext.Current.CancellationToken);
             var view = JsonSerializer.Deserialize<BizTalkSolutionAnalysisViewModel>(JsonSerializer.Serialize(analysis, Options), Options)!;
             using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
             await using var services = new ServiceCollection().AddLogging()

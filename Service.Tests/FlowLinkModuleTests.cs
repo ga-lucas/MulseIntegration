@@ -57,7 +57,7 @@ public sealed class FlowLinkFetchModuleTests
 
         await deliverModule.DeliverAsync(producerContext, new IntegrationBatch([renderedPayload]), deliverStep, CancellationToken.None);
 
-        var reason = await signaled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reason = await signaled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Contains(channel, reason);
 
         var consumerContext = new FlowExecutionContext("flow-consumer", "exec-consumer-1", DateTimeOffset.UtcNow);

@@ -56,9 +56,9 @@ public sealed class FilenameTemplateModuleTests
         Assert.Throws<ArgumentException>(() => Expand(new string('x', 4097)));
         Assert.Throws<ArgumentException>(() => Expand(new string('x', 4090) + "[GUID]"));
         var module = new FilenameTemplateTransformModule();
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create(12)], new() { Settings = EnvironmentSettings() }, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [], new() { Settings = EnvironmentSettings() }, default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create("[DATE(yyyy)]")], new(), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create(12)], new() { Settings = EnvironmentSettings() }, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [], new() { Settings = EnvironmentSettings() }, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.InvokeAsync(Context(), [JsonValue.Create("[DATE(yyyy)]")], new(), TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.InvokeAsync(Context(), [JsonValue.Create("x")], new(), new CancellationToken(true)));
     }
 
@@ -70,11 +70,11 @@ public sealed class FilenameTemplateModuleTests
         var metadata = new Dictionary<string, string>(payload.Metadata) { ["source"] = "file_[DATE(yyyyMMdd)].xml" };
         var original = payload with { Metadata = metadata };
         var module = new FilenameTemplateAugmentModule();
-        var result = Assert.Single((await module.AugmentAsync(Context(), new([original]), new() { Settings = settings }, default)).Payloads);
+        var result = Assert.Single((await module.AugmentAsync(Context(), new([original]), new() { Settings = settings }, TestContext.Current.CancellationToken)).Payloads);
         Assert.Equal("file_20261105.xml", result.Metadata["target"]); Assert.Equal(original.Content, result.Content); Assert.Equal(original.Name, result.Name);
         Assert.False(original.Metadata.ContainsKey("target"));
         settings["template"] = "Source";
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(Context(), new([original]), new() { Settings = settings }, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(Context(), new([original]), new() { Settings = settings }, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -83,15 +83,15 @@ public sealed class FilenameTemplateModuleTests
         var module = new XmlRemoveNamespacesRenderModule();
         const string xml = "<?before keep?><a:r xmlns:a='urn:a' xmlns:b='urn:b' b:id='7'> before <b:i><![CDATA[value]]></b:i><!--keep--> after </a:r>";
         var input = Input(xml);
-        var output = Assert.Single((await module.RenderAsync(Context(), input, new(), default)).Payloads);
+        var output = Assert.Single((await module.RenderAsync(Context(), input, new(), TestContext.Current.CancellationToken)).Payloads);
         var document = XDocument.Parse(output.GetText(), LoadOptions.PreserveWhitespace);
         Assert.Equal("r", document.Root!.Name); Assert.Equal("7", document.Root.Attribute("id")!.Value);
         Assert.Equal(" before value after ", document.Root.Value);
         Assert.Contains("<?before keep?>", output.GetText()); Assert.Contains("<![CDATA[value]]>", output.GetText()); Assert.Contains("<!--keep-->", output.GetText());
         Assert.All(document.Descendants(), element => Assert.Empty(element.Name.NamespaceName));
         Assert.Equal("original", output.Metadata["keep"]); Assert.Equal(xml, input.Payloads[0].GetText());
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context(), Input("<r xmlns:a='urn:a' id='a' a:id='b'/>"), new(), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context(), Input("<!DOCTYPE r [<!ENTITY x 'unsafe'>]><r>&x;</r>"), new(), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context(), Input("<r xmlns:a='urn:a' id='a' a:id='b'/>"), new(), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(Context(), Input("<!DOCTYPE r [<!ENTITY x 'unsafe'>]><r>&x;</r>"), new(), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -99,11 +99,11 @@ public sealed class FilenameTemplateModuleTests
     {
         var module = new FilenameTemplateAugmentModule();
         var settings = EnvironmentSettings(); settings["source"] = "Literal"; settings["template"] = "file.txt"; settings["outputKey"] = "target";
-        Assert.Empty((await module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, default)).Payloads);
+        Assert.Empty((await module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, TestContext.Current.CancellationToken)).Payloads);
         settings["culture"] = "not a culture";
-        await Assert.ThrowsAsync<CultureNotFoundException>(() => module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, default));
+        await Assert.ThrowsAsync<CultureNotFoundException>(() => module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, TestContext.Current.CancellationToken));
         settings["culture"] = "Invariant"; settings["timeZone"] = "Mulse-not-an-installed-zone";
-        await Assert.ThrowsAsync<TimeZoneNotFoundException>(() => module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, default));
+        await Assert.ThrowsAsync<TimeZoneNotFoundException>(() => module.AugmentAsync(Context(), IntegrationBatch.Empty, new() { Settings = settings }, TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.AugmentAsync(Context(), IntegrationBatch.Empty, new(), new CancellationToken(true)));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new XmlRemoveNamespacesRenderModule().RenderAsync(Context(), IntegrationBatch.Empty, new(), new CancellationToken(true)));
     }

@@ -114,8 +114,8 @@ public sealed class XmlFormulaUiTests
         await (Task)Invoke(editor, "SetFormulaAsync", field, "StringUpperCase(/In/A)")!;
         var saved = JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!;
         Assert.Equal(XmlMappingFunction.LogicalEq, saved.Fields[0].Condition!.Function);
-        Assert.Equal("AB", System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A><Kind>X</Kind></In>")).Root!.Element("B")!.Value);
-        Assert.Null(System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A><Kind>Y</Kind></In>")).Root!.Element("B"));
+        Assert.Equal("AB", System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A><Kind>X</Kind></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("B")!.Value);
+        Assert.Null(System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A><Kind>Y</Kind></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("B"));
 
         var before = editor.Value;
         await (Task)Invoke(editor, "SetConditionAsync", field, "LogicalEq(/In/Kind")!;
@@ -151,7 +151,7 @@ public sealed class XmlFormulaUiTests
         Assert.Null(Field(editor, "_error").GetValue(editor));
         var saved = JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!;
         Assert.Equal(XmlMappingFunction.StringConcat, saved.Fields[0].Expression!.Function);
-        Assert.Equal("ab-AB", System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A></In>")).Root!.Element("B")!.Value);
+        Assert.Equal("ab-AB", System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editor.Value).Transform("<In><A>ab</A></In>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("B")!.Value);
 
         var before = editor.Value;
         await (Task)Invoke(editor, "SetFormulaAsync", field, "StringConcat(/In/A")!;

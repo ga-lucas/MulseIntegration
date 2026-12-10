@@ -32,7 +32,7 @@ public sealed class BizTalkBindingOwnershipTests : IDisposable
               <SendPort Name="UnrelatedOutput"><PrimaryTransport><Address>C:\synthetic\unrelated-out</Address><TransportType Name="FILE"/></PrimaryTransport></SendPort>
             </SendPortCollection></BindingInfo>
             """);
-        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalBindingPaths = [binding] }, default);
+        var result = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project, AdditionalBindingPaths = [binding] }, TestContext.Current.CancellationToken);
         Assert.Equal(2, result.FlowCandidates.Count);
         var first = result.FlowCandidates.Single(candidate => candidate.DraftFlow.Migration!.SourceOrchestration == "First");
         var second = result.FlowCandidates.Single(candidate => candidate.DraftFlow.Migration!.SourceOrchestration == "Second");

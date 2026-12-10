@@ -24,7 +24,7 @@ public sealed class XmlMappingMissingValueTests
     public void MissingValues_UseOnlyTheExplicitVersion2Policy(MissingXmlValueBehavior behavior, string? defaultValue)
     {
         var engine = new XmlMappingEngine(XmlMappingTests.Json(Map(behavior, defaultValue)));
-        var root = XDocument.Parse(engine.Transform("<Input/>" )).Root!;
+        var root = XDocument.Parse(engine.Transform("<Input/>" , cancellationToken: TestContext.Current.CancellationToken)).Root!;
         if (behavior == MissingXmlValueBehavior.Omit)
         {
             Assert.Empty(root.Elements());
@@ -35,7 +35,7 @@ public sealed class XmlMappingMissingValueTests
             Assert.Equal(defaultValue, root.Element("Value")!.Value);
             Assert.Equal(defaultValue, root.Attribute("id")!.Value);
         }
-        var present = XDocument.Parse(engine.Transform("<Input id=''><Value /></Input>")).Root!;
+        var present = XDocument.Parse(engine.Transform("<Input id=''><Value /></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal("", present.Element("Value")!.Value);
         Assert.Equal("", present.Attribute("id")!.Value);
     }
@@ -47,8 +47,8 @@ public sealed class XmlMappingMissingValueTests
     public void RepeatedOrComplexValues_StillFailForEveryPolicy(MissingXmlValueBehavior behavior, string? defaultValue)
     {
         var engine = new XmlMappingEngine(XmlMappingTests.Json(Map(behavior, defaultValue)));
-        Assert.Throws<ArgumentException>(() => engine.Transform("<Input id='x'><Value>1</Value><Value>2</Value></Input>"));
-        Assert.Throws<ArgumentException>(() => engine.Transform("<Input id='x'><Value><Child/></Value></Input>"));
+        Assert.Throws<ArgumentException>(() => engine.Transform("<Input id='x'><Value>1</Value><Value>2</Value></Input>", TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => engine.Transform("<Input id='x'><Value><Child/></Value></Input>", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -64,7 +64,7 @@ public sealed class XmlMappingMissingValueTests
     {
         Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(MissingXmlValueBehavior.Omit) with { Version = 1 })));
         Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(MissingXmlValueBehavior.Default, "fallback") with { Version = 1 })));
-        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(MissingXmlValueBehavior.Error))).Transform("<Input/>"));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(Map(MissingXmlValueBehavior.Error))).Transform("<Input/>", TestContext.Current.CancellationToken));
     }
 
     [Fact]

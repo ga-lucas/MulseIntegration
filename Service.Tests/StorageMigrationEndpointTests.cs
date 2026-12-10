@@ -25,9 +25,9 @@ public sealed class StorageMigrationEndpointTests
         using var source = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
         using var target = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var store = source.Store();
-        await store.SetConfigValueAsync("secret", "migration-private-value", default);
+        await store.SetConfigValueAsync("secret", "migration-private-value", TestContext.Current.CancellationToken);
         target.Store();
-        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync();
+        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync(cancellationToken: TestContext.Current.CancellationToken);
         using var sourceContext = source.Factory.CreateDbContext();
         using var targetContext = target.Factory.CreateDbContext();
         var config = new Dictionary<string, string?>
@@ -39,48 +39,48 @@ public sealed class StorageMigrationEndpointTests
         };
         await using (var app = Build(source.DirectoryPath, config))
         {
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 using var http = Client(app);
                 var client = new MulseApiClient(http);
-                var status = await client.GetStorageMigrationAsync(default);
+                var status = await client.GetStorageMigrationAsync(TestContext.Current.CancellationToken);
                 Assert.True(status.Supported);
                 var request = new StorageMigrationRequestViewModel(provider, targetContext.Database.GetConnectionString()!, false, Guid.NewGuid());
-                using (var running = await http.PostAsJsonAsync("/api/workspace/storage/migration/preview", request))
+                using (var running = await http.PostAsJsonAsync("/api/workspace/storage/migration/preview", request, cancellationToken: TestContext.Current.CancellationToken))
                     Assert.Equal(HttpStatusCode.ServiceUnavailable, running.StatusCode);
-                await client.SetMaintenanceAsync(true, default);
-                var preview = await client.RunStorageMigrationAsync(request, false, default);
+                await client.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
+                var preview = await client.RunStorageMigrationAsync(request, false, TestContext.Current.CancellationToken);
                 Assert.Equal(11, preview.Tables.Count);
                 var execute = request with { ExpectedSourceVersion = preview.SourceVersion };
-                using (var unconfirmed = await http.PostAsJsonAsync("/api/workspace/storage/migration/execute", execute))
+                using (var unconfirmed = await http.PostAsJsonAsync("/api/workspace/storage/migration/execute", execute, cancellationToken: TestContext.Current.CancellationToken))
                     Assert.Equal(HttpStatusCode.BadRequest, unconfirmed.StatusCode);
                 execute = execute with { Confirmation = "MIGRATE STORAGE", BackupConfirmed = true };
-                var result = await client.RunStorageMigrationAsync(execute, true, default);
+                var result = await client.RunStorageMigrationAsync(execute, true, TestContext.Current.CancellationToken);
                 Assert.True(result.Completed);
                 Assert.Equal(preview.Tables, result.Tables);
-                Assert.Equal("MigrationLocked", (await client.GetProcessingAsync(default)).State);
-                Assert.Equal("SourceSealed", (await client.GetStorageMigrationAsync(default)).State);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.SetMaintenanceAsync(false, default));
-                using var response = await http.GetAsync("/api/workspace/storage/migration");
+                Assert.Equal("MigrationLocked", (await client.GetProcessingAsync(TestContext.Current.CancellationToken)).State);
+                Assert.Equal("SourceSealed", (await client.GetStorageMigrationAsync(TestContext.Current.CancellationToken)).State);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.SetMaintenanceAsync(false, TestContext.Current.CancellationToken));
+                using var response = await http.GetAsync("/api/workspace/storage/migration", TestContext.Current.CancellationToken);
                 Assert.True(response.Headers.CacheControl!.NoStore);
-                var json = await response.Content.ReadAsStringAsync();
+                var json = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
                 Assert.DoesNotContain("migration-private-value", json);
                 Assert.DoesNotContain(targetContext.Database.GetConnectionString()!, json);
             }
-            finally { await app.StopAsync(); }
+            finally { await app.StopAsync(TestContext.Current.CancellationToken); }
         }
         await using var restarted = Build(source.DirectoryPath, config);
-        await restarted.StartAsync();
+        await restarted.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var http = Client(restarted);
             var client = new MulseApiClient(http);
-            Assert.Equal("MigrationLocked", (await client.GetProcessingAsync(default)).State);
-            Assert.Equal("SourceSealed", (await client.GetStorageMigrationAsync(default)).State);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.Services.GetRequiredService<IRuntimeConfigurationStore>().SetConfigValueAsync("forbidden", "write", default));
+            Assert.Equal("MigrationLocked", (await client.GetProcessingAsync(TestContext.Current.CancellationToken)).State);
+            Assert.Equal("SourceSealed", (await client.GetStorageMigrationAsync(TestContext.Current.CancellationToken)).State);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.Services.GetRequiredService<IRuntimeConfigurationStore>().SetConfigValueAsync("forbidden", "write", TestContext.Current.CancellationToken));
         }
-        finally { await restarted.StopAsync(); }
+        finally { await restarted.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -92,21 +92,21 @@ public sealed class StorageMigrationEndpointTests
         var connection = db.Database.GetConnectionString()!;
         var settings = new Dictionary<string, string?> { ["Persistence:Provider"] = "Sqlite", ["ConnectionStrings:Mulse"] = connection, ["Mulse:RuntimeStatePath"] = fixture.StatePath };
         await using var app = Build(fixture.DirectoryPath, settings);
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var http = Client(app);
             var client = new MulseApiClient(http);
-            await client.SetMaintenanceAsync(true, default);
+            await client.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
             var request = new StorageMigrationRequestViewModel("Sqlite", connection, true, Guid.NewGuid());
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.RunStorageMigrationAsync(request, false, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.RunStorageMigrationAsync(request, false, TestContext.Current.CancellationToken));
             request = request with { Provider = "PostgreSql", ConnectionString = "unknown-secret-key=do-not-echo-credential" };
-            using var response = await http.PostAsJsonAsync("/api/workspace/storage/migration/preview", request);
+            using var response = await http.PostAsJsonAsync("/api/workspace/storage/migration/preview", request, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.DoesNotContain("do-not-echo-credential", await response.Content.ReadAsStringAsync());
-            Assert.Equal("Paused", (await client.GetProcessingAsync(default)).State);
+            Assert.DoesNotContain("do-not-echo-credential", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal("Paused", (await client.GetProcessingAsync(TestContext.Current.CancellationToken)).State);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private static WebApplication Build(string directory, Dictionary<string, string?> settings)

@@ -34,13 +34,13 @@ public sealed class FileSystemDeliverTests : IDisposable
     public async Task Numeric_SkipsExistingFilesAndContinuesAcrossBatchesWithoutOverwriting()
     {
         Directory.CreateDirectory(_directory);
-        await File.WriteAllTextAsync(Path.Combine(_directory, "orders-1.xlsx"), "existing");
+        await File.WriteAllTextAsync(Path.Combine(_directory, "orders-1.xlsx"), "existing", TestContext.Current.CancellationToken);
         await DeliverAsync("Numeric", contents: ["two", "three"]);
         await DeliverAsync("Numeric", overwrite: true, contents: ["four"]);
-        Assert.Equal("existing", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-1.xlsx")));
-        Assert.Equal("two", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-2.xlsx")));
-        Assert.Equal("three", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-3.xlsx")));
-        Assert.Equal("four", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-4.xlsx")));
+        Assert.Equal("existing", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-1.xlsx"), TestContext.Current.CancellationToken));
+        Assert.Equal("two", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-2.xlsx"), TestContext.Current.CancellationToken));
+        Assert.Equal("three", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-3.xlsx"), TestContext.Current.CancellationToken));
+        Assert.Equal("four", await File.ReadAllTextAsync(Path.Combine(_directory, "orders-4.xlsx"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -67,9 +67,9 @@ public sealed class FileSystemDeliverTests : IDisposable
     {
         await DeliverAsync("Fixed", "report.xlsx", contents: ["long original content"]);
         await Assert.ThrowsAsync<IOException>(() => DeliverAsync("Fixed", "report.xlsx", contents: ["blocked"]));
-        Assert.Equal("long original content", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx")));
+        Assert.Equal("long original content", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx"), TestContext.Current.CancellationToken));
         await DeliverAsync("Fixed", "report.xlsx", overwrite: true, contents: ["new"]);
-        Assert.Equal("new", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx")));
+        Assert.Equal("new", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class FileSystemDeliverTests : IDisposable
         Assert.True(File.Exists(path));
         await Assert.ThrowsAsync<IOException>(() => DeliverAsync("FixedDate", "report.xlsx", dateFormat: "yyyy-MM-dd"));
         await DeliverAsync("FixedDate", "report.xlsx", overwrite: true, dateFormat: "yyyy-MM-dd", contents: ["replacement"]);
-        Assert.Equal("replacement", await File.ReadAllTextAsync(path));
+        Assert.Equal("replacement", await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -94,9 +94,9 @@ public sealed class FileSystemDeliverTests : IDisposable
     public async Task Fixed_MultiplePayloadsFollowExplicitOverwriteChoice()
     {
         await Assert.ThrowsAsync<IOException>(() => DeliverAsync("Fixed", "report.xlsx", contents: ["first", "second"]));
-        Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx")));
+        Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx"), TestContext.Current.CancellationToken));
         await DeliverAsync("Fixed", "report.xlsx", overwrite: true, contents: ["third", "last"]);
-        Assert.Equal("last", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx")));
+        Assert.Equal("last", await File.ReadAllTextAsync(Path.Combine(_directory, "report.xlsx"), TestContext.Current.CancellationToken));
     }
 
     [Theory]

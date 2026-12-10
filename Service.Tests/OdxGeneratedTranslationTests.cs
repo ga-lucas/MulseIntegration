@@ -29,10 +29,10 @@ public sealed class OdxGeneratedTranslationTests
                     </om:Element></om:Element>
                   </om:Element></om:Element>
                 </om:MetaModel>
-                """);
+                """, TestContext.Current.CancellationToken);
             var project = Path.Combine(directory, "Example.btproj");
-            await File.WriteAllTextAsync(project, "<Project><ItemGroup><XLang Include='Example.odx'/></ItemGroup></Project>");
-            var analysis = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, default);
+            await File.WriteAllTextAsync(project, "<Project><ItemGroup><XLang Include='Example.odx'/></ItemGroup></Project>", TestContext.Current.CancellationToken);
+            var analysis = await new BizTalkImportService().AnalyzeAsync(new AnalyzeBizTalkSolutionRequest { SourcePath = project }, TestContext.Current.CancellationToken);
             var candidate = Assert.Single(analysis.FlowCandidates); Assert.False(candidate.DraftFlow.Enabled); Assert.NotNull(candidate.DraftFlow.Migration);
             var source = Assert.Single(candidate.ScaffoldedModules, artifact => artifact.ModuleId.StartsWith("odx-translated-", StringComparison.Ordinal) && artifact.FileName.EndsWith(".cs", StringComparison.Ordinal));
             var manifest = Assert.Single(candidate.ScaffoldedModules, artifact => artifact.FileName.EndsWith(".translation.json", StringComparison.Ordinal));
@@ -42,7 +42,7 @@ public sealed class OdxGeneratedTranslationTests
             var helper = Assert.Single(diagnostics, diagnostic => diagnostic.GetProperty("status").GetString() == "RequiresBinding");
             Assert.Equal("MessageAssignment", helper.GetProperty("shapeType").GetString()); Assert.True(helper.GetProperty("sourceLine").GetInt32() > 0);
             Assert.DoesNotContain("LegacyComponent.Convert", manifest.SourceCode);
-            await File.WriteAllTextAsync(Path.Combine(directory, source.FileName), source.SourceCode);
+            await File.WriteAllTextAsync(Path.Combine(directory, source.FileName), source.SourceCode, TestContext.Current.CancellationToken);
             var buildProject = Path.Combine(directory, "Generated.csproj");
             new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net11.0"), new XElement("ImplicitUsings", "disable")),
@@ -52,14 +52,14 @@ public sealed class OdxGeneratedTranslationTests
             var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
             foreach (var argument in new[] { "build", buildProject, "--verbosity", "quiet", "--disable-build-servers" }) start.ArgumentList.Add(argument);
             using var process = Process.Start(start)!;
-            var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken); var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); throw; }
+            catch (OperationCanceledException) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); throw; }
             Assert.True(process.ExitCode == 0, await stdout + await stderr);
             var assembly = Assembly.Load(File.ReadAllBytes(Path.Combine(directory, "bin", "Debug", "net11.0", "Generated.dll")));
             var module = (IOrchestrationAugmentModule)Activator.CreateInstance(Assert.Single(assembly.GetTypes(), type => typeof(IOrchestrationAugmentModule).IsAssignableFrom(type)))!;
-            var failure = await Assert.ThrowsAsync<NotSupportedException>(() => module.AugmentAsync(null!, IntegrationBatch.Empty, null!, default));
+            var failure = await Assert.ThrowsAsync<NotSupportedException>(() => module.AugmentAsync(null!, IntegrationBatch.Empty, null!, TestContext.Current.CancellationToken));
             Assert.Contains("no verified", failure.Message);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.AugmentAsync(null!, IntegrationBatch.Empty, null!, new CancellationToken(true)));
         }
@@ -74,7 +74,7 @@ public sealed class OdxGeneratedTranslationTests
         var path = Path.GetTempFileName();
         try
         {
-            await File.WriteAllTextAsync(path, source);
+            await File.WriteAllTextAsync(path, source, TestContext.Current.CancellationToken);
             var artifact = Assert.Single(Service.BizTalkImport.BizTalkOdxTranslationScaffolder.Create(path));
             Assert.EndsWith(".translation.json", artifact.FileName);
             using var json = JsonDocument.Parse(artifact.SourceCode);

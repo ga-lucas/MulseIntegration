@@ -141,12 +141,12 @@ public sealed class ConfigReviewTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/config-review");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/config-review", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -155,6 +155,6 @@ public sealed class ConfigReviewTests
             var codes = document.RootElement.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("code").GetString()).ToArray();
             Assert.Equal(new string?[] { "missing", "unused" }, codes);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

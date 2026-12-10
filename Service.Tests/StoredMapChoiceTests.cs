@@ -63,15 +63,13 @@ public sealed class StoredMapChoiceTests
         var invoker = new Service.Modules.RenderModuleInvoker(services);
         var batch = new IntegrationBatch([new IntegrationPayload("p", BinaryData.FromString("<a/>"), "application/xml", new Dictionary<string, string>())]);
 
-        await invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.a}}" }, default);
-        await invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{ inline }" }, default);
+        await invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.a}}" }, TestContext.Current.CancellationToken);
+        await invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{ inline }" }, TestContext.Current.CancellationToken);
 
         Assert.Equal(["STORED-A", "{ inline }"], seen);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => invoker.RenderAsync("xml-mapping-render", Context, batch,
-            new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.missing}}" }, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.missing}}" }, TestContext.Current.CancellationToken));
         using var withoutStore = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new Service.Modules.RenderModuleInvoker(withoutStore).RenderAsync("xml-mapping-render", Context, batch,
-            new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.a}}" }, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new Service.Modules.RenderModuleInvoker(withoutStore).RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.a}}" }, TestContext.Current.CancellationToken));
     }
 
     [Fact]

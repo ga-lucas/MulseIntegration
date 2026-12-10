@@ -20,7 +20,9 @@ Public assembly/type identities remain shared with the host's SDK, not a private
 execute on the host's .NET 11 runtime; .NET 8/9/10 runtimes need not be installed separately, and an assembly load
 context does not start a separate CLR. OS-specific and native dependencies must still match the server. Dependencies
 requiring a newer runtime or incompatible shared API versions are not made compatible by targeting an older TFM.
-Use dependency versions supported by the plugin's target framework and the host's shared services.
+Use dependency versions supported by the plugin's target framework and the host's shared services. The repository's
+central package versions select .NET 8-compatible dependencies for the `net8.0` SDK asset and .NET 11 versions for
+the host asset; the NuGet Consolidate tab may therefore show intentional version differences.
 
 `Mulse.SamplePlugin` is the compilable reference project, targeting all four supported frameworks. Building this
 repository requires the .NET 11 SDK, including when building the SDK's `net8.0` asset. Authors referencing that

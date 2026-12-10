@@ -47,7 +47,7 @@ public sealed class BizTalkPipelineInventoryTests : IDisposable
         var storePath = Path.Combine(_directory, "state.json");
         RuntimeConfigurationStore Store() => new(Microsoft.Extensions.Options.Options.Create(new MulseOptions { RuntimeStatePath = storePath }),
             new FakeHostEnvironment(), NoOpRuntimeStatePayloadProtector.Instance);
-        await Store().UpsertFlowAsync(pipeline, default);
+        await Store().UpsertFlowAsync(pipeline, TestContext.Current.CancellationToken);
         Assert.Equal(json, JsonSerializer.Serialize(Store().GetState().Pipelines.Single().Migration, Options));
         var view = JsonSerializer.Deserialize<FlowMigrationReportViewModel>(json, Options)!;
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();

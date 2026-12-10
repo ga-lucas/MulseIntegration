@@ -90,8 +90,8 @@ public sealed partial class FlowRuntime(
             {
                 return await RunWithSourceOutcomesAsync(pipeline, context, () => RunSourceGraphOnwardAsync(
                     pipeline, context, startedAt,
-                    resolvedFetches: new Dictionary<string, IntegrationBatch>(StringComparer.OrdinalIgnoreCase),
-                    resolvedParses: new Dictionary<string, IntegrationBatch>(StringComparer.OrdinalIgnoreCase),
+                    resolvedFetches: [with(StringComparer.OrdinalIgnoreCase)],
+                    resolvedParses: [with(StringComparer.OrdinalIgnoreCase)],
                     resumeStageId: null, resumeInput: null, resumeAttempts: 0,
                     cancellationToken), cancellationToken).ConfigureAwait(false);
             }
@@ -218,7 +218,7 @@ public sealed partial class FlowRuntime(
 
     private static IntegrationBatch ResolveInputParse(
         PipelineDefinition pipeline,
-        IReadOnlyDictionary<string, IntegrationBatch> resolvedParses,
+        Dictionary<string, IntegrationBatch> resolvedParses,
         FetchNodeDefinition fetchNode,
         string inputParseId)
     {
@@ -233,7 +233,7 @@ public sealed partial class FlowRuntime(
 
     private static IntegrationBatch ResolveInputFetch(
         PipelineDefinition pipeline,
-        IReadOnlyDictionary<string, IntegrationBatch> resolvedFetches,
+        Dictionary<string, IntegrationBatch> resolvedFetches,
         ParseNodeDefinition parseNode,
         string fetchNodeId)
     {
@@ -253,14 +253,14 @@ public sealed partial class FlowRuntime(
     /// </summary>
     private static IntegrationBatch TagWithParseId(IntegrationBatch batch, string parseId)
     {
-        return new IntegrationBatch(batch.Payloads.Select(payload =>
+        return new IntegrationBatch([.. batch.Payloads.Select(payload =>
         {
             var metadata = new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase)
             {
                 [SourceIdMetadataKey] = parseId
             };
             return payload with { Metadata = metadata };
-        }).ToArray());
+        })]);
     }
 
     /// <summary>
@@ -291,7 +291,7 @@ public sealed partial class FlowRuntime(
             return await RunDeliveryLoopAsync(
                 pipeline, context, startedAt, batch, startRouteIndex: 0,
                 resumeRenderInput: null, resumeRenderAttempts: 0, resumeDeliverIndex: null, resumeRenderedBatch: null, resumeDeliverAttempts: 0,
-                committedAtomicDeliveries: [], failedAtomicScopes: new HashSet<string>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+                committedAtomicDeliveries: [], failedAtomicScopes: [with(StringComparer.Ordinal)], cancellationToken).ConfigureAwait(false);
         }
 
         var augment = pipeline.Augments[augmentIndex];
@@ -313,9 +313,12 @@ public sealed partial class FlowRuntime(
         {
             var suspendedAt = timeProvider.GetUtcNow();
             await flowRetryStateStore.DeleteAllForExecutionAsync(pipeline.Id, context.ExecutionId, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation(
-                "Flow {FlowId} execution {ExecutionId} suspended after augment {ModuleId}. Reason: {Reason}",
-                pipeline.Id, context.ExecutionId, augment.Module, context.SuspensionReason ?? "n/a");
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation(
+                    "Flow {FlowId} execution {ExecutionId} suspended after augment {ModuleId}. Reason: {Reason}",
+                    pipeline.Id, context.ExecutionId, augment.Module, context.SuspensionReason ?? "n/a");
+            }
             return new FlowExecutionResult(pipeline.Id, startedAt, suspendedAt, outputBatch.Count, [], FlowExecutionOutcome.Suspended, context.SuspensionReason);
         }
 
@@ -475,7 +478,7 @@ public sealed partial class FlowRuntime(
                 "Flow {FlowId} execution {ExecutionId} completed with {PayloadCount} payload(s); {FailedDeliverCount} independent deliver action(s) failed.",
                 pipeline.Id, context.ExecutionId, postAugmentBatch.Count, context.DeliveryFailures.Count);
         }
-        else
+        else if(logger.IsEnabled(LogLevel.Information))
         {
             logger.LogInformation(
                 "Flow {FlowId} execution {ExecutionId} completed with {PayloadCount} payload(s).",
@@ -487,7 +490,7 @@ public sealed partial class FlowRuntime(
             startedAt,
             completedAt,
             postAugmentBatch.Count,
-            pipeline.Deliveries.SelectMany(static route => route.Delivers.Select(static action => action.Deliver.Module)).ToArray(),
+            [.. pipeline.Deliveries.SelectMany(static route => route.Delivers.Select(static action => action.Deliver.Module))],
             FlowExecutionOutcome.Completed,
             detail,
             context.CapturedResponses.Count > 0 ? context.CapturedResponses : null);
@@ -605,7 +608,7 @@ public sealed partial class FlowRuntime(
                 AtomicScope = atomicScope,
                 CompensationModule = action.Compensation?.Module,
                 CompensationSettings = action.Compensation is null
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    ? [with(StringComparer.OrdinalIgnoreCase)]
                     : new Dictionary<string, string>(action.Compensation.Settings, StringComparer.OrdinalIgnoreCase),
                 DeliveredPayloads = SnapshotBatch(deliverApplicableBatch)
             });
@@ -645,8 +648,10 @@ public sealed partial class FlowRuntime(
             InputPayloads = SnapshotBatch(inputBatch), ResolvedFetchPayloads = SnapshotResolvedBatches(resolvedFetchesForSnapshot),
             ResolvedParsePayloads = SnapshotResolvedBatches(resolvedParsesForSnapshot),
             PostAugmentPayloads = postAugmentBatchForSnapshot is null ? null : SnapshotBatch(postAugmentBatchForSnapshot),
-            CommittedAtomicDeliveries = committedAtomicDeliveries.ToList(), FailedAtomicScopes = failedAtomicScopes.ToList(),
-            SourceReceipts = context.SourceReceipts.ToList(), DeliveryFailures = context.DeliveryFailures.ToList(),
+            CommittedAtomicDeliveries = [.. committedAtomicDeliveries],
+            FailedAtomicScopes = [.. failedAtomicScopes],
+            SourceReceipts = [.. context.SourceReceipts],
+            DeliveryFailures = [.. context.DeliveryFailures],
             Responses = SnapshotBatch(new IntegrationBatch(context.CapturedResponses)),
             CheckpointFlowId = context.PendingCheckpointCompletion?.FlowId, CheckpointCorrelationKey = context.PendingCheckpointCompletion?.CorrelationKey
         };
@@ -701,9 +706,12 @@ public sealed partial class FlowRuntime(
         if (attemptsAlreadyMade > 0)
         {
             await flowRetryStateStore.DeleteAsync(pipeline.Id, context.ExecutionId, stageId, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation(
-                "Flow {FlowId} execution {ExecutionId} stage {StageId} succeeded on attempt {Attempt} after a prior failure.",
-                pipeline.Id, context.ExecutionId, stageId, attemptNumber);
+            if(logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation(
+                    "Flow {FlowId} execution {ExecutionId} stage {StageId} succeeded on attempt {Attempt} after a prior failure.",
+                    pipeline.Id, context.ExecutionId, stageId, attemptNumber);
+            }
         }
 
         return output;
@@ -768,7 +776,7 @@ public sealed partial class FlowRuntime(
         var processedBatch = await processor(applicableBatch).ConfigureAwait(false);
         return passthroughBatch.Count == 0
             ? processedBatch
-            : new IntegrationBatch(processedBatch.Payloads.Concat(passthroughBatch.Payloads).ToArray());
+            : new IntegrationBatch([.. processedBatch.Payloads, .. passthroughBatch.Payloads]);
     }
 
     private static (IntegrationBatch ApplicableBatch, IntegrationBatch PassthroughBatch) SplitBatch(IntegrationBatch batch, ModuleStepDefinition step)

@@ -143,8 +143,8 @@ public sealed class XmlMappingCustomFunctionTests
             Fields = [new() { TargetPath = "Result", Expression = Src("/Input/Value"), Condition = Fn(XmlMappingFunction.LogicalEq, Src("/Input/Kind"), Const("A")) }]
         };
         var engine = new XmlMappingEngine(XmlMappingTests.Json(map));
-        Assert.Equal("1", XDocument.Parse(engine.Transform("<Input><Kind>A</Kind><Value>1</Value></Input>")).Root!.Element("Result")!.Value);
-        Assert.Null(XDocument.Parse(engine.Transform("<Input><Kind>B</Kind><Value>1</Value></Input>")).Root!.Element("Result"));
+        Assert.Equal("1", XDocument.Parse(engine.Transform("<Input><Kind>A</Kind><Value>1</Value></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
+        Assert.Null(XDocument.Parse(engine.Transform("<Input><Kind>B</Kind><Value>1</Value></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result"));
         Assert.Contains("= 'true'", engine.Xslt);
     }
 
@@ -159,8 +159,8 @@ public sealed class XmlMappingCustomFunctionTests
         };
         var engine = new XmlMappingEngine(XmlMappingTests.Json(map));
         Assert.DoesNotContain("Unimplemented", engine.Xslt);
-        Assert.Equal("ok", XDocument.Parse(engine.Transform("<Input><Kind>A</Kind></Input>")).Root!.Element("Result")!.Value);
-        Assert.Null(XDocument.Parse(engine.Transform("<Input><Kind>Z</Kind></Input>")).Root!.Element("Result"));
+        Assert.Equal("ok", XDocument.Parse(engine.Transform("<Input><Kind>A</Kind></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
+        Assert.Null(XDocument.Parse(engine.Transform("<Input><Kind>Z</Kind></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!.Element("Result"));
 
         var noExpression = new XmlMappingDefinition
         {
@@ -181,7 +181,7 @@ public sealed class XmlMappingCustomFunctionTests
             Repeats = [new() { SourcePath = "/Input/Row", TargetPath = "Row" }],
             Fields = [new() { TargetPath = "Row/Value", Expression = Src("/Input/Row/V"), Condition = Fn(XmlMappingFunction.LogicalGt, Src("/Input/Row/V"), Const("1")) }]
         };
-        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform("<Input><Row><V>1</V></Row><Row><V>2</V></Row></Input>")).Root!;
+        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform("<Input><Row><V>1</V></Row><Row><V>2</V></Row></Input>", cancellationToken: TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(2, output.Elements("Row").Count());
         Assert.Equal(["2"], output.Descendants("Value").Select(value => value.Value));
         var outside = map with { Fields = [new() { TargetPath = "Result", Expression = Const("x"), Condition = Fn(XmlMappingFunction.LogicalGt, Src("/Input/Row/V"), Const("1")) }] };
@@ -219,7 +219,7 @@ public sealed class XmlMappingCustomFunctionTests
         Assert.Contains("stub", error.Message);
         var preview = new XmlMappingEngine(json, allowStubs: true);
         Assert.Contains("Unimplemented('Pending')", preview.Xslt);
-        Assert.ThrowsAny<Exception>(() => preview.Transform("<Input/>"));
+        Assert.ThrowsAny<Exception>(() => preview.Transform("<Input/>", TestContext.Current.CancellationToken));
     }
 
     [Fact]

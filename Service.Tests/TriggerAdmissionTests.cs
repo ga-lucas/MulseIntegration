@@ -12,14 +12,14 @@ public sealed class TriggerAdmissionTests
         var runtime = new BusyOnceRuntime(PipelineTriggerMode.Push);
         var catalog = new FakeExecutableModuleCatalog().AddFetch(source);
         using var service = new PushTriggeredFlowService(runtime, catalog, NullLogger<PushTriggeredFlowService>.Instance);
-        await service.StartAsync(default);
+        await service.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            await runtime.Admitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await runtime.Admitted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.Equal(2, runtime.Attempts);
             Assert.Equal(1, source.Signals);
         }
-        finally { await service.StopAsync(default); }
+        finally { await service.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -30,13 +30,13 @@ public sealed class TriggerAdmissionTests
             .AddFetch(new RegistrationTrigger("broken-source", shouldFail: true))
             .AddFetch(new RegistrationTrigger("healthy-source", shouldFail: false));
         using var service = new PushTriggeredFlowService(runtime, catalog, NullLogger<PushTriggeredFlowService>.Instance);
-        await service.StartAsync(default);
+        await service.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            await runtime.HealthyFlowExecuted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await runtime.HealthyFlowExecuted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.Equal(["healthy"], runtime.ExecutedFlowIds);
         }
-        finally { await service.StopAsync(default); }
+        finally { await service.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -49,17 +49,17 @@ public sealed class TriggerAdmissionTests
             ExecutionId = "execution-1",
             StageId = "fetch:source",
             NextAttemptAt = DateTimeOffset.MinValue
-        }, default);
+        }, TestContext.Current.CancellationToken);
         var runtime = new CancellationOnceRuntime();
         using var service = new RetryDrivenFlowService(runtime, store, TimeProvider.System, NullLogger<RetryDrivenFlowService>.Instance);
-        await service.StartAsync(default);
+        await service.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            await runtime.SecondAttempt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await runtime.SecondAttempt.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.Equal(2, runtime.Attempts);
             Assert.False(service.ExecuteTask!.IsFaulted);
         }
-        finally { await service.StopAsync(default); }
+        finally { await service.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     [Fact]
@@ -67,13 +67,13 @@ public sealed class TriggerAdmissionTests
     {
         var runtime = new BusyOnceRuntime(PipelineTriggerMode.Interval);
         using var service = new ScheduledFlowService(runtime, TimeProvider.System, NullLogger<ScheduledFlowService>.Instance);
-        await service.StartAsync(default);
+        await service.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            await runtime.Admitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await runtime.Admitted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.Equal(2, runtime.Attempts);
         }
-        finally { await service.StopAsync(default); }
+        finally { await service.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private sealed class BusyOnceRuntime(PipelineTriggerMode mode) : IFlowRuntime

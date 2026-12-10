@@ -185,12 +185,12 @@ public sealed class FlowRunbookTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.PostAsJsonAsync("/api/assist/runbook/orders", new RunbookRequest("Sends orders", "ops@example.com", null));
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.PostAsJsonAsync("/api/assist/runbook/orders", new RunbookRequest("Sends orders", "ops@example.com", null), cancellationToken: TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -200,12 +200,12 @@ public sealed class FlowRunbookTests
             Assert.Equal("orders", document.RootElement.GetProperty("flowId").GetString());
             Assert.Contains("Sends orders", document.RootElement.GetProperty("markdown").GetString());
 
-            using var empty = await client.PostAsync("/api/assist/runbook/orders", null);
-            Assert.True(empty.IsSuccessStatusCode, await empty.Content.ReadAsStringAsync());
+            using var empty = await client.PostAsync("/api/assist/runbook/orders", null, TestContext.Current.CancellationToken);
+            Assert.True(empty.IsSuccessStatusCode, await empty.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 
-            using var missing = await client.PostAsJsonAsync("/api/assist/runbook/nope", new RunbookRequest());
+            using var missing = await client.PostAsJsonAsync("/api/assist/runbook/nope", new RunbookRequest(), cancellationToken: TestContext.Current.CancellationToken);
             Assert.False(missing.IsSuccessStatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

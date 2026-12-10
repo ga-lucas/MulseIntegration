@@ -47,11 +47,11 @@ public sealed class OdxSourceReceiveTests
             Task<OdxDurableResult> Run(OdxIncomingMessage input, OdxExecutionFrame frame) => new OdxDurableExecutor(Store(), TimeProvider.System)
                 .ExecuteAsync(program, Service(program), bindings, frame, "instance", "source-v1", input, default);
             Assert.Equal(OdxDurableOutcome.Waiting, (await Run(Input("first"), Frame(program))).Outcome);
-            var held = Assert.Single(await Store().GetAllAsync("source-receives", default)); Assert.Single(held.SourceReceipts);
+            var held = Assert.Single(await Store().GetAllAsync("source-receives", TestContext.Current.CancellationToken)); Assert.Single(held.SourceReceipts);
             Assert.Equal(OdxDurableOutcome.Unmatched, (await Run(Input("wrong-client", group: "a"), Frame(program))).Outcome);
             Assert.Equal(OdxDurableOutcome.Unmatched, (await Run(Input("wrong-operation") with { OperationName = "Other" }, Frame(program))).Outcome);
             Assert.Equal(OdxDurableOutcome.Unmatched, (await Run(Input("wrong-response") with { OperationMessageName = "Response" }, Frame(program))).Outcome);
-            Assert.Single((await Store().GetAsync("source-receives", "instance", default))!.SourceReceipts);
+            Assert.Single((await Store().GetAsync("source-receives", "instance", TestContext.Current.CancellationToken))!.SourceReceipts);
             var restored = Frame(program);
             // Activation predicates belong to the initial receive, not the following subscription.
             Assert.Equal(OdxDurableOutcome.Completed, (await Run(Input("next", confirmed: "false", kind: "Other"), restored)).Outcome);
@@ -287,7 +287,7 @@ public sealed class OdxSourceReceiveTests
         }
         var store = new InMemoryFlowOrchestrationStateStore();
         await Assert.ThrowsAsync<InvalidOperationException>(() => new OdxDurableExecutor(store, TimeProvider.System)
-            .ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "invalid-v1", message, default));
+            .ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "invalid-v1", message, TestContext.Current.CancellationToken));
         Assert.Equal(invalid == "mismatch" ? 1 : 0, calls);
         var state = System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(store.Checkpoints).StateValues["odx.continuation.v1"])!;
         Assert.Null(state["effectNodeId"]); Assert.Equal("Faulted", state["status"]!.GetValue<string>());
@@ -333,7 +333,7 @@ public sealed class OdxSourceReceiveTests
             if (node.Name != "outbound") bindings.FrameLocalActivities.Add(node.Id);
         }
         var result = await new OdxDurableExecutor(new InMemoryFlowOrchestrationStateStore(), TimeProvider.System)
-            .ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "unwind-v1", Input("initial"), default);
+            .ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "unwind-v1", Input("initial"), TestContext.Current.CancellationToken);
         Assert.Equal(OdxDurableOutcome.Completed, result.Outcome); Assert.True(inspected);
     }
 
@@ -359,7 +359,7 @@ public sealed class OdxSourceReceiveTests
         var metadata = new Dictionary<string, string>(payload.Metadata); metadata.Remove("Example.Destination");
         input = input with { Batch = new([payload with { Metadata = metadata }]) };
         var store = new InMemoryFlowOrchestrationStateStore();
-        var result = await new OdxDurableExecutor(store, TimeProvider.System).ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "v1", input, default);
+        var result = await new OdxDurableExecutor(store, TimeProvider.System).ExecuteAsync(program, Service(program), bindings, Frame(program), "instance", "v1", input, TestContext.Current.CancellationToken);
         Assert.Equal(OdxDurableOutcome.Unmatched, result.Outcome); Assert.Empty(store.Checkpoints);
     }
 }

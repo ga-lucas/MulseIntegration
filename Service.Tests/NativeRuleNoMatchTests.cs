@@ -75,11 +75,11 @@ public sealed class NativeRuleNoMatchTests : IDisposable
         if (setting is not null) step.Settings["onNoMatch"] = setting;
         var context = new FlowExecutionContext("rules", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
         if (continues)
-            Assert.Single((await module.AugmentAsync(context, Message("999"), step, default)).Payloads);
+            Assert.Single((await module.AugmentAsync(context, Message("999"), step, TestContext.Current.CancellationToken)).Payloads);
         else
-            await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(context, Message("999"), step, default));
+            await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(context, Message("999"), step, TestContext.Current.CancellationToken));
         step.Settings["onNoMatch"] = "Maybe";
-        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(context, Message("001"), step, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => module.AugmentAsync(context, Message("001"), step, TestContext.Current.CancellationToken));
     }
 
     [Fact]

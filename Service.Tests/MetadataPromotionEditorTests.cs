@@ -38,7 +38,7 @@ public sealed class MetadataPromotionEditorTests
         Assert.Equal("rules.GroupID", reopenedEntry.GetType().GetProperty("MetadataKey")!.GetValue(reopenedEntry));
         var original = new IntegrationPayload("order.xml", BinaryData.FromString("<Order xmlns='urn:order'><Group>A</Group><Id>42</Id></Order>"), "application/xml", new Dictionary<string, string>());
         var context = new FlowExecutionContext("visual-policy-map", "test", DateTimeOffset.UtcNow);
-        var promoted = await new MetadataPromotionAugmentModule().AugmentAsync(context, new([original]), step, default);
+        var promoted = await new MetadataPromotionAugmentModule().AugmentAsync(context, new([original]), step, TestContext.Current.CancellationToken);
         Assert.Same(original.Content, promoted.Payloads[0].Content);
         Assert.Equal("A", promoted.Payloads[0].Metadata["rules.GroupID"]);
         Assert.False(original.Metadata.ContainsKey("rules.GroupID"));
@@ -53,7 +53,7 @@ public sealed class MetadataPromotionEditorTests
         var selected = await new XmlRulesAugmentModule().AugmentAsync(context, promoted, new() { Settings = new()
         {
             ["factMode"] = "Metadata", ["policyJson"] = JsonSerializer.Serialize(policy, Options)
-        } }, default);
+        } }, TestContext.Current.CancellationToken);
         var catalog = new FakeExecutableModuleCatalog().AddRender(new XmlMappingRenderModule());
         using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog)
             .AddSingleton<IRenderModuleInvoker, Service.Modules.RenderModuleInvoker>().BuildServiceProvider();
@@ -62,11 +62,10 @@ public sealed class MetadataPromotionEditorTests
             TargetRoot = "Invoice", Namespaces = new() { ["s"] = "urn:order" },
             Fields = [new() { SourcePath = "/s:Order/s:Id", TargetPath = "Id" }]
         };
-        var result = await new RenderDispatchModule(services.GetRequiredService<IRenderModuleInvoker>()).RenderAsync(context, selected,
-            new() { Settings = new() { ["metadataKey"] = "rules.MapName", ["casesJson"] = JsonSerializer.Serialize(new[]
+        var result = await new RenderDispatchModule(services.GetRequiredService<IRenderModuleInvoker>()).RenderAsync(context, selected, new() { Settings = new() { ["metadataKey"] = "rules.MapName", ["casesJson"] = JsonSerializer.Serialize(new[]
             {
                 new RenderDispatchCase { Value = "invoice", Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = XmlMappingTests.Json(mapping) } }
-            }, Options) } }, default);
+            }, Options) } }, TestContext.Current.CancellationToken);
         Assert.Equal("42", XDocument.Parse(Assert.Single(result.Payloads).GetText()).Root!.Element("Id")!.Value);
         await using var renderingServices = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(renderingServices, renderingServices.GetRequiredService<ILoggerFactory>());
@@ -98,7 +97,7 @@ public sealed class MetadataPromotionEditorTests
         Set(entry, "MetadataKey", "fallback"); Set(entry, "Selector", "$.missing"); Set(entry, "DefaultValue", "Unknown");
         Invoke(editor, "Persist");
         var original = new IntegrationPayload("facts.json", BinaryData.FromString("{\"groups\":[\"A\",\"B\"]}"), "application/json", new Dictionary<string, string> { ["groups"] = "existing" });
-        var output = await new MetadataPromotionAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([original]), new() { Settings = settings }, default);
+        var output = await new MetadataPromotionAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([original]), new() { Settings = settings }, TestContext.Current.CancellationToken);
         Assert.Equal(expected, output.Payloads[0].Metadata["groups"]);
         Assert.Equal("Unknown", output.Payloads[0].Metadata["fallback"]);
         Assert.Equal("existing", original.Metadata["groups"]);

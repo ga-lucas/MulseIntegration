@@ -32,7 +32,7 @@ public sealed class FileDraftApiTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapDesignerEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -49,11 +49,11 @@ public sealed class FileDraftApiTests
             Assert.Equal("Excel", response.DetectedFormat);
             Assert.Contains("Load Mulse.Excel", response.Preview);
             Assert.DoesNotContain(response.ParseModules, module => module.IsRecommended);
-            using var invalid = await http.PostAsJsonAsync("/api/flow-designer/analyze", request with { BinaryContent = "invalid base64" });
+            using var invalid = await http.PostAsJsonAsync("/api/flow-designer/analyze", request with { BinaryContent = "invalid base64" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             var text = await client.AnalyzeFlowDesignAsync(new("sample.json", "application/json", "{\"id\":42}"), CancellationToken.None);
             Assert.Equal("Json", text.DetectedFormat);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

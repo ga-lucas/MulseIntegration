@@ -41,7 +41,7 @@ public sealed class RuntimeEncryptionTests : IDisposable
         await store.UpsertFlowAsync(new PipelineDefinition { Id = "preserved-flow" }, CancellationToken.None);
         Assert.False(store.GetEncryptionStatus().Enabled);
         Assert.True((await store.SetEncryptionAsync(true, CancellationToken.None)).Enabled);
-        var encrypted = await File.ReadAllBytesAsync(StatePath);
+        var encrypted = await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken);
         Assert.DoesNotContain("sensitive-test-value", Encoding.UTF8.GetString(encrypted));
         Assert.DoesNotContain(Environment.GetEnvironmentVariable(_variable)!, Encoding.UTF8.GetString(encrypted));
         var restarted = Store();
@@ -67,12 +67,12 @@ public sealed class RuntimeEncryptionTests : IDisposable
     {
         Environment.SetEnvironmentVariable(_variable, key);
         var store = Store();
-        var original = await File.ReadAllBytesAsync(StatePath);
+        var original = await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken);
         Assert.False(store.GetEncryptionStatus().KeyAvailable);
         Assert.Contains(_variable, store.GetEncryptionStatus().KeyError!);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetEncryptionAsync(true, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SetEncryptionAsync(false, CancellationToken.None));
-        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken));
         Assert.False(store.GetEncryptionStatus().Enabled);
     }
 
@@ -84,12 +84,12 @@ public sealed class RuntimeEncryptionTests : IDisposable
         var store = Store();
         await store.SetConfigValueAsync("credential", "sensitive-test-value", CancellationToken.None);
         await store.SetEncryptionAsync(true, CancellationToken.None);
-        var original = await File.ReadAllBytesAsync(StatePath);
+        var original = await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken);
         Environment.SetEnvironmentVariable(_variable, null);
         Assert.Throws<InvalidOperationException>(() => Store());
         SetKey();
         Assert.Throws<AuthenticationTagMismatchException>(() => Store());
-        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken));
         Environment.SetEnvironmentVariable(_variable, key);
         Assert.Equal("sensitive-test-value", Store().GetState().ConfigValues["credential"]);
     }
@@ -99,17 +99,17 @@ public sealed class RuntimeEncryptionTests : IDisposable
     {
         SetKey();
         var store = Store();
-        var original = await File.ReadAllBytesAsync(StatePath);
+        var original = await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken);
         await using (var locked = new FileStream(StatePath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             await Assert.ThrowsAnyAsync<IOException>(() => store.SetEncryptionAsync(true, CancellationToken.None));
         }
-        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken));
         Assert.False(store.GetEncryptionStatus().Enabled);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.SetEncryptionAsync(true, cancelled.Token));
-        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(StatePath, TestContext.Current.CancellationToken));
         Assert.Empty(Directory.GetFiles(_directory, "*.tmp"));
         await store.SetEncryptionAsync(true, CancellationToken.None);
         Assert.True(Store().GetEncryptionStatus().Enabled);
@@ -186,27 +186,27 @@ public sealed class RuntimeEncryptionTests : IDisposable
         app.UseExceptionHandler();
         app.MapEncryptionEndpoints();
         app.MapConfigValueEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             var client = new MulseApiClient(http);
             Assert.False((await client.GetEncryptionAsync(CancellationToken.None)).KeyAvailable);
-            using var blocked = await http.PutAsJsonAsync("/api/workspace/encryption", new { Enabled = true });
+            using var blocked = await http.PutAsJsonAsync("/api/workspace/encryption", new { Enabled = true }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
             SetKey();
             var status = await client.SetEncryptionAsync(true, CancellationToken.None);
             Assert.True(status.Enabled);
             Assert.True(status.KeyAvailable);
             Assert.Equal(new[] { "db-host" }, await client.GetConfigReferencesAsync(CancellationToken.None));
-            var names = await http.GetStringAsync("/api/config-values/references");
-            var metadata = await http.GetStringAsync("/api/workspace/encryption");
+            var names = await http.GetStringAsync("/api/config-values/references", TestContext.Current.CancellationToken);
+            var metadata = await http.GetStringAsync("/api/workspace/encryption", TestContext.Current.CancellationToken);
             Assert.DoesNotContain("private-host-value", names + metadata);
             Assert.DoesNotContain(Environment.GetEnvironmentVariable(_variable)!, names + metadata);
             Assert.False((await client.SetEncryptionAsync(false, CancellationToken.None)).Enabled);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     public void Dispose()

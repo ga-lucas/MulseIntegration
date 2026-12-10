@@ -245,7 +245,7 @@ public sealed class BizTalkWizardSessionTests : IDisposable
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapBizTalkMigrationEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -253,7 +253,7 @@ public sealed class BizTalkWizardSessionTests : IDisposable
             var client = new MulseApiClient(http);
             var session = new BizTalkImportSession { SourcePath = WriteProject(), GenerateNativeFlow = false };
 
-            var first = await client.AnalyzeBizTalkSolutionAsync(session.BuildAnalyzeRequest(), default);
+            var first = await client.AnalyzeBizTalkSolutionAsync(session.BuildAnalyzeRequest(), TestContext.Current.CancellationToken);
             session.ApplyAnalysis(first, _time);
             var policyRequest = Assert.Single(first.EvidenceRequests, r => r.Id == "rule-policies");
             Assert.Equal("Open", session.StatusOf(policyRequest));
@@ -263,13 +263,13 @@ public sealed class BizTalkWizardSessionTests : IDisposable
 
             session.AddText(BizTalkEvidenceKinds.RulePolicy, "rules.xml", BizTalkRulePolicyTests.Export(BizTalkRulePolicyTests.Policy(1, 2)), _time);
             Assert.Equal("Supplied", session.StatusOf(policyRequest));
-            var second = await client.AnalyzeBizTalkSolutionAsync(session.BuildAnalyzeRequest(), default);
+            var second = await client.AnalyzeBizTalkSolutionAsync(session.BuildAnalyzeRequest(), TestContext.Current.CancellationToken);
             session.ApplyAnalysis(second, _time);
             Assert.DoesNotContain(second.EvidenceRequests, r => r.Id == "rule-policies");
             Assert.Equal(["rule-policies"], second.Delta!.ClearedRequests.Select(r => r.Id));
             Assert.Single(second.RulePolicies);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
     private static BizTalkSolutionAnalysisViewModel Analysis(IReadOnlyList<BizTalkEvidenceRequestViewModel> requests)

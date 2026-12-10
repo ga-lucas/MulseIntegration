@@ -18,7 +18,7 @@ public sealed class XmlMappingOperationTests
     public void Operations_HaveExplicitStringSemantics(XmlStringOperationKind kind, string input, string? argument, string expected)
     {
         var engine = Engine(new() { SourcePath = "/Input/Value", TargetPath = "Value", Operations = [new() { Kind = kind, Argument = argument }] });
-        var output = engine.Transform(new XElement("Input", new XElement("Value", input)).ToString(SaveOptions.DisableFormatting));
+        var output = engine.Transform(new XElement("Input", new XElement("Value", input)).ToString(SaveOptions.DisableFormatting), TestContext.Current.CancellationToken);
         Assert.Equal(expected, XDocument.Parse(output).Root!.Element("Value")!.Value);
     }
 
@@ -29,7 +29,7 @@ public sealed class XmlMappingOperationTests
             new() { Kind = XmlStringOperationKind.UppercaseAscii }, new() { Kind = XmlStringOperationKind.Suffix, Argument = "x" }];
         var engine = Engine(new() { SourcePath = "/Input/Value", TargetPath = "Nested/Value", Operations = operations },
             new() { Constant = " a ", TargetPath = "@id", Operations = operations }, new() { Constant = "", TargetPath = "Other", Operations = [new() { Kind = XmlStringOperationKind.Prefix, Argument = "b" }] });
-        var result = XDocument.Parse(engine.Transform("<Input><Value> a </Value></Input>"));
+        var result = XDocument.Parse(engine.Transform("<Input><Value> a </Value></Input>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("ID:Ax", result.Root!.Element("Nested")!.Element("Value")!.Value);
         Assert.Equal("ID:Ax", result.Root.Attribute("id")!.Value);
         Assert.Equal("b", result.Root.Element("Other")!.Value);
@@ -41,10 +41,10 @@ public sealed class XmlMappingOperationTests
         XmlStringOperation[] operations = [new() { Kind = XmlStringOperationKind.Prefix, Argument = "id:" }];
         var engine = Engine(new() { SourcePath = "/Input/Value", TargetPath = "Default", MissingValueBehavior = MissingXmlValueBehavior.Default, DefaultValue = "fallback", Operations = operations },
             new XmlFieldMappingDefinition { SourcePath = "/Input/Value", TargetPath = "Omit", MissingValueBehavior = MissingXmlValueBehavior.Omit, Operations = operations });
-        var missing = XDocument.Parse(engine.Transform("<Input/>"));
+        var missing = XDocument.Parse(engine.Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("id:fallback", missing.Root!.Element("Default")!.Value);
         Assert.Null(missing.Root.Element("Omit"));
-        var empty = XDocument.Parse(engine.Transform("<Input><Value/></Input>"));
+        var empty = XDocument.Parse(engine.Transform("<Input><Value/></Input>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("id:", empty.Root!.Element("Default")!.Value);
         Assert.Equal("id:", empty.Root.Element("Omit")!.Value);
     }
@@ -54,7 +54,7 @@ public sealed class XmlMappingOperationTests
     [InlineData("<Input><Value>a</Value><Value>b</Value></Input>")]
     [InlineData("<Input><Value><Child/></Value></Input>")]
     public void Operations_DoNotHideScalarContractFailures(string input)
-        => Assert.Throws<ArgumentException>(() => Engine(new() { SourcePath = "/Input/Value", TargetPath = "Value", Operations = [new()] }).Transform(input));
+        => Assert.Throws<ArgumentException>(() => Engine(new() { SourcePath = "/Input/Value", TargetPath = "Value", Operations = [new()] }).Transform(input, TestContext.Current.CancellationToken));
 
     [Theory]
     [InlineData("{\"kind\":\"Unknown\"}")]
@@ -74,11 +74,11 @@ public sealed class XmlMappingOperationTests
     {
         var operations = Enumerable.Repeat(new XmlStringOperation(), 16).ToArray();
         var field = new XmlFieldMappingDefinition { Constant = "a", TargetPath = "Value", Operations = operations };
-        Assert.Contains("a", Engine(field).Transform("<Input/>"));
+        Assert.Contains("a", Engine(field).Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => Engine(field with { Operations = [.. operations, new()] }));
         Assert.Throws<ArgumentException>(() => new XmlMappingEngine(XmlMappingTests.Json(new() { Fields = [field] })));
         Assert.Throws<ArgumentException>(() => Engine(field with { Operations = null! }));
-        Assert.Contains(new string('x', 4096), Engine(field with { Operations = [new() { Kind = XmlStringOperationKind.Prefix, Argument = new string('x', 4096) }] }).Transform("<Input/>"));
+        Assert.Contains(new string('x', 4096), Engine(field with { Operations = [new() { Kind = XmlStringOperationKind.Prefix, Argument = new string('x', 4096) }] }).Transform("<Input/>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => Engine(field with { Operations = [new() { Kind = XmlStringOperationKind.Prefix, Argument = new string('x', 4097) }] }));
     }
 
@@ -90,8 +90,8 @@ public sealed class XmlMappingOperationTests
         var step = new ModuleStepDefinition { Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = json } };
         var module = new XmlMappingRenderModule();
         var context = new FlowExecutionContext("test", "execution", DateTimeOffset.UtcNow);
-        var rendered = await module.RenderAsync(context, batch, step, default);
-        Assert.Equal(new XmlMappingEngine(json).Transform(batch.Payloads.Single().GetText()), rendered.Payloads.Single().GetText());
+        var rendered = await module.RenderAsync(context, batch, step, TestContext.Current.CancellationToken);
+        Assert.Equal(new XmlMappingEngine(json).Transform(batch.Payloads.Single().GetText(), cancellationToken: TestContext.Current.CancellationToken), rendered.Payloads.Single().GetText());
         Assert.Contains("ABC", rendered.Payloads.Single().GetText());
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();

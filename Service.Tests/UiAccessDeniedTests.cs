@@ -43,21 +43,21 @@ public sealed class UiAccessDeniedTests
         });
         app.MapGet("/", () => "Administrator workspace").RequireAuthorization("MulseAdmin");
         app.MapGet("/not-found", () => "Not found").RequireAuthorization("MulseAdmin");
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() };
             using var client = new HttpClient(handler) { BaseAddress = new Uri(address) };
-            using var anonymous = await client.GetAsync("/");
+            using var anonymous = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.Redirect, anonymous.StatusCode);
 
-            using var signIn = await client.GetAsync("/test-signin");
+            using var signIn = await client.GetAsync("/test-signin", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.OK, signIn.StatusCode);
-            using var response = await client.GetAsync("/");
+            using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
             Assert.Equal(expectedStatus, response.StatusCode);
             Assert.Null(response.Headers.Location);
-            var body = await response.Content.ReadAsStringAsync();
+            var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             if (expectedStatus == HttpStatusCode.Forbidden)
             {
                 Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
@@ -75,7 +75,7 @@ public sealed class UiAccessDeniedTests
         }
         finally
         {
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 }

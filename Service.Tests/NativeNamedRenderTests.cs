@@ -50,7 +50,7 @@ public sealed class NativeNamedRenderTests
             await Run(Store(), clock, renderer, flow, first, input);
             Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
             Assert.Equal(new[] { "second.xml", "first.xml", "second.xml" }, Assert.Single(renderer.Inputs).Payloads.Select(payload => payload.Name));
-            var saved = Assert.Single(await Store().GetAllAsync("named-render", default));
+            var saved = Assert.Single(await Store().GetAllAsync("named-render", TestContext.Current.CancellationToken));
             Assert.Equal("first.xml", Assert.Single(saved.Payloads).Name);
             Assert.Equal("mapped.xml", Assert.Single(saved.Native!.State.Messages["mapped"]).Name);
             Assert.Equal("upper", Assert.Single(saved.Native.State.Messages["first"]).Metadata["Case"]);
@@ -86,10 +86,10 @@ public sealed class NativeNamedRenderTests
         var input = new IntegrationBatch([Input().Payloads[0] with { Content = BinaryData.FromString("<first><Id>42</Id></first>") }]);
         var store = new InMemoryFlowOrchestrationStateStore(); var clock = new Clock();
         var module = new NativeControlFlowAugmentModule(new Renderer(), invoker, store, clock);
-        await module.AugmentAsync(Context(clock), input, Step(flow), default);
+        await module.AugmentAsync(Context(clock), input, Step(flow), TestContext.Current.CancellationToken);
         clock.Now += TimeSpan.FromSeconds(1);
         var resumed = Context(clock, store.Checkpoints.Single());
-        var working = await module.AugmentAsync(resumed, IntegrationBatch.Empty, Step(flow), default);
+        var working = await module.AugmentAsync(resumed, IntegrationBatch.Empty, Step(flow), TestContext.Current.CancellationToken);
         Assert.Equal(input.Payloads[0].GetText(), Assert.Single(working.Payloads).GetText());
         var response = Assert.Single(resumed.CapturedResponses); var result = System.Xml.Linq.XDocument.Parse(response.GetText()).Root!;
         Assert.Equal("42", result.Element("Id")!.Value); Assert.Equal("2", result.Element("Count")!.Value);
@@ -157,18 +157,18 @@ public sealed class NativeNamedRenderTests
     {
         var store = new OutcomeStore(committed); var clock = new Clock(); var renderer = new Renderer(); var flow = Flow(Render("first", "second"));
         await Assert.ThrowsAsync<NativePersistenceException>(() => Run(store, clock, renderer, flow, Context(clock), Input()));
-        var saved = Assert.Single(await store.GetAllAsync("named-render", default));
+        var saved = Assert.Single(await store.GetAllAsync("named-render", TestContext.Current.CancellationToken));
         if (!committed)
         {
             Assert.False(saved.Native!.State.Messages.ContainsKey("mapped"));
             await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Run(store, clock, renderer, flow, Context(clock, saved), IntegrationBatch.Empty));
-            await new NativeDurableRecovery(store, clock).ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified persisted output", Output(), default);
+            await new NativeDurableRecovery(store, clock).ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified persisted output", Output(), TestContext.Current.CancellationToken);
         }
         else Assert.Equal("<mapped/>", saved.Native!.State.Messages["mapped"].Single().Restore().GetText());
-        saved = Assert.Single(await store.GetAllAsync("named-render", default));
+        saved = Assert.Single(await store.GetAllAsync("named-render", TestContext.Current.CancellationToken));
         await Run(store, clock, renderer, flow, Context(clock, saved), IntegrationBatch.Empty);
         clock.Now += TimeSpan.FromSeconds(1);
-        saved = Assert.Single(await store.GetAllAsync("named-render", default));
+        saved = Assert.Single(await store.GetAllAsync("named-render", TestContext.Current.CancellationToken));
         var resumed = Context(clock, saved); await Run(store, clock, renderer, flow, resumed, IntegrationBatch.Empty);
         Assert.Equal("<mapped/>", Assert.Single(resumed.CapturedResponses).GetText()); Assert.Single(renderer.Inputs);
     }
@@ -181,9 +181,9 @@ public sealed class NativeNamedRenderTests
         await Assert.ThrowsAsync<NativeAmbiguousEffectException>(() => Run(store, clock, renderer, flow, Context(clock), Input()));
         var saved = store.Checkpoints.Single(); var recovery = new NativeDurableRecovery(store, clock);
         var before = JsonSerializer.Serialize(saved, Json);
-        await Assert.ThrowsAsync<ArgumentException>(() => recovery.ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified output", IntegrationBatch.Empty, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => recovery.ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified output", IntegrationBatch.Empty, TestContext.Current.CancellationToken));
         Assert.Equal(before, JsonSerializer.Serialize(store.Checkpoints.Single(), Json));
-        await recovery.ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified output", Output(), default);
+        await recovery.ConfirmCommittedAsync(saved.FlowId, saved.CorrelationKey, flow, "map", "synthetic verified output", Output(), TestContext.Current.CancellationToken);
         var reconciled = store.Checkpoints.Single();
         Assert.Equal("<first/>", reconciled.Payloads.Single().Restore().GetText());
         Assert.Equal("<mapped/>", reconciled.Native!.State.Messages["mapped"].Single().Restore().GetText());

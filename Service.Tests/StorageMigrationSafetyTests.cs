@@ -12,21 +12,21 @@ public sealed class StorageMigrationSafetyTests
     {
         using var source = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
         using var target = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
-        await source.Store().SetMaintenanceAsync(true, default);
+        await source.Store().SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         target.Store();
-        using (var context = target.Factory.CreateDbContext()) await context.Database.EnsureDeletedAsync();
+        using (var context = target.Factory.CreateDbContext()) await context.Database.EnsureDeletedAsync(TestContext.Current.CancellationToken);
         var database = Open(source);
         using var guard = new Guard();
         var id = Guid.NewGuid();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default));
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, true, false, null, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken));
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, true, false, null, TestContext.Current.CancellationToken);
         using (var context = target.Factory.CreateDbContext())
         {
             Assert.Empty(context.Workspaces);
             Assert.Equal(5, context.Database.GetAppliedMigrations().Count());
         }
         Assert.False(database.IsMigrationSourceSealed);
-        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default)).Completed);
+        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken)).Completed);
     }
 
     [Fact]
@@ -34,14 +34,14 @@ public sealed class StorageMigrationSafetyTests
     {
         using var source = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
         using var target = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
-        await source.Store().SetMaintenanceAsync(true, default);
+        await source.Store().SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         target.Store();
         using var old = target.Factory.CreateDbContext();
         var previous = old.Database.GetAppliedMigrations().ToArray()[^2];
-        await old.GetService<IMigrator>().MigrateAsync(previous);
+        await old.GetService<IMigrator>().MigrateAsync(previous, TestContext.Current.CancellationToken);
         var database = Open(source);
         using var guard = new Guard();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, Guid.NewGuid(), Fingerprint, true, false, null, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.TransferAsync(target.Factory, guard, Guid.NewGuid(), Fingerprint, true, false, null, TestContext.Current.CancellationToken));
         Assert.Equal(4, old.Database.GetAppliedMigrations().Count());
         Assert.False(database.IsMigrationSourceSealed);
     }
@@ -53,23 +53,23 @@ public sealed class StorageMigrationSafetyTests
         using var source = new WorkspacePersistenceTests.DatabaseFixture(provider);
         using var target = new WorkspacePersistenceTests.DatabaseFixture(provider);
         var store = source.Store();
-        await store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "run", StageId = "parse:source" }, default);
-        await store.SetMaintenanceAsync(true, default);
+        await store.UpsertRetryStateAsync(new() { FlowId = "orders", ExecutionId = "run", StageId = "parse:source" }, TestContext.Current.CancellationToken);
+        await store.SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         target.Store();
-        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync();
+        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync(cancellationToken: TestContext.Current.CancellationToken);
         var database = Open(source);
         using var guard = new Guard();
         var id = Guid.NewGuid();
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         target.Failure.OnRetryWrite = () => throw new IOException("Simulated target insertion failure before commit.");
-        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default));
+        await Assert.ThrowsAsync<IOException>(() => database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken));
         using var after = target.Factory.CreateDbContext();
         Assert.Empty(after.Workspaces);
         Assert.Empty(after.Retries);
         Assert.False(database.IsMigrationSourceSealed);
         Assert.True(source.Store().GetState().MaintenanceRequested);
         target.Failure.OnRetryWrite = null;
-        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default)).Completed);
+        Assert.True((await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken)).Completed);
     }
 
     [Fact]
@@ -77,21 +77,21 @@ public sealed class StorageMigrationSafetyTests
     {
         using var source = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
         using var target = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
-        await source.Store().SetMaintenanceAsync(true, default);
+        await source.Store().SetMaintenanceAsync(true, TestContext.Current.CancellationToken);
         target.Store();
-        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync();
+        using (var context = target.Factory.CreateDbContext()) await context.Workspaces.ExecuteDeleteAsync(cancellationToken: TestContext.Current.CancellationToken);
         var database = Open(source);
         await database.OperationsAsync(session =>
         {
             for (var index = 0; index < 405; index++)
                 session.Db.Messages.Add(new() { Id = Guid.NewGuid(), State = "Snapshot", Payload = System.Text.Encoding.UTF8.GetBytes("{\"index\":" + index + "}") });
             return Task.FromResult(true);
-        }, true, default);
+        }, true, TestContext.Current.CancellationToken);
         using var guard = new Guard();
         var id = Guid.NewGuid();
-        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, default);
+        var preview = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, false, null, TestContext.Current.CancellationToken);
         Assert.Equal(405, Assert.Single(preview.Tables, row => row.Table == "Messages").Rows);
-        var migrated = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, default);
+        var migrated = await database.TransferAsync(target.Factory, guard, id, Fingerprint, false, true, preview.SourceVersion, TestContext.Current.CancellationToken);
         Assert.Equal(preview.Tables, migrated.Tables);
         using var copied = target.Factory.CreateDbContext();
         Assert.Equal(405, copied.Messages.Count());

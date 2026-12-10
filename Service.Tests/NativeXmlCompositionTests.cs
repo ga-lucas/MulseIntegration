@@ -87,15 +87,15 @@ public sealed class NativeXmlCompositionTests : IDisposable
         body.Children.Insert(3, new() { Kind = NativeFlowNodeKind.Wait, DurationSeconds = 5 });
         var clock = new Clock(); var first = new FlowExecutionContext("compose", "first", clock.Now);
         const string input = "<r:Rules xmlns:r='urn:rules'><RootName>Envelope</RootName><RootNamespace>urn:configured</RootNamespace></r:Rules>";
-        await Module(Store(), clock).AugmentAsync(first, Input(input), Step(definition), default);
+        await Module(Store(), clock).AugmentAsync(first, Input(input), Step(definition), TestContext.Current.CancellationToken);
         Assert.Equal(FlowExecutionDisposition.Suspended, first.Disposition);
-        var saved = Assert.Single(await Store().GetAllAsync("compose", default));
+        var saved = Assert.Single(await Store().GetAllAsync("compose", TestContext.Current.CancellationToken));
         Assert.Equal("1", saved.Native!.State.Variables["count"].Value);
         Assert.Equal(2, XDocument.Parse(saved.Native.State.Messages["document"].Single().Restore().GetText()).Root!.Elements().Count());
         clock.Now = clock.Now.AddSeconds(5);
         var resumed = new FlowExecutionContext("compose", "resumed", clock.Now);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
-        await Module(Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, Step(definition), default);
+        await Module(Store(), clock).AugmentAsync(resumed, IntegrationBatch.Empty, Step(definition), TestContext.Current.CancellationToken);
         var response = Assert.Single(resumed.CapturedResponses);
         var output = XDocument.Parse(response.GetText());
         Assert.Equal(XName.Get("Envelope", "urn:configured"), output.Root!.Name);
@@ -105,7 +105,7 @@ public sealed class NativeXmlCompositionTests : IDisposable
         Assert.Contains(output.Root.Element("Record")!.Nodes(), node => node is XComment);
         Assert.Contains(output.Root.Element("Record")!.Nodes(), node => node is XProcessingInstruction);
         Assert.Empty(response.Metadata);
-        saved = Assert.Single(await Store().GetAllAsync("compose", default));
+        saved = Assert.Single(await Store().GetAllAsync("compose", TestContext.Current.CancellationToken));
         Assert.Equal("2", saved.Native!.State.Variables["count"].Value);
         Assert.Equal(2, XDocument.Parse(saved.Native.State.Messages["before"].Single().Restore().GetText()).Root!.Elements().Count());
         Assert.Equal(input, saved.Native.State.Messages["rules"].Single().Restore().GetText());
@@ -167,8 +167,8 @@ public sealed class NativeXmlCompositionTests : IDisposable
     {
         var store = new InMemoryFlowOrchestrationStateStore();
         var flow = Flow(new() { Kind = NativeFlowNodeKind.Receive, MessageName = "request", Channel = "input" }, Root(), Create("part", source), Append());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), default));
-        var saved = Assert.Single(await store.GetAllAsync("compose", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), TestContext.Current.CancellationToken));
+        var saved = Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
         Assert.Equal("Faulted", saved.Native!.State.Status);
         Assert.Empty(XDocument.Parse(saved.Native.State.Messages["batch"].Single().Restore().GetText()).Root!.Elements());
         var persisted = saved.Native.State.Messages["part"].Single().Restore().GetText();
@@ -186,8 +186,8 @@ public sealed class NativeXmlCompositionTests : IDisposable
     {
         var store = new InMemoryFlowOrchestrationStateStore();
         var flow = Flow(new() { Kind = NativeFlowNodeKind.Receive, MessageName = "request", Channel = "input" }, Create("batch", "<original/>"), Root(local: name));
-        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), default));
-        Assert.Equal("<original/>", Assert.Single(await store.GetAllAsync("compose", default)).Native!.State.Messages["batch"].Single().Restore().GetText());
+        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), TestContext.Current.CancellationToken));
+        Assert.Equal("<original/>", Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken)).Native!.State.Messages["batch"].Single().Restore().GetText());
     }
 
     [Fact]
@@ -195,8 +195,8 @@ public sealed class NativeXmlCompositionTests : IDisposable
     {
         var store = new InMemoryFlowOrchestrationStateStore();
         var flow = Flow(Root(), Create("part", "<part/>"), Append(), new() { Kind = NativeFlowNodeKind.Receive, MessageName = "request", Channel = "other" });
-        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), default));
-        Assert.Empty(await store.GetAllAsync("compose", default));
+        await Assert.ThrowsAsync<NativeUnmatchedMessageException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(flow), TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -272,23 +272,23 @@ public sealed class NativeXmlCompositionTests : IDisposable
         var flow = Flow(new() { Kind = NativeFlowNodeKind.Receive, MessageName = "batch", Channel = "input" }, new() { Kind = NativeFlowNodeKind.Receive, MessageName = "part", Channel = "input" }, Append(), new() { Kind = NativeFlowNodeKind.Reply, MessageName = "batch" });
         var store = new InMemoryFlowOrchestrationStateStore();
         var first = new FlowExecutionContext("compose", "first", DateTimeOffset.UtcNow);
-        await Module(store).AugmentAsync(first, Input(target), Step(flow), default);
-        var saved = Assert.Single(await store.GetAllAsync("compose", default));
+        await Module(store).AugmentAsync(first, Input(target), Step(flow), TestContext.Current.CancellationToken);
+        var saved = Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
         var resumed = new FlowExecutionContext("compose", "second", DateTimeOffset.UtcNow);
         resumed.SetOrchestrationInstance(saved.InstanceId, saved.CorrelationKey, saved.Bookmark, true);
         var payload = Input(source).Payloads.Single();
         var incoming = new IntegrationBatch([payload with { Metadata = new Dictionary<string, string>(payload.Metadata) { ["messageId"] = "two" } }]);
         if (exceed)
         {
-            await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(resumed, incoming, Step(flow), default));
-            saved = Assert.Single(await store.GetAllAsync("compose", default));
+            await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(resumed, incoming, Step(flow), TestContext.Current.CancellationToken));
+            saved = Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
             Assert.Equal("Faulted", saved.Native!.State.Status);
             Assert.Equal(target, saved.Native.State.Messages["batch"].Single().Restore().GetText());
             Assert.Empty(resumed.CapturedResponses);
         }
         else
         {
-            await Module(store).AugmentAsync(resumed, incoming, Step(flow), default);
+            await Module(store).AugmentAsync(resumed, incoming, Step(flow), TestContext.Current.CancellationToken);
             var response = Assert.Single(resumed.CapturedResponses);
             Assert.Equal("one", response.Metadata["messageId"]);
             Assert.Equal("input.xml", response.Name); Assert.Equal("application/xml", response.ContentType);
@@ -296,7 +296,7 @@ public sealed class NativeXmlCompositionTests : IDisposable
             if (limit == "Nodes") Assert.Equal(49998, XDocument.Parse(response.GetText()).Descendants().Count());
             if (limit == "Depth") Assert.Equal(65, XDocument.Parse(response.GetText()).Descendants().Count());
         }
-        saved = Assert.Single(await store.GetAllAsync("compose", default));
+        saved = Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
         Assert.Equal(source, saved.Native!.State.Messages["part"].Single().Restore().GetText());
     }
 
@@ -309,11 +309,11 @@ public sealed class NativeXmlCompositionTests : IDisposable
         var flow = Flow(Root(local: new string('r', nameLength), ns: "urn:" + new string('n', namespaceLength - 4)));
         var store = new InMemoryFlowOrchestrationStateStore();
         var context = new FlowExecutionContext("compose", "run", DateTimeOffset.UtcNow);
-        if (invalid) await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(context, Input(), Step(flow), default));
+        if (invalid) await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(context, Input(), Step(flow), TestContext.Current.CancellationToken));
         else
         {
-            await Module(store).AugmentAsync(context, Input(), Step(flow), default);
-            var saved = Assert.Single(await store.GetAllAsync("compose", default));
+            await Module(store).AugmentAsync(context, Input(), Step(flow), TestContext.Current.CancellationToken);
+            var saved = Assert.Single(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
             var root = XDocument.Parse(saved.Native!.State.Messages["batch"].Single().Restore().GetText()).Root!;
             Assert.Equal(nameLength, root.Name.LocalName.Length); Assert.Equal(namespaceLength, root.Name.NamespaceName.Length);
         }
@@ -325,18 +325,18 @@ public sealed class NativeXmlCompositionTests : IDisposable
     public async Task ReservedRootNamespacesFailExplicitly(string ns)
     {
         var store = new InMemoryFlowOrchestrationStateStore();
-        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(Root(ns: ns))), default));
-        Assert.Empty(await store.GetAllAsync("compose", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(Root(ns: ns))), TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task NonStringRootExpressionAndUninitializedAppendSourceNeverDefaultOrCoerce()
     {
         var store = new InMemoryFlowOrchestrationStateStore(); var root = Root(); root.Expression = new() { Literal = NativeScalar.From(1) };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(root)), default));
-        Assert.Empty(await store.GetAllAsync("compose", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(Root(), Append())), default));
-        Assert.Empty(await store.GetAllAsync("compose", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(root)), TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Module(store).AugmentAsync(new("compose", "run", DateTimeOffset.UtcNow), Input(), Step(Flow(Root(), Append())), TestContext.Current.CancellationToken));
+        Assert.Empty(await store.GetAllAsync("compose", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -345,7 +345,7 @@ public sealed class NativeXmlCompositionTests : IDisposable
         var store = new InMemoryFlowOrchestrationStateStore();
         var flow = Flow(Create("batch", "<Batch><Item/></Batch>"), Append("batch"), new() { Kind = NativeFlowNodeKind.Reply, MessageName = "batch" });
         var context = new FlowExecutionContext("compose", "run", DateTimeOffset.UtcNow);
-        await Module(store).AugmentAsync(context, Input(), Step(flow), default);
+        await Module(store).AugmentAsync(context, Input(), Step(flow), TestContext.Current.CancellationToken);
         var output = XDocument.Parse(Assert.Single(context.CapturedResponses).GetText());
         Assert.Equal(4, output.Descendants().Count());
         Assert.Single(output.Root!.Elements("Batch")); Assert.Single(output.Root.Element("Batch")!.Elements("Item"));
@@ -359,7 +359,7 @@ public sealed class NativeXmlCompositionTests : IDisposable
             new() { Kind = NativeFlowNodeKind.SetMessageValue, Target = new() { Kind = NativeMessageFactKind.XmlString, MessageName = "batch", Steps = [new() { Name = "Batch" }, new() { Name = "Value" }] }, Expression = Text("updated") },
             Create("part", "<Part/>"), Append(), new() { Kind = NativeFlowNodeKind.Reply, MessageName = "batch" });
         var context = new FlowExecutionContext("compose", "run", DateTimeOffset.UtcNow);
-        await Module(store).AugmentAsync(context, Input(), Step(flow), default);
+        await Module(store).AugmentAsync(context, Input(), Step(flow), TestContext.Current.CancellationToken);
         var payload = Assert.Single(context.CapturedResponses);
         using var stream = payload.Content.ToStream();
         var output = XDocument.Load(stream);

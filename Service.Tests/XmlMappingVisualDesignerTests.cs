@@ -124,7 +124,7 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal(2, map.Fields.Count);
         Assert.Equal("Omit", map.Fields[1].MissingValueBehavior);
         Assert.Equal(2, map.Version);
-        var output = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Order xmlns='urn:source'><Id>value</Id></Order>"));
+        var output = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Order xmlns='urn:source'><Id>value</Id></Order>", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("value", output.Root!.Element("Number")!.Value);
         Assert.Null(output.Root.Element("Text"));
         var overlap = Select(target, "/Result/Number") with { Field = new("/n1:Result/Number/Child", "/Result/Number/Child", true, true, false, false, null) };
@@ -173,7 +173,7 @@ public sealed class XmlMappingVisualDesignerTests
         Set(visual, "ApiClient", new MulseApiClient(http));
         Set(visual, "Map", new XmlMappingViewModel { SourceSchemas = [NativeMapImportTests.SourceXsd] });
         var oldRequest = (Task)Invoke(visual, "OnParametersSetAsync")!;
-        await handler.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Set(visual, "Map", new XmlMappingViewModel { SourceSchemas = [NativeMapImportTests.TargetXsd] });
         await (Task)Invoke(visual, "OnParametersSetAsync")!;
         handler.ReleaseFirst.SetResult(true);

@@ -51,12 +51,12 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
     {
         var protector = new FailingProtector();
         var store = CreateStore(protector: protector);
-        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "Original" }, default);
-        await store.UpsertRetryStateAsync(new() { FlowId = "flow-a", ExecutionId = "e1", StageId = "augment:0", AttemptsMade = 1 }, default);
-        await store.UpsertRetryStateAsync(new() { FlowId = "flow-a", ExecutionId = "e1", StageId = "augment:1", AttemptsMade = 1 }, default);
+        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "Original" }, TestContext.Current.CancellationToken);
+        await store.UpsertRetryStateAsync(new() { FlowId = "flow-a", ExecutionId = "e1", StageId = "augment:0", AttemptsMade = 1 }, TestContext.Current.CancellationToken);
+        await store.UpsertRetryStateAsync(new() { FlowId = "flow-a", ExecutionId = "e1", StageId = "augment:1", AttemptsMade = 1 }, TestContext.Current.CancellationToken);
         var original = System.Text.Json.JsonSerializer.Serialize(store.GetState());
         var path = Path.Combine(_tempDirectory, "mulse-runtime.json");
-        var originalBytes = await File.ReadAllBytesAsync(path);
+        var originalBytes = await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         protector.OnProtect = () =>
         {
@@ -79,11 +79,11 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
         else await Assert.ThrowsAsync<IOException>(Mutate);
         Assert.Equal(original, System.Text.Json.JsonSerializer.Serialize(store.GetState()));
         Assert.Equal(original, System.Text.Json.JsonSerializer.Serialize(CreateStore().GetState()));
-        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(path));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken));
         Assert.Empty(Directory.GetFiles(_tempDirectory, "*.tmp"));
 
         protector.OnProtect = null;
-        await store.SetConfigValueAsync("after-failure", "saved", default);
+        await store.SetConfigValueAsync("after-failure", "saved", TestContext.Current.CancellationToken);
         var reloaded = CreateStore().GetState();
         Assert.Equal("saved", reloaded.ConfigValues["after-failure"]);
         reloaded.ConfigValues.Clear();

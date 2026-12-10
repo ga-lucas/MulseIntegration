@@ -58,23 +58,23 @@ public sealed class FlowRecoveryTests : IDisposable
             }));
         var flow = Pipeline();
         var store = Store();
-        await store.SetConfigValueAsync("target", "original-destination", default);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(flow, catalog, store).ExecuteAsync(flow.Id, default)).Outcome);
+        await store.SetConfigValueAsync("target", "original-destination", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await Runtime(flow, catalog, store).ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         var pending = Assert.Single(Store().GetState().PendingRetries);
         Assert.Equal("original-destination", pending.PipelineSnapshot!.Deliveries[0].Delivers[0].Deliver.Settings["target"]);
 
         flow.Deliveries.Clear();
         flow.Deliveries.Add(new() { Render = new() { Module = "missing-edited-render" }, Delivers = [] });
         flow.Fetches.Clear();
-        await store.DeleteConfigValueAsync("target", default);
+        await store.DeleteConfigValueAsync("target", TestContext.Current.CancellationToken);
         var restartedStore = Store();
         var restarted = Runtime(flow, catalog, restartedStore);
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await restarted.ResumeRetryAsync(pending, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await restarted.ResumeRetryAsync(pending, TestContext.Current.CancellationToken))!.Outcome);
         pending = Assert.Single(Store().GetState().PendingRetries);
         Assert.Equal(2, pending.AttemptsMade);
         Assert.Equal(3, pending.PipelineSnapshot!.Retry!.MaxAttempts);
         Assert.Equal("render", pending.PipelineSnapshot.Deliveries[0].Render.Module);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, Store()).ResumeRetryAsync(pending, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, Store()).ResumeRetryAsync(pending, TestContext.Current.CancellationToken))!.Outcome);
 
         Assert.Equal(new[] { "original-destination", "original-destination", "original-destination" }, targets);
         Assert.Equal("original", Assert.Single(Assert.Single(delivered).Payloads).GetText());
@@ -94,14 +94,14 @@ public sealed class FlowRecoveryTests : IDisposable
             .AddDeliver(DelegateModuleFactory.Deliver("deliver", delivered));
         var flow = Pipeline();
         var store = Store();
-        await store.SetConfigValueAsync("target", "destination", default);
-        await Runtime(flow, catalog, store).ExecuteAsync(flow.Id, default);
+        await store.SetConfigValueAsync("target", "destination", TestContext.Current.CancellationToken);
+        await Runtime(flow, catalog, store).ExecuteAsync(flow.Id, TestContext.Current.CancellationToken);
         var pending = Assert.Single(Store().GetState().PendingRetries);
         Assert.Empty(pending.SourceReceipts);
-        Assert.Null(await Runtime(FlowMappings.WithEnabled(flow, false), catalog, Store()).ResumeRetryAsync(pending, default));
+        Assert.Null(await Runtime(FlowMappings.WithEnabled(flow, false), catalog, Store()).ResumeRetryAsync(pending, TestContext.Current.CancellationToken));
         Assert.Equal(pending.ExecutionId, Assert.Single(Store().GetState().PendingRetries).ExecutionId);
         Assert.Empty(delivered);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, Store()).ResumeRetryAsync(pending, default))!.Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await Runtime(flow, catalog, Store()).ResumeRetryAsync(pending, TestContext.Current.CancellationToken))!.Outcome);
         Assert.Single(delivered);
         Assert.Empty(Store().GetState().PendingRetries);
     }
@@ -117,9 +117,9 @@ public sealed class FlowRecoveryTests : IDisposable
             PipelineSnapshot = mismatched ? new() { Id = "another-flow" } : null
         };
         var store = Store();
-        await store.UpsertRetryStateAsync(pending, default);
+        await store.UpsertRetryStateAsync(pending, TestContext.Current.CancellationToken);
         var runtime = Runtime(Pipeline(), new FakeExecutableModuleCatalog(), store);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ResumeRetryAsync(pending, default));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ResumeRetryAsync(pending, TestContext.Current.CancellationToken));
         Assert.Contains(mismatched ? "does not match" : "legacy processing retry", error.Message);
         Assert.Equal("old", Assert.Single(Store().GetState().PendingRetries).ExecutionId);
     }
@@ -152,7 +152,7 @@ public sealed class FlowRecoveryTests : IDisposable
                 new FlowOrchestrationStateStore(store), clock, new DeliverModuleInvoker(provider)));
             return Runtime(flow, catalog, store, clock);
         }
-        Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
         var saved = Assert.Single(Store().GetState().OrchestrationCheckpoints);
         Assert.Equal(clock.Now.AddSeconds(10), saved.Native!.DeadlineUtc);
         Assert.Empty(delivered);
@@ -160,13 +160,13 @@ public sealed class FlowRecoveryTests : IDisposable
         var restarted = Restart();
         var observed = new ObservedRuntime(restarted);
         using var driver = new BatchDeadlineFlowService(observed, NullLogger<BatchDeadlineFlowService>.Instance);
-        await driver.StartAsync(default);
-        try { Assert.Equal(FlowExecutionOutcome.Completed, (await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5)))!.Outcome); }
-        finally { await driver.StopAsync(default); }
+        await driver.StartAsync(TestContext.Current.CancellationToken);
+        try { Assert.Equal(FlowExecutionOutcome.Completed, (await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken))!.Outcome); }
+        finally { await driver.StopAsync(TestContext.Current.CancellationToken); }
         Assert.Equal(1, fetches);
         Assert.Equal("original", Assert.Single(Assert.Single(delivered).Payloads).GetText());
         Assert.Empty(Store().GetState().OrchestrationCheckpoints);
-        Assert.Null(await restarted.ReleaseDueBatchAsync(flow.Id, default));
+        Assert.Null(await restarted.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Single(delivered);
     }
 

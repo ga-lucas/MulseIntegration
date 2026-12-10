@@ -271,12 +271,12 @@ public sealed class FlowReviewTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            using var response = await client.GetAsync("/api/assist/review/orders");
-            var text = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync("/api/assist/review/orders", TestContext.Current.CancellationToken);
+            var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
             Assert.True(response.IsSuccessStatusCode, text);
             Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -285,9 +285,9 @@ public sealed class FlowReviewTests
             Assert.Equal("orders", document.RootElement.GetProperty("flowId").GetString());
             Assert.Contains(document.RootElement.GetProperty("items").EnumerateArray(), item => item.GetProperty("code").GetString() == "plain-secret");
 
-            using var missing = await client.GetAsync("/api/assist/review/nope");
+            using var missing = await client.GetAsync("/api/assist/review/nope", TestContext.Current.CancellationToken);
             Assert.False(missing.IsSuccessStatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

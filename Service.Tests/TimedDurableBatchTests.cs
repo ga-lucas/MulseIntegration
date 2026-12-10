@@ -70,9 +70,9 @@ public sealed class TimedDurableBatchTests
         var source = new Source(); var catalog = Catalog(source, checkpoints, clock, []); var flow = Pipeline();
         flow.Augments[0].Settings[setting] = value;
         var definitions = new FlowDefinitionService(new FakeRuntimeConfigurationStore(new()), catalog);
-        await Assert.ThrowsAsync<ArgumentException>(() => definitions.CreateAsync(flow, default));
-        await definitions.CreateAsync(FlowMappings.WithEnabled(flow, false), default);
-        await Assert.ThrowsAsync<ArgumentException>(() => Runtime(flow, catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock).ExecuteAsync(flow.Id, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => definitions.CreateAsync(flow, TestContext.Current.CancellationToken));
+        await definitions.CreateAsync(FlowMappings.WithEnabled(flow, false), TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<ArgumentException>(() => Runtime(flow, catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock).ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Equal(0, source.Fetches); Assert.Empty(checkpoints.Checkpoints);
     }
 
@@ -89,23 +89,23 @@ public sealed class TimedDurableBatchTests
                 var disk = Disk(directory); var checkpoints = new FlowOrchestrationStateStore(disk);
                 return Runtime(flow, Catalog(source, checkpoints, clock, delivered), checkpoints, new FlowRetryStateStore(disk), clock);
             }
-            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Suspended, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             var deadline = Assert.Single(Disk(directory).GetState().OrchestrationCheckpoints).Batch!.DeadlineUtc;
             Assert.Equal(DateTimeOffset.Parse("2026-04-01T10:15:00Z", CultureInfo.InvariantCulture), deadline);
             clock.Now = clock.Now.AddMinutes(10);
-            await Restart().ExecuteAsync(flow.Id, default);
+            await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken);
             clock.Now = clock.Now.AddMinutes(10);
-            await Restart().ExecuteAsync(flow.Id, default);
+            await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken);
             Assert.Equal(deadline, Disk(directory).GetState().OrchestrationCheckpoints.Single(c => c.CorrelationKey == "A").Batch!.DeadlineUtc);
-            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default)); Assert.Empty(delivered); Assert.Empty(source.Outcomes);
+            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken)); Assert.Empty(delivered); Assert.Empty(source.Outcomes);
             clock.Now = deadline!.Value;
-            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ExecuteAsync(flow.Id, default)).Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ExecuteAsync(flow.Id, TestContext.Current.CancellationToken)).Outcome);
             Assert.Equal("a1|a2", Assert.Single(delivered[0].Payloads).GetText());
-            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, default))!.Outcome);
+            Assert.Equal(FlowExecutionOutcome.Completed, (await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken))!.Outcome);
             Assert.Equal("b1", Assert.Single(delivered[1].Payloads).GetText());
             Assert.Equal(3, source.Fetches); Assert.Equal(3, source.Outcomes.Count); Assert.All(source.Outcomes, outcome => Assert.True(outcome.Succeeded));
             Assert.Empty(Disk(directory).GetState().OrchestrationCheckpoints);
-            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, default)); Assert.Equal(2, delivered.Count);
+            Assert.Null(await Restart().ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken)); Assert.Equal(2, delivered.Count);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
@@ -118,13 +118,13 @@ public sealed class TimedDurableBatchTests
         var flow = Pipeline(retry: new() { MaxAttempts = 2, Delay = TimeSpan.Zero });
         var catalog = Catalog(source, checkpoints, clock, delivered).AddDeliver(DelegateModuleFactory.Deliver("destination", delivered, call => call == 1));
         var runtime = Runtime(flow, catalog, checkpoints, retries, clock);
-        await runtime.ExecuteAsync(flow.Id, default); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
-        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ReleaseDueBatchAsync(flow.Id, default))!.Outcome);
+        await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
+        Assert.Equal(FlowExecutionOutcome.Retrying, (await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken))!.Outcome);
         Assert.True(Assert.Single(checkpoints.Checkpoints).Batch!.Ready);
-        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default)); Assert.Equal(1, source.Fetches);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), default))!.Outcome);
+        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken)); Assert.Equal(1, source.Fetches);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ResumeRetryAsync(Assert.Single(retries.States), TestContext.Current.CancellationToken))!.Outcome);
         Assert.Single(delivered); Assert.Single(source.Outcomes); Assert.Empty(checkpoints.Checkpoints);
-        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
+        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -133,17 +133,17 @@ public sealed class TimedDurableBatchTests
         var clock = new Clock(); var source = new Source(new IntegrationBatch([Payload("one")])); var checkpoints = new InMemoryFlowOrchestrationStateStore();
         var delivered = new List<IntegrationBatch>(); var flow = Pipeline(); var catalog = Catalog(source, checkpoints, clock, delivered);
         var runtime = Runtime(flow, catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock);
-        await runtime.ExecuteAsync(flow.Id, default); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
+        await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
         var disabled = Runtime(FlowMappings.WithEnabled(flow, false), catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => disabled.ReleaseDueBatchAsync(flow.Id, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disabled.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Empty(delivered); Assert.Single(checkpoints.Checkpoints);
         var observed = new ObservedRuntime(runtime);
         using var driver = new BatchDeadlineFlowService(observed, NullLogger<BatchDeadlineFlowService>.Instance);
-        await driver.StartAsync(default);
-        try { Assert.Equal(FlowExecutionOutcome.Completed, (await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5)))!.Outcome); }
-        finally { await driver.StopAsync(default); }
+        await driver.StartAsync(TestContext.Current.CancellationToken);
+        try { Assert.Equal(FlowExecutionOutcome.Completed, (await observed.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken))!.Outcome); }
+        finally { await driver.StopAsync(TestContext.Current.CancellationToken); }
         Assert.Single(delivered); Assert.Empty(checkpoints.Checkpoints); Assert.Equal(1, source.Fetches);
-        var competing = await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, default), runtime.ReleaseDueBatchAsync(flow.Id, default));
+        var competing = await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken), runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.All(competing, Assert.Null); Assert.Single(delivered);
     }
 
@@ -152,9 +152,9 @@ public sealed class TimedDurableBatchTests
     {
         var clock = new Clock(); var source = new Source(new IntegrationBatch([Payload("one")])); var checkpoints = new InMemoryFlowOrchestrationStateStore();
         var delivered = new List<IntegrationBatch>(); var runtime = Runtime(Pipeline(1), Catalog(source, checkpoints, clock, delivered), checkpoints, new InMemoryFlowRetryStateStore(), clock);
-        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("timed", default)).Outcome);
+        Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("timed", TestContext.Current.CancellationToken)).Outcome);
         clock.Now = clock.Now.AddDays(1);
-        Assert.Null(await runtime.ReleaseDueBatchAsync("timed", default)); Assert.Single(delivered); Assert.Empty(checkpoints.Checkpoints);
+        Assert.Null(await runtime.ReleaseDueBatchAsync("timed", TestContext.Current.CancellationToken)); Assert.Single(delivered); Assert.Empty(checkpoints.Checkpoints);
     }
 
     [Fact]
@@ -163,17 +163,17 @@ public sealed class TimedDurableBatchTests
         var clock = new Clock(); var source = new Source(new IntegrationBatch([Payload("one")])); var checkpoints = new InMemoryFlowOrchestrationStateStore();
         var delivered = new List<IntegrationBatch>(); var flow = Pipeline(); var catalog = Catalog(source, checkpoints, clock, delivered);
         var runtime = Runtime(flow, catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock);
-        await runtime.ExecuteAsync(flow.Id, default); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
-        var results = await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, default), runtime.ReleaseDueBatchAsync(flow.Id, default));
+        await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
+        var results = await Task.WhenAll(runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken), runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Single(results, result => result is not null); Assert.Single(delivered); Assert.Equal(1, source.Fetches);
         source = new Source(new IntegrationBatch([Payload("two")]));
         catalog = Catalog(source, checkpoints, clock, delivered).AddDeliver(DelegateModuleFactory.Deliver("destination", failOnCall: _ => true));
         runtime = Runtime(flow, catalog, checkpoints, new InMemoryFlowRetryStateStore(), clock);
-        await runtime.ExecuteAsync(flow.Id, default); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
-        var failed = await runtime.ReleaseDueBatchAsync(flow.Id, default);
+        await runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken); clock.Now = Assert.Single(checkpoints.Checkpoints).Batch!.DeadlineUtc!.Value;
+        var failed = await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken);
         Assert.Contains("destination", failed!.Detail!); Assert.True(Assert.Single(checkpoints.Checkpoints).Batch!.Ready);
-        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, default));
+        Assert.Null(await runtime.ReleaseDueBatchAsync(flow.Id, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync(flow.Id, TestContext.Current.CancellationToken));
         Assert.Equal(1, source.Fetches); Assert.Single(delivered);
     }
 

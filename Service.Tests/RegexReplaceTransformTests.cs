@@ -14,7 +14,7 @@ public sealed class RegexReplaceTransformTests
     [Fact]
     public async Task ReplacementIsLiteral_AndDoesNotInterpretCaptureSyntax()
     {
-        var result = await new RegexReplaceTransformModule().InvokeAsync(Context, [JsonValue.Create("a12b")], Step("([0-9]+)", "$1"), default);
+        var result = await new RegexReplaceTransformModule().InvokeAsync(Context, [JsonValue.Create("a12b")], Step("([0-9]+)", "$1"), TestContext.Current.CancellationToken);
         Assert.Equal("a$1b", result!.GetValue<string>());
     }
 
@@ -23,13 +23,13 @@ public sealed class RegexReplaceTransformTests
     {
         var module = new RegexReplaceTransformModule();
         var atInputLimit = new string('a', 1000000);
-        var unchanged = await module.InvokeAsync(Context, [JsonValue.Create(atInputLimit)], Step("z"), default);
+        var unchanged = await module.InvokeAsync(Context, [JsonValue.Create(atInputLimit)], Step("z"), TestContext.Current.CancellationToken);
         Assert.Equal(atInputLimit, unchanged!.GetValue<string>());
         var atPatternLimit = new string('a', 4096);
         var atReplacementLimit = new string('b', 4096);
-        var replaced = await module.InvokeAsync(Context, [JsonValue.Create(atPatternLimit)], Step(atPatternLimit, atReplacementLimit), default);
+        var replaced = await module.InvokeAsync(Context, [JsonValue.Create(atPatternLimit)], Step(atPatternLimit, atReplacementLimit), TestContext.Current.CancellationToken);
         Assert.Equal(atReplacementLimit, replaced!.GetValue<string>());
-        var expanded = await module.InvokeAsync(Context, [JsonValue.Create(new string('a', 1000))], Step("a", new string('b', 4000)), default);
+        var expanded = await module.InvokeAsync(Context, [JsonValue.Create(new string('a', 1000))], Step("a", new string('b', 4000)), TestContext.Current.CancellationToken);
         Assert.Equal(4000000, expanded!.GetValue<string>().Length);
     }
 
@@ -43,7 +43,7 @@ public sealed class RegexReplaceTransformTests
         var input = limit == "input" ? new string('a', 1000001) : limit == "output" ? new string('a', 1001) : "a";
         var pattern = limit == "pattern" ? new string('a', 4097) : "a";
         var replacement = limit == "replacement" ? new string('b', 4097) : limit == "output" ? new string('b', 4000) : "";
-        await Assert.ThrowsAsync<ArgumentException>(() => new RegexReplaceTransformModule().InvokeAsync(Context, [JsonValue.Create(input)], Step(pattern, replacement), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => new RegexReplaceTransformModule().InvokeAsync(Context, [JsonValue.Create(input)], Step(pattern, replacement), TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -55,7 +55,7 @@ public sealed class RegexReplaceTransformTests
     public async Task InvalidInputShapesFailExplicitly(string input)
     {
         var inputs = JsonNode.Parse(input)!.AsArray().ToArray();
-        await Assert.ThrowsAsync<ArgumentException>(() => new RegexReplaceTransformModule().InvokeAsync(Context, inputs, Step("a"), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => new RegexReplaceTransformModule().InvokeAsync(Context, inputs, Step("a"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -64,6 +64,6 @@ public sealed class RegexReplaceTransformTests
         var module = new RegexReplaceTransformModule();
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => module.InvokeAsync(Context, [JsonValue.Create("a")], Step("a"), cancellation.Token));
-        await Assert.ThrowsAsync<System.Text.RegularExpressions.RegexParseException>(() => module.InvokeAsync(Context, [JsonValue.Create("a")], Step("["), default));
+        await Assert.ThrowsAsync<System.Text.RegularExpressions.RegexParseException>(() => module.InvokeAsync(Context, [JsonValue.Create("a")], Step("["), TestContext.Current.CancellationToken));
     }
 }

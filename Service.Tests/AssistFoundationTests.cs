@@ -238,39 +238,39 @@ public sealed class AssistFoundationTests
         await using var app = builder.Build();
         app.UseExceptionHandler();
         app.MapAssistEndpoints();
-        await app.StartAsync();
+        await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
 
-            Assert.Contains("ConfigAndSecrets", await client.GetStringAsync("/api/assist/surfaces"));
-            Assert.Contains("Deliver", await client.GetStringAsync("/api/assist/catalog/node-kinds"));
-            var glossary = await client.GetFromJsonAsync<JsonElement>("/api/assist/glossary?search=" + Uri.EscapeDataString(AssistGlossary.All[0].Term));
+            Assert.Contains("ConfigAndSecrets", await client.GetStringAsync("/api/assist/surfaces", TestContext.Current.CancellationToken));
+            Assert.Contains("Deliver", await client.GetStringAsync("/api/assist/catalog/node-kinds", TestContext.Current.CancellationToken));
+            var glossary = await client.GetFromJsonAsync<JsonElement>("/api/assist/glossary?search=" + Uri.EscapeDataString(AssistGlossary.All[0].Term), cancellationToken: TestContext.Current.CancellationToken);
             Assert.True(glossary.GetArrayLength() >= 1);
 
-            using var flow = await client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = FlowJson });
-            Assert.True(flow.IsSuccessStatusCode, await flow.Content.ReadAsStringAsync());
+            using var flow = await client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = FlowJson }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(flow.IsSuccessStatusCode, await flow.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             Assert.Equal("no-store", flow.Headers.CacheControl?.ToString());
-            Assert.DoesNotContain(Secret, await flow.Content.ReadAsStringAsync());
+            Assert.DoesNotContain(Secret, await flow.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 
-            using var node = await client.PostAsJsonAsync("/api/assist/explain/node", new { flowJson = FlowJson, nodeId = "d" });
+            using var node = await client.PostAsJsonAsync("/api/assist/explain/node", new { flowJson = FlowJson, nodeId = "d" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.True(node.IsSuccessStatusCode);
             Assert.Equal("no-store", node.Headers.CacheControl?.ToString());
 
-            using var missing = await client.PostAsJsonAsync("/api/assist/explain/node", new { flowJson = FlowJson, nodeId = "zzz" });
+            using var missing = await client.PostAsJsonAsync("/api/assist/explain/node", new { flowJson = FlowJson, nodeId = "zzz" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.NotFound, missing.StatusCode);
 
-            using var prompt = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "missing-mod", description = "Does a thing." });
-            Assert.True(prompt.IsSuccessStatusCode, await prompt.Content.ReadAsStringAsync());
+            using var prompt = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "missing-mod", description = "Does a thing." }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(prompt.IsSuccessStatusCode, await prompt.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             Assert.Equal("no-store", prompt.Headers.CacheControl?.ToString());
-            Assert.Contains("IDeliverModule", await prompt.Content.ReadAsStringAsync());
-            using var installed = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "sftp" });
+            Assert.Contains("IDeliverModule", await prompt.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            using var installed = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "sftp" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.Conflict, installed.StatusCode);
-            using var unused = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "nobody" });
+            using var unused = await client.PostAsJsonAsync("/api/assist/module-prompt", new { flowJson = FlowJson, moduleId = "nobody" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.NotFound, unused.StatusCode);
-            using var bad = await client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = "{oops" });
+            using var bad = await client.PostAsJsonAsync("/api/assist/explain/flow", new { flowJson = "{oops" }, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, bad.StatusCode);
         }
-        finally { await app.StopAsync(); }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 }

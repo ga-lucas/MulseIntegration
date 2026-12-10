@@ -32,7 +32,7 @@ public sealed class XmlRuleMetadataTests
     {
         var first = Payload("A"); var second = Payload("B");
         var context = new FlowExecutionContext("policy-map", "test", DateTimeOffset.UtcNow);
-        var selected = await new XmlRulesAugmentModule().AugmentAsync(context, new([first, second]), Step(), default);
+        var selected = await new XmlRulesAugmentModule().AugmentAsync(context, new([first, second]), Step(), TestContext.Current.CancellationToken);
         Assert.Same(first.Content, selected.Payloads[0].Content);
         Assert.Equal(first.ContentType, selected.Payloads[0].ContentType);
         Assert.Equal("map-A", selected.Payloads[0].Metadata["rules.MapName"]);
@@ -58,7 +58,7 @@ public sealed class XmlRuleMetadataTests
         var result = await dispatch.RenderAsync(context, selected, new() { Settings = new()
         {
             ["metadataKey"] = "rules.MapName", ["casesJson"] = JsonSerializer.Serialize(cases, Options)
-        } }, default);
+        } }, TestContext.Current.CancellationToken);
         Assert.Equal(new[] { "A", "B" }, result.Payloads.Select(payload => XDocument.Parse(payload.GetText()).Root!.Element("Client")!.Value));
         Assert.All(result.Payloads, payload => Assert.Equal("42", XDocument.Parse(payload.GetText()).Root!.Element("Id")!.Value));
     }
@@ -78,7 +78,7 @@ public sealed class XmlRuleMetadataTests
         if (scenario == "case-collision") policy.Rules[0].Assignments.Add(new() { Name = "mapname", Value = "other" });
         if (scenario == "conflict") policy.Rules.Add(new() { Name = "Collision", Conditions = policy.Rules[0].Conditions, Assignments = [new() { Name = "MapName", Value = "different" }] });
         var original = payload.GetText();
-        await Assert.ThrowsAsync<ArgumentException>(() => new XmlRulesAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([payload]), Step(policy), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => new XmlRulesAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([payload]), Step(policy), TestContext.Current.CancellationToken));
         Assert.Equal(original, payload.GetText());
         Assert.False(payload.Metadata.ContainsKey("rules.MapName"));
     }
@@ -92,7 +92,7 @@ public sealed class XmlRuleMetadataTests
         step.Settings["sourceId"] = "orders";
         var ignored = Payload("Unknown");
         var matching = Payload("A") with { Metadata = new Dictionary<string, string> { ["sourceId"] = "orders", ["rules.GroupID"] = "A" } };
-        var output = await new XmlRulesAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([ignored, matching]), step, default);
+        var output = await new XmlRulesAugmentModule().AugmentAsync(new("test", "test", DateTimeOffset.UtcNow), new([ignored, matching]), step, TestContext.Current.CancellationToken);
         Assert.Same(ignored, output.Payloads[0]);
         Assert.Equal("map-A", output.Payloads[1].Metadata["rules.MapName"]);
     }

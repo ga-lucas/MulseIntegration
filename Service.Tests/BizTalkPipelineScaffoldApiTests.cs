@@ -47,13 +47,13 @@ public sealed class BizTalkPipelineScaffoldApiTests
             await using var app = builder.Build();
             app.UseExceptionHandler();
             app.MapBizTalkMigrationEndpoints();
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             try
             {
                 var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
                 using var http = new HttpClient { BaseAddress = new Uri(address) };
                 var client = new MulseApiClient(http);
-                var analysis = await client.AnalyzeBizTalkSolutionAsync(new(project), default);
+                var analysis = await client.AnalyzeBizTalkSolutionAsync(new(project), TestContext.Current.CancellationToken);
                 var candidate = Assert.Single(analysis.FlowCandidates);
                 Assert.Equal(2, candidate.ScaffoldedModules.Count);
                 Assert.Equal(2, candidate.ScaffoldedModules.Select(module => module.ModuleId).Distinct().Count());
@@ -62,25 +62,25 @@ public sealed class BizTalkPipelineScaffoldApiTests
                 var request = new CreateImportedBizTalkFlowRequestViewModel(project, candidate.SuggestedFlowId);
                 foreach (var module in candidate.ScaffoldedModules)
                 {
-                    var download = await client.DownloadBizTalkScaffoldedModuleAsync(module.ModuleId, request, default);
+                    var download = await client.DownloadBizTalkScaffoldedModuleAsync(module.ModuleId, request, TestContext.Current.CancellationToken);
                     Assert.Equal(module.FileName, download.FileName);
                     Assert.Equal(module.SourceCode, Encoding.UTF8.GetString(download.Content));
                     Assert.DoesNotContain("DO_NOT_COPY_VALUE", module.SourceCode);
                     Assert.Contains("throw new NotSupportedException", module.SourceCode);
                 }
-                var zip = await client.DownloadBizTalkScaffoldedModulesAsync(request, default);
+                var zip = await client.DownloadBizTalkScaffoldedModulesAsync(request, TestContext.Current.CancellationToken);
                 using var stream = new MemoryStream(zip.Content);
                 using var archive = new ZipArchive(stream);
                 Assert.Equal(2, archive.Entries.Count);
                 foreach (var entry in archive.Entries)
                 {
                     using var reader = new StreamReader(entry.Open());
-                    Assert.Equal(candidate.ScaffoldedModules.Single(module => module.FileName == entry.FullName).SourceCode, await reader.ReadToEndAsync());
+                    Assert.Equal(candidate.ScaffoldedModules.Single(module => module.FileName == entry.FullName).SourceCode, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
                 }
-                var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => client.DownloadBizTalkScaffoldedModuleAsync("missing-module", request, default));
+                var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => client.DownloadBizTalkScaffoldedModuleAsync("missing-module", request, TestContext.Current.CancellationToken));
                 Assert.Contains("no scaffolded module", unknown.Message);
             }
-            finally { await app.StopAsync(); }
+            finally { await app.StopAsync(TestContext.Current.CancellationToken); }
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
