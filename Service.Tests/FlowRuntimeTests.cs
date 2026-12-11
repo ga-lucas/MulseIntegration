@@ -99,9 +99,14 @@ public sealed class FlowRuntimeTests
         var catalog = new FakeExecutableModuleCatalog()
             .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch()))
             .AddParse(DelegateModuleFactory.PassthroughParse(module))
-            .AddRender(DelegateModuleFactory.PassthroughRender("fake-render"))
+            .AddRender(DelegateModuleFactory.PassthroughRender("json-render"))
             .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
         var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Deliveries[0] = new DeliveryRouteDefinition
+        {
+            Render = new ModuleStepDefinition { Module = "json-render" },
+            Delivers = pipeline.Deliveries[0].Delivers
+        };
         pipeline.Parses[0] = new ParseNodeDefinition
         {
             Id = "primary",
@@ -115,8 +120,8 @@ public sealed class FlowRuntimeTests
 
         Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
         Assert.Equal("flow-1", isolated.FlowId);
-        Assert.Equal("parse:primary", isolated.StageId);
-        Assert.Equal("isolated.json", Assert.Single(Assert.Single(delivered).Payloads).Name);
+        Assert.Contains("parse:primary", isolated.StageIds);
+        Assert.Equal("isolated-render.json", Assert.Single(Assert.Single(delivered).Payloads).Name);
     }
 
     [Theory]
@@ -168,10 +173,16 @@ public sealed class FlowRuntimeTests
         var delivered = new List<IntegrationBatch>();
         var catalog = new FakeExecutableModuleCatalog()
             .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch()))
-            .AddParse(DelegateModuleFactory.PassthroughParse("fake-parse"))
+            .AddParse(DelegateModuleFactory.PassthroughParse("json-parse"))
             .AddRender(DelegateModuleFactory.PassthroughRender(module))
             .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
         var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Parses[0] = new ParseNodeDefinition
+        {
+            Id = "primary",
+            Parse = new ModuleStepDefinition { Module = "json-parse" },
+            FetchNodeIds = ["primary-fetch"]
+        };
         pipeline.Deliveries[0] = new DeliveryRouteDefinition
         {
             Render = new ModuleStepDefinition { Module = module },
@@ -748,12 +759,14 @@ public sealed class FlowRuntimeTests
     {
         public string? FlowId { get; private set; }
         public string? StageId { get; private set; }
+        public List<string> StageIds { get; } = [];
 
         public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, string stageId, ModuleStepDefinition step,
             IntegrationBatch batch, CancellationToken cancellationToken)
         {
             FlowId = context.FlowId;
             StageId = stageId;
+            StageIds.Add(stageId);
             return Task.FromResult(new IntegrationBatch([
                 new IntegrationPayload("isolated.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string>())]));
         }
@@ -763,6 +776,7 @@ public sealed class FlowRuntimeTests
         {
             FlowId = context.FlowId;
             StageId = stageId;
+            StageIds.Add(stageId);
             return Task.FromResult(new IntegrationBatch([
                 new IntegrationPayload("isolated-render.json", BinaryData.FromString("{}"), "application/json", new Dictionary<string, string>())]));
         }

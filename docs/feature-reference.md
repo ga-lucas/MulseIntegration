@@ -1692,12 +1692,16 @@ there is no automatic replay or in-process fallback. Fetch, augment, delivery, t
 still run in the Service process. This opt-in process boundary has no OS-enforced CPU/memory limits and is not a
 security sandbox; cross-platform deployment and full-flow recovery remain incomplete.
 
-The `flow-worker-gates` CI workflow exercises published framework-dependent workers on Windows and Linux, builds the
-Linux Dockerfile and checks that the worker is present in the image, and runs worker journal/fencing/recovery tests
-against SQLite, PostgreSQL and SQL Server on Linux. That provider coverage is not yet available on Windows; AppHost,
-self-contained and RID-specific publish paths remain unverified. JSON mode remains outside the fenced worker recovery
-prototype. The workflow is a gate, not evidence of a passing release by itself; isolated mode remains opt-in and must
-not become the default until every release gate in the isolation plan is green on both supported operating systems.
+The `flow-worker-gates` workflow defines framework-dependent and self-contained worker launch tests on Windows and Linux,
+builds the Linux Docker image, checks the packaged worker, starts the Service with isolated mode and its handshake/clean-stop
+startup probe enabled, and runs journal/fencing/recovery tests against SQLite, PostgreSQL and SQL Server on Linux. Locally,
+the Windows-host framework-dependent and self-contained worker gates and the provider/recovery tests against SQLite and
+temporary PostgreSQL 16/SQL Server 2022 containers passed; a local Linux-container startup probe also passed. These checks
+do not replace review of hosted Windows/Linux workflow results, which are still required before the matrix counts as release
+evidence. Windows-native database-server deployments, Compose/AppHost deployment and a real isolated flow inside the
+deployed container remain unverified. JSON mode remains outside the fenced worker recovery prototype. The workflow
+definition is not proof of a passing release; isolated mode remains opt-in and must not become the default until every release
+gate in the isolation plan is green on both supported operating systems.
 
 Built-in parser inspection in the flow designer uses the worker when isolation is enabled; unsupported parser previews
 fail closed instead of invoking plugin code in Service. Mapping-transform previews and package discovery, initialization,
