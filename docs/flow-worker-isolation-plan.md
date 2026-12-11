@@ -13,7 +13,7 @@ A process boundary is crash containment, **not** a security sandbox. Same-user c
 - **Implemented, limited production slice:** supervised per-flow worker processes; bounded IPC and streamed payload framing; restart/backoff, timeouts, held state, diagnostics and operator reconciliation; selected built-in parse/render stages; fail-closed routing for unsupported parser/render modules and worker-routed built-in parser inspection.
 - **Local Windows release evidence:** framework-dependent Service publish and the `WorkerProcessTests`, `WorkerSupervisorTests`, `FlowRuntimeTests`, `OperationalControlTests` and `ModulePackageLifecycleTests` release slices passed; self-contained `win-x64` publish and worker launch tests passed. The ten journal/fencing/recovery test classes passed on the Windows test host against SQLite and temporary PostgreSQL 16/SQL Server 2022 containers. These local runs do not substitute for hosted Linux CI.
 - **Container evidence:** the Linux container was locally built and became healthy after its startup probe launched and stopped the packaged worker. The workflow defines Windows/Linux framework-dependent and self-contained worker tests, a Linux container startup probe and Linux provider gates.
-- **Hosted CI:** [run 48816935442](https://github.com/ga-lucas/MulseIntegration/actions/runs/48816935442) passed at commit `bbdb4a2`: framework-dependent and self-contained worker launches on Windows and Linux, the Linux container startup probe, and Linux SQLite/PostgreSQL/SQL Server journal gates. The preceding run found and led to fixes for Linux broken-pipe recovery and a platform-specific package test. Manual dispatch requires the workflow on the default branch; branch pushes run it without a pull request.
+- **Hosted CI:** [run 48818220216](https://github.com/ga-lucas/MulseIntegration/actions/runs/48818220216) passed at commit `02ad19c`: framework-dependent and self-contained worker launches on Windows and Linux, the Linux container startup probe, and Linux SQLite/PostgreSQL/SQL Server journal gates. This evidence predates later local changes; the candidate being released must pass again. Manual dispatch requires the workflow on the default branch; branch pushes run it without a pull request.
 - **Experimental, not production execution:** fenced journal, assignment, retry and recovery prototypes. Production `FlowRuntime` does not use them for general worker-owned executions.
 - **Still in Service:** fetch, augment, delivery, triggers, external package discovery/initialization/reload/disposal, most module invocation, mapping-transform previews and most runtime operations. JSON mode has different process-local/durability behavior and no worker journal/recovery parity. Windows-native database-server deployments, Compose/AppHost paths, effective OS resource controls and a real isolated flow inside the deployed container are unverified.
 - The current parse/render opt-in slice has a configuration rollback: disable both `FlowWorkers:IsolatedDataStages` and its `FlowWorkers:IsolatedJsonParsing` alias. Do not apply a database rollback to any future fenced schema while assignments or isolated work remain active; a schema migration requires its own backup, upgrade and rollback plan.
@@ -31,7 +31,7 @@ A process boundary is crash containment, **not** a security sandbox. Same-user c
 | Fetch, augment, delivery, nested invocation | Service | Service | Not isolated; arbitrary plugin/module code can still execute in Service |
 | Package discovery and lifecycle | Service | Service | Inspection, construction, trigger registration, reload and disposal are not worker-isolated |
 | Push/HTTP triggers and inbound routes | Service | Service | Registries/subscriptions remain host-owned; no worker-owned trigger lifecycle |
-| Flow links | Service process-local channel | Service process-local channel; module invocation remains in Service | No cross-process broker or durable parity; JSON flow-link behavior is process-local and must not be silently changed |
+| Flow links | Service-owned; database durable inbox when registered, otherwise process-local channel | Same Service-owned modules and persistence behavior | No worker-side broker; JSON's process-local flow-link behavior must not be silently changed |
 | Persistence/recovery | Configured provider/mode | Same Service-owned state paths; no general fenced worker ownership | JSON mode has no `FlowJournal`; provider and OS qualification is incomplete; unknown effects require manual review |
 
 | Setting | Default | Meaning/constraints |
@@ -45,7 +45,24 @@ A process boundary is crash containment, **not** a security sandbox. Same-user c
 | Idle timeout / stage timeout | `300s` / `300s` | `FlowWorkers:IdleTimeoutSeconds`, `StageTimeoutSeconds` |
 | OS CPU/memory limits | None | Process isolation does not enforce resource quotas or provide a security sandbox |
 
-**Platform/provider evidence:** hosted run 48816935442 passed its Windows/Linux published-worker jobs, Linux container startup probe, and Linux SQLite/PostgreSQL/SQL Server journal gates. Local Windows-host journal tests also passed against SQLite and temporary Linux PostgreSQL 16/SQL Server 2022 containers. These do not qualify Windows-native database-server deployments, Compose/AppHost deployment, JSON recovery parity, or a real isolated flow inside the deployed container.
+**Platform/provider evidence:** hosted run 48818220216 passed its Windows/Linux published-worker jobs, Linux container startup probe, and Linux SQLite/PostgreSQL/SQL Server journal gates. Local Windows-host journal tests also passed against SQLite and temporary Linux PostgreSQL 16/SQL Server 2022 containers. These do not qualify Windows-native database-server deployments, Compose/AppHost deployment, JSON recovery parity, or a real isolated flow inside the deployed container.
+
+### Entry-point inventory and decisions
+
+The inventory below describes the current code, not a claim that these surfaces are isolated. `CoordinatedFlowRuntime` applies admission to the six execution methods of `IFlowRuntime`; `GetConfiguredFlows` delegates directly. The actual work remains in `FlowRuntime`. Re-audit when new module kinds, runtime methods or entry points are added.
+
+| Entry point / source | Current execution and release decision |
+|---|---|
+| `GetConfiguredFlows`; scheduled and push dispatch (`Service/Triggers`) | Service reads definitions and dispatches `ExecuteAsync`; push registration, callbacks and subscription disposal execute in Service. Future worker-owned execution must broker these operations (phase 4). |
+| `ExecuteAsync`; HTTP run endpoint; inbox dispatch | Service orchestrates fetch, source graph, augment, render and delivery. Only allowlisted top-level parse/render calls execute in the worker. Future full-flow mode must isolate or explicitly block each remaining stage (phases 2–4). |
+| `ReleaseDueBatchAsync`, `ReleaseCollectedBatchAsync`, `ReconcileNativeEffectAsync` | Service owns deadline, batch, native/ODX and reconciliation paths; they use the configured-flow validation. Production worker ownership and fenced continuation are required in phase 2. |
+| `ResumeRetryAsync` | Service owns resumption; processing retries use the saved resolved definition, which must pass the isolated parse/render allowlist before resuming. Unsupported snapshots remain pending; do not edit or discard them blindly. Source-only callbacks remain Service-owned and do not replay processing. |
+| `RetrySourceOutcomesAsync`; fetch completion callbacks | `FlowRuntime.SourceOutcomes` leases and invokes fetch modules in Service; callbacks may retry independently of delivery. Move behind the worker contract without replaying delivery (phase 2). |
+| Package discovery, activation, lease and unload (`Service/Modules/ModuleCatalog.cs`) | Service loads assemblies for discovery, constructs installers and modules, reads descriptors/capabilities, creates leased instances and disposes them. Even replay-safety and delivery-confirmation capability checks can construct modules in Service. Full-flow mode must isolate this lifecycle or block the package (phase 3). |
+| Nested calls and compensation (`Service/Modules/*Invoker.cs`, `FlowRuntime.AtomicScopeCompensation.cs`) | Transform, augment, render, deliver and compensation invokers lease modules in Service. Route them through workers or block unsupported paths before claiming full isolation (phases 2–3). |
+| Designer (`Service/Mapping/ParsedDataMappingEndpoints.cs`) | Selected supported parser inspection uses a worker; unsupported parser inspection fails closed. Mapping preview can invoke transforms in Service. Isolate or block the latter before claiming full isolation (phase 3). |
+| HTTP/push triggers, durable inbox and flow links (`Service/Triggers`, `Mulse.Modules/BuiltIn/FlowLink`) | Registries and subscriptions are Service-owned. Database inbox work is host-owned; JSON flow links use a process-local queue. The current slice leaves those semantics unchanged and does not isolate those modules. For future full-flow mode, block JSON flow links with an actionable error unless a broker preserving existing semantics has been implemented and qualified (phase 4); the block is not implemented yet. |
+| Persistence and packaging | Current slice does not establish worker-owned JSON recovery or qualify every provider/deployment. Future full-flow mode must explicitly block each unqualified provider/mode or platform until its gates pass (phase 5). |
 
 ## Release phases
 
@@ -56,10 +73,10 @@ Phases are ordered by dependency. Work may proceed in parallel only where it doe
 **Work**
 - Run the new Windows/Linux CI workflow and correct failures. Verify framework-dependent and self-contained worker apphosts, Linux container startup probe, provider services, and test discovery/filtering.
 - Document the exact supported module surfaces, provider/platform combinations, resource limits, configuration, diagnostics and known failure behavior. Keep the default off.
-- Complete an inventory of every external-code entry point and every `IFlowRuntime` operation. Record unsupported combinations (especially JSON flow links) and define whether they will be supported or explicitly blocked before enabling isolation for them.
+- Maintain the execution-surface inventory and explicit future support/block decisions above. JSON flow links remain Service-owned in the current slice; a future full-flow mode must block them unless a semantics-preserving broker is qualified.
 
 **Exit gate**
-- Required CI jobs pass on both Windows and Linux; published worker artifacts launch on their target OS. The container probe proves worker handshake and shutdown. Test logs and operator guidance identify any job that remains unavailable; no claim is based on workflow YAML alone.
+- Required CI jobs pass on both Windows and Linux; published worker artifacts launch on their target OS. The container probe proves worker handshake and shutdown. Test logs and operator guidance identify any job that remains unavailable; no claim is based on workflow YAML alone. The hosted gate has passed for `02ad19c`; rerun it for the release candidate after subsequent changes.
 
 ### 2. Integrate worker execution with production runtime and durable state
 
@@ -120,7 +137,7 @@ Phases are ordered by dependency. Work may proceed in parallel only where it doe
 | Package lifecycle | Blocked: external package code still runs in Service | Isolated inspection, pinned generations, isolated lifecycle and fixture fault tests |
 | Durable state/recovery | Blocked: fencing prototypes are not the production `FlowRuntime` path | Production fencing and boundary fault tests; uncertain work held, never blindly replayed |
 | Persistence/platforms | Partial: Windows/Linux process work; provider evidence incomplete across OSes; JSON differs | Tests for every advertised provider/mode on both OSes or explicit blocking and published limits |
-| Packaging | Partial: local Windows self-contained and Linux container probe; CI pending | Passing CI, actual RID/container/Compose/AppHost execution and in-container flow test |
+| Packaging | Partial: hosted Windows/Linux published-worker and Linux container startup gates passed at `02ad19c` | Revalidate the release candidate; actual container/Compose/AppHost execution and in-container flow test |
 | Operations/resources | Partial: worker diagnostics and held-worker reconciliation exist; OS resource controls unimplemented | Recovery runbooks, actionable state, verified limits or explicit unavailable reporting |
 
 ## Rollout and compatibility rules

@@ -197,7 +197,7 @@ public sealed partial class FlowRuntime(
                         var parsedBatches = new List<IntegrationBatch>(rawBatches.Length);
                         foreach (var rawBatch in rawBatches)
                         {
-                            if (isolatedStageExecutor is not null && WorkerStageModules.SupportsParse(parseStep.Module))
+                            if (isolatedStageExecutor is not null)
                             {
                                 parsedBatches.Add(await ProcessConditionalStepAsync(rawBatch, parseStep,
                                     applicableBatch => isolatedStageExecutor.ParseAsync(context, stageId, parseStep, applicableBatch, ct), ct).ConfigureAwait(false));
@@ -408,7 +408,7 @@ public sealed partial class FlowRuntime(
                         renderApplicableBatch, committedAtomicDeliveries, failedAtomicScopes, postAugmentBatchForSnapshot: postAugmentBatch, resolvedFetchesForSnapshot: null, resolvedParsesForSnapshot: null,
                         invoke: async ct =>
                         {
-                            if (isolatedStageExecutor is not null && WorkerStageModules.SupportsRender(delivery.Render.Module))
+                            if (isolatedStageExecutor is not null)
                                 return await isolatedStageExecutor.RenderAsync(context, $"delivery:{routeIndex}:render", delivery.Render,
                                     renderApplicableBatch, ct).ConfigureAwait(false);
 
@@ -860,20 +860,24 @@ public sealed partial class FlowRuntime(
         var resolved = configValueResolver.Resolve(pipeline);
         DurableBatchSafety.Validate(resolved);
         DurableBatchSafety.ValidateResolvedSchedule(resolved);
-        if (isolatedStageExecutor is not null)
-        {
-            foreach (var parseNode in resolved.Parses)
-            {
-                if (!WorkerStageModules.SupportsParse(parseNode.Parse.Module))
-                    throw new NotSupportedException($"Flow '{resolved.Id}' uses parse module '{parseNode.Parse.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
-            }
-            foreach (var delivery in resolved.Deliveries)
-            {
-                if (!WorkerStageModules.SupportsRender(delivery.Render.Module))
-                    throw new NotSupportedException($"Flow '{resolved.Id}' uses render module '{delivery.Render.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
-            }
-        }
+        ValidateIsolatedStages(resolved);
         FlowModuleDependencies.EnsureAvailable(resolved, moduleCatalog.GetAll());
         return resolved;
+    }
+
+    private void ValidateIsolatedStages(PipelineDefinition pipeline)
+    {
+        if (isolatedStageExecutor is null) return;
+
+        foreach (var parseNode in pipeline.Parses)
+        {
+            if (!WorkerStageModules.SupportsParse(parseNode.Parse.Module))
+                throw new NotSupportedException($"Flow '{pipeline.Id}' uses parse module '{parseNode.Parse.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
+        }
+        foreach (var delivery in pipeline.Deliveries)
+        {
+            if (!WorkerStageModules.SupportsRender(delivery.Render.Module))
+                throw new NotSupportedException($"Flow '{pipeline.Id}' uses render module '{delivery.Render.Module}', which is not supported in isolated data-stage mode; no in-process fallback will occur.");
+        }
     }
 }

@@ -323,6 +323,67 @@ public sealed class FlowRuntimeTests
         Assert.Equal(1, pending.AttemptsMade);
     }
 
+    [Theory]
+    [InlineData("parse")]
+    [InlineData("render")]
+    public async Task ResumeRetryAsync_RejectsUnsupportedSavedStageWithoutRunningOrDeletingRetry(string stageKind)
+    {
+        var fetchCalls = 0;
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.PassthroughFetch("fake-fetch", () => fetchCalls++))
+            .AddParse(DelegateModuleFactory.PassthroughParse("json-parse"))
+            .AddParse(DelegateModuleFactory.PassthroughParse("plugin-parse"))
+            .AddRender(DelegateModuleFactory.PassthroughRender("json-render"))
+            .AddRender(DelegateModuleFactory.PassthroughRender("plugin-render"))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var current = SingleSourceSingleRoutePipeline();
+        current.Parses[0] = new ParseNodeDefinition { Id = "primary", Parse = new ModuleStepDefinition { Module = "json-parse" }, FetchNodeIds = ["primary-fetch"] };
+        current.Deliveries[0] = new DeliveryRouteDefinition { Render = new ModuleStepDefinition { Module = "json-render" }, Delivers = current.Deliveries[0].Delivers };
+        var saved = SingleSourceSingleRoutePipeline();
+        saved.Parses[0] = new ParseNodeDefinition { Id = "primary", Parse = new ModuleStepDefinition { Module = stageKind == "parse" ? "plugin-parse" : "json-parse" }, FetchNodeIds = ["primary-fetch"] };
+        saved.Deliveries[0] = new DeliveryRouteDefinition { Render = new ModuleStepDefinition { Module = stageKind == "render" ? "plugin-render" : "json-render" }, Delivers = saved.Deliveries[0].Delivers };
+        var isolated = new CapturingIsolatedParseExecutor();
+        var (runtime, retryStore, _) = CreateRuntime(catalog, isolated, current);
+        var pending = new FlowRetryState { FlowId = "flow-1", ExecutionId = "saved-execution", StageId = "fetch:primary-fetch", PipelineSnapshot = saved };
+        await retryStore.UpsertAsync(pending, CancellationToken.None);
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(() => runtime.ResumeRetryAsync(pending, CancellationToken.None));
+
+        Assert.Contains(stageKind == "parse" ? "plugin-parse" : "plugin-render", exception.Message);
+        Assert.Contains("no in-process fallback", exception.Message);
+        Assert.Same(pending, Assert.Single(retryStore.States));
+        Assert.Equal(0, fetchCalls);
+        Assert.Empty(isolated.StageIds);
+        Assert.Empty(delivered);
+    }
+
+    [Fact]
+    public async Task ResumeRetryAsync_SupportedSavedStagesUseIsolatedExecutor()
+    {
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch()))
+            .AddParse(DelegateModuleFactory.PassthroughParse("json-parse"))
+            .AddRender(DelegateModuleFactory.PassthroughRender("json-render"))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var saved = SingleSourceSingleRoutePipeline();
+        saved.Parses[0] = new ParseNodeDefinition { Id = "primary", Parse = new ModuleStepDefinition { Module = "json-parse" }, FetchNodeIds = ["primary-fetch"] };
+        saved.Deliveries[0] = new DeliveryRouteDefinition { Render = new ModuleStepDefinition { Module = "json-render" }, Delivers = saved.Deliveries[0].Delivers };
+        var isolated = new CapturingIsolatedParseExecutor();
+        var (runtime, retryStore, _) = CreateRuntime(catalog, isolated, saved);
+        var pending = new FlowRetryState { FlowId = "flow-1", ExecutionId = "saved-execution", StageId = "fetch:primary-fetch", PipelineSnapshot = saved, AttemptsMade = 1 };
+        await retryStore.UpsertAsync(pending, CancellationToken.None);
+
+        var result = await runtime.ResumeRetryAsync(pending, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        Assert.Equal(["parse:primary", "delivery:0:render"], isolated.StageIds);
+        Assert.Single(delivered);
+        Assert.Empty(retryStore.States);
+    }
+
     [Fact]
     public async Task ResumeRetryAsync_AfterScheduledRetry_CompletesAndClearsRetryState()
     {

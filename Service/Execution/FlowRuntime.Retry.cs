@@ -64,6 +64,7 @@ public sealed partial class FlowRuntime
                 if (!pipeline.Id.Equals(retryState.FlowId, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The pending retry's saved definition does not match its flow. No stages were resumed.");
                 FlowMigrationReadiness.EnsureReady(pipeline);
+                ValidateIsolatedStages(pipeline);
                 FlowModuleDependencies.EnsureAvailable(pipeline, moduleCatalog.GetAll());
             }
             using var moduleUsage = moduleCatalog.PinFlowModules(pipeline);

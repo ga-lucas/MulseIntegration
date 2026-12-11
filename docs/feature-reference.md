@@ -1688,7 +1688,9 @@ Configure absolute `FlowWorkers:DotnetPath` and
 `FlowWorkers:AssemblyPath` values; the worker pool defaults to eight processes, retires idle workers after
 300 seconds (`FlowWorkers:IdleTimeoutSeconds`), and stops a data-stage invocation after 300 seconds
 (`FlowWorkers:StageTimeoutSeconds`). A timed-out worker is terminated and the timeout is surfaced to the existing stage retry policy;
-there is no automatic replay or in-process fallback. Fetch, augment, delivery, triggers, plugins and other modules
+there is no automatic replay or in-process fallback. A pending processing retry with a saved definition containing an
+unsupported parser or renderer is rejected before resumption and retained for review; resolve it without blindly deleting
+or replaying work. Source-outcome callbacks remain Service-owned. Fetch, augment, delivery, triggers, plugins and other modules
 still run in the Service process. This opt-in process boundary has no OS-enforced CPU/memory limits and is not a
 security sandbox; cross-platform deployment and full-flow recovery remain incomplete.
 
