@@ -201,7 +201,7 @@ public sealed class WorkerRetryAdmissionTests
         Assert.Equal("Running", execution.State);
         Assert.NotNull(execution.WorkerAssignment);
         Assert.Single(await db.Retries.ToArrayAsync(TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
+        await Assert.ThrowsAsync<WorkerCleanupException>(async () => await supervisor.DisposeAsync());
     }
 
     [Theory]
