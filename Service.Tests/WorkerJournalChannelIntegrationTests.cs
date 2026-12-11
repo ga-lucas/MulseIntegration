@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Service.ConfigValues;
 
@@ -188,7 +189,8 @@ public sealed class WorkerJournalChannelIntegrationTests
         await pair.Store.UpsertRetryStateAsync(retry, TestContext.Current.CancellationToken);
         await pair.Journal.FinishAsync(context, "Retrying", null, TestContext.Current.CancellationToken);
         WorkerProcess? worker = null;
-        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+        using var loggerFactory = LoggerFactory.Create(builder => builder.AddConsole());
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, loggerFactory.CreateLogger<WorkerSupervisor>(),
             async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
@@ -206,7 +208,7 @@ public sealed class WorkerJournalChannelIntegrationTests
         try { await Assert.ThrowsAnyAsync<IOException>(() => worker!.ResumeParseRetryAsync(context.ExecutionId, retry.StageId, timeout.Token)); }
         finally { fixture.CommitFailure.OnCommitted = null; }
         while (supervisor.GetStatuses().Single().State is "Running" or "Draining") await Task.Delay(20, timeout.Token);
-        Assert.Contains(Assert.Single(supervisor.GetStatuses()).State, new[] { "Backoff", "Held" });
+        Assert.Equal("Backoff", Assert.Single(supervisor.GetStatuses()).State);
         var restarted = fixture.Journal();
         var saved = Assert.Single(restarted.Store.GetState().PendingRetries);
         Assert.Equal("{\"value\":1}", Assert.Single(saved.ResolvedParsePayloads["records"]).Restore().GetText());
@@ -397,7 +399,8 @@ public sealed class WorkerJournalChannelIntegrationTests
         var context = Context("orders", "run-1");
         await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
         WorkerProcess? worker = null;
-        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+        using var loggerFactory = LoggerFactory.Create(builder => builder.AddConsole());
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, loggerFactory.CreateLogger<WorkerSupervisor>(),
             async (flow, token) => worker = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
@@ -413,7 +416,7 @@ public sealed class WorkerJournalChannelIntegrationTests
         try { await Assert.ThrowsAnyAsync<IOException>(() => worker!.ProbeJournalAsync("fetch:lost-reply", timeout.Token)); }
         finally { fixture.CommitFailure.OnCommitted = null; }
         while (supervisor.GetStatuses().Single().State is "Running" or "Draining") await Task.Delay(20, timeout.Token);
-        Assert.Contains(Assert.Single(supervisor.GetStatuses()).State, new[] { "Backoff", "Held" });
+        Assert.Equal("Backoff", Assert.Single(supervisor.GetStatuses()).State);
         using var db = fixture.Factory.CreateDbContext();
         Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:lost-reply").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));

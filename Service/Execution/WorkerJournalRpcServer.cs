@@ -33,19 +33,19 @@ internal sealed class WorkerJournalRpcServer
         ArgumentNullException.ThrowIfNull(stream);
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("The worker journal server accepts only one connection.");
         await using var owned = stream;
-        var hello = await WorkerJournalProtocol.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+        var hello = await ReadMessageAsync(stream, cancellationToken).ConfigureAwait(false);
         if (hello.Type != "hello" || hello.Version != WorkerJournalProtocol.Version || hello.Sequence != 0
             || hello.Token is null || hello.Token.Length != 64
             || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(hello.Token), _token)
             || !ValidIdentity(hello) || hello.Stage is not null || hello.State is not null || hello.Detail is not null || hello.ReplaySafe || hello.RetryJson is not null)
             throw new InvalidDataException("Invalid worker journal authentication message.");
         await _session.EnsureAvailableAsync(hello.Generation!, hello.FlowId!, hello.ExecutionId!, cancellationToken).ConfigureAwait(false);
-        await WorkerJournalProtocol.WriteAsync(stream, new("ready", WorkerJournalProtocol.Version, 0), cancellationToken).ConfigureAwait(false);
+        await WriteMessageAsync(stream, new("ready", WorkerJournalProtocol.Version, 0), cancellationToken).ConfigureAwait(false);
         long sequence = 0;
         var finished = false;
         while (true)
         {
-            var request = await WorkerJournalProtocol.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            var request = await ReadMessageAsync(stream, cancellationToken).ConfigureAwait(false);
             if (sequence == long.MaxValue || request.Sequence != sequence + 1 || request.Version != WorkerJournalProtocol.Version
                 || request.Type is not ("stage" or "finish" or "retry-upsert" or "retry-delete" or "retry-delete-all" or "retry-read") || request.Token is not null || !ValidIdentity(request)
                 || request.ReplaySafe || request.Detail is { Length: > 4096 })
@@ -80,15 +80,23 @@ internal sealed class WorkerJournalRpcServer
                         throw new InvalidDataException("The saved worker continuation exceeds the transfer limit.");
                     var payload = Encoding.UTF8.GetBytes(json);
                     await using var source = new MemoryStream(payload, writable: false);
-                    await WorkerJournalProtocol.WriteAsync(stream, new("retry-data", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
-                    await WorkerPayloadTransfer.WriteAsync(stream, source, payload.Length, cancellationToken).ConfigureAwait(false);
+                    await WriteMessageAsync(stream, new("retry-data", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
+                    try { await WorkerPayloadTransfer.WriteAsync(stream, source, payload.Length, cancellationToken).ConfigureAwait(false); }
+                    catch (IOException exception)
+                    {
+                        throw new WorkerJournalTransportException("Worker journal payload response could not be sent.", exception);
+                    }
                     continue;
                 }
                 FlowRetryState? retry = null;
                 if (request.Type == "retry-upsert")
                 {
                     await using var payload = new MemoryStream();
-                    await WorkerPayloadTransfer.ReadAsync(stream, payload, cancellationToken).ConfigureAwait(false);
+                    try { await WorkerPayloadTransfer.ReadAsync(stream, payload, cancellationToken).ConfigureAwait(false); }
+                    catch (IOException exception) when (exception is not EndOfStreamException)
+                    {
+                        throw new WorkerJournalTransportException("Worker journal payload request could not be read.", exception);
+                    }
                     try
                     {
                         retry = JsonSerializer.Deserialize<FlowRetryState>(payload.GetBuffer().AsSpan(0, checked((int)payload.Length)), RetryJsonOptions)
@@ -98,7 +106,25 @@ internal sealed class WorkerJournalRpcServer
                 }
                 await _session.MutateRetryAsync(request.Generation!, request.FlowId!, request.ExecutionId!, request.Stage, retry, cancellationToken).ConfigureAwait(false);
             }
-            await WorkerJournalProtocol.WriteAsync(stream, new("ok", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
+            await WriteMessageAsync(stream, new("ok", WorkerJournalProtocol.Version, sequence), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<WorkerJournalMessage> ReadMessageAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try { return await WorkerJournalProtocol.ReadAsync(stream, cancellationToken).ConfigureAwait(false); }
+        catch (IOException exception) when (exception is not EndOfStreamException)
+        {
+            throw new WorkerJournalTransportException("Worker journal request could not be read.", exception);
+        }
+    }
+
+    private static async Task WriteMessageAsync(Stream stream, WorkerJournalMessage message, CancellationToken cancellationToken)
+    {
+        try { await WorkerJournalProtocol.WriteAsync(stream, message, cancellationToken).ConfigureAwait(false); }
+        catch (IOException exception)
+        {
+            throw new WorkerJournalTransportException("Worker journal response could not be sent.", exception);
         }
     }
 

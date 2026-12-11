@@ -445,6 +445,56 @@ public sealed class WorkerJournalRpcTests
         Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
     }
 
+    [Fact]
+    public async Task JournalReplyIOExceptionIsClassifiedAsTransportFailureAfterCommit()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var stream = new FailingReplyStream(serverPipe);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(stream, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        fixture.CommitFailure.OnCommitted = () => stream.FailWrites = true;
+        try
+        {
+            var clientFailure = await Assert.ThrowsAsync<IOException>(() => client.StageAsync("fetch:source", "Started", null, false, timeout.Token));
+            Assert.Contains("outcome is unknown", clientFailure.Message);
+            var failure = await Assert.ThrowsAsync<WorkerJournalTransportException>(() => serving);
+            Assert.Equal("Injected response disconnect.", Assert.IsType<IOException>(failure.InnerException).Message);
+        }
+        finally { fixture.CommitFailure.OnCommitted = null; }
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(timeout.Token));
+        Assert.NotNull((await db.Executions.SingleAsync(timeout.Token)).WorkerAssignment);
+    }
+
+    [Fact]
+    public async Task JournalPersistenceIOExceptionIsNotClassifiedAsTransportFailure()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var session = await SessionAsync(pair.Journal);
+        var token = Token();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (serverPipe, clientPipe) = await PipesAsync(timeout.Token);
+        var serving = new WorkerJournalRpcServer(session, token).ServeAsync(serverPipe, timeout.Token);
+        await using var client = await WorkerJournalClient.ConnectAsync(clientPipe, token, Flow, Execution, Generation, timeout.Token);
+        fixture.Failure.OnExecutionEventWrite = _ => Task.FromException(new IOException("Injected journal persistence failure."));
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => client.StageAsync("fetch:source", "Started", null, false, timeout.Token));
+            var failure = await Assert.ThrowsAsync<FlowDurabilityException>(() => serving);
+            Assert.Equal("Injected journal persistence failure.", Assert.IsType<IOException>(failure.InnerException).Message);
+        }
+        finally { fixture.Failure.OnExecutionEventWrite = null; }
+        using var db = fixture.Factory.CreateDbContext();
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "fetch:source").ToArrayAsync(timeout.Token));
+        Assert.NotNull((await db.Executions.SingleAsync(timeout.Token)).WorkerAssignment);
+    }
+
     [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task AuthenticatedConnectionCannotWriteAfterAssignmentReplacement(string provider)
@@ -666,5 +716,30 @@ public sealed class WorkerJournalRpcTests
         await Assert.ThrowsAsync<EndOfStreamException>(() => server.ServeAsync(first, TestContext.Current.CancellationToken));
         await using var second = new MemoryStream();
         await Assert.ThrowsAsync<InvalidOperationException>(() => server.ServeAsync(second, TestContext.Current.CancellationToken));
+    }
+
+    private sealed class FailingReplyStream(Stream inner) : Stream
+    {
+        public volatile bool FailWrites;
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (FailWrites) throw new IOException("Injected response disconnect.");
+            inner.Write(buffer, offset, count);
+        }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => FailWrites ? ValueTask.FromException(new IOException("Injected response disconnect.")) : inner.WriteAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+        public override ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

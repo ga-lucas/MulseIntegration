@@ -494,12 +494,23 @@ public sealed class ModulePackageLifecycleTests : IDisposable
             Assert.Contains("active module executions", running.Message);
             await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.RemoveManagedPackageAsync("fixture", CancellationToken.None));
         }
-        using (var lockedState = new FileStream(Path.Combine(_directory, "state.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        var statePath = Path.Combine(_directory, "state.json");
+        var savedStatePath = Path.Combine(_directory, "state.saved.json");
+        File.Move(statePath, savedStatePath);
+        try
         {
-            await Assert.ThrowsAnyAsync<IOException>(() => catalog.UpsertManagedPackageAsync(registration, CancellationToken.None));
+            Directory.CreateDirectory(statePath);
+            var persistenceFailure = await Record.ExceptionAsync(() => catalog.UpsertManagedPackageAsync(registration, CancellationToken.None));
+            Assert.True(persistenceFailure is IOException or UnauthorizedAccessException, persistenceFailure?.ToString());
             Assert.Contains(catalog.GetAll(), module => module.Descriptor.Id == "lifecycle-test-fetch");
             Assert.True(store.GetState().ManagedPackages.Single().Enabled);
         }
+        finally
+        {
+            Directory.Delete(statePath);
+            File.Move(savedStatePath, statePath);
+        }
+        Assert.True(Store().GetState().ManagedPackages.Single().Enabled);
         await using (var lease = await catalog.LeaseFetchAsync("lifecycle-test-fetch", CancellationToken.None))
         {
             _unloadingContexts.Add(new WeakReference(System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(lease.Module.GetType().Assembly), trackResurrection: true));

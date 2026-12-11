@@ -23,6 +23,8 @@ internal sealed class WorkerCleanupException(string message, Exception innerExce
 
 internal sealed class WorkerStageException(string message) : InvalidOperationException(message);
 
+internal sealed class WorkerJournalTransportException(string message, IOException innerException) : IOException(message, innerException);
+
 internal interface IWorkerProcessTerminator
 {
     Task TerminateAsync(Process process, TimeSpan confirmationTimeout);
@@ -621,7 +623,7 @@ internal sealed class WorkerProcess : IWorkerProcess
             {
                 if (_journalTask is not null) await _journalTask.ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is EndOfStreamException or OperationCanceledException) { }
+            catch (Exception exception) when (exception is EndOfStreamException or OperationCanceledException or WorkerJournalTransportException) { }
             finally
             {
                 _journalLifetime?.Dispose();
