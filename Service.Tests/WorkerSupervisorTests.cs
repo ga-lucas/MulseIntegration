@@ -312,7 +312,7 @@ public sealed class WorkerSupervisorTests
             TimeProvider.System, NullLogger<WorkerSupervisor>.Instance, (flow, token) => Task.FromResult<IWorkerProcess>(worker));
         await supervisor.EnsureStartedAsync("orders", TestContext.Current.CancellationToken);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (supervisor.GetStatuses().Single().State == "Ready") await Task.Delay(20, timeout.Token);
+        while (supervisor.GetStatuses().Single().State is "Ready" or "Draining") await Task.Delay(20, timeout.Token);
         var status = Assert.Single(supervisor.GetStatuses());
         Assert.Equal("Backoff", status.State);
         Assert.Equal(1, status.ConsecutiveFailures);

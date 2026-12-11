@@ -558,6 +558,7 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                     if (!ReferenceEquals(entry.Worker, worker)) return;
                     lock (_sync)
                     {
+                        if (entry.Status.State == "Held") return;
                         if (_options.IdleTimeout is { } idleTimeout && entry.Status.State == "Ready"
                             && entry.References == 0 && entry.Assignment is null && entry.JournalSession is null)
                         {
@@ -706,10 +707,6 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
 
     private async Task ReconcileStoppedEntryAsync(Entry entry)
     {
-        entry.JournalSession = null;
-        entry.JournalConnected = false;
-        entry.Worker = null;
-        lock (_sync) { _allocated--; entry.Status = entry.Status with { ProcessId = null, Generation = null }; }
         if (entry.AssignmentUncertain)
             throw new FlowDurabilityException("The worker assignment outcome is unresolved; inspect persisted ownership before recovery.");
         if (entry.Assignment is { } assignment)
@@ -718,6 +715,10 @@ internal sealed class WorkerSupervisor : IIsolatedDataStageExecutor, IHostedServ
                 assignment.Incarnation, assignment.Id, CancellationToken.None).ConfigureAwait(false);
             entry.Assignment = null;
         }
+        entry.JournalSession = null;
+        entry.JournalConnected = false;
+        entry.Worker = null;
+        lock (_sync) { _allocated--; entry.Status = entry.Status with { ProcessId = null, Generation = null }; }
     }
 
     private void SetBackoff(Entry entry, string error)

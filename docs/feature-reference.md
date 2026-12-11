@@ -1707,7 +1707,9 @@ fail closed instead of invoking plugin code in Service. Mapping-transform previe
 reload, disposal and most lifecycle work remain in Service. Fetch, augment, delivery, triggers, external plugins and
 other module categories also remain service-owned. The worker diagnostics endpoint reports pool capacity and process
 state, including backoff and held failures. The Storage operations panel can retry cleanup/reconciliation for a held
-worker, but unknown external effects and unresolved assignment ownership still require manual inspection. Isolation
+worker after a failed storage write; capacity stays reserved until cleanup and reconciliation succeed. A lost commit
+acknowledgement or unresolved assignment remains held and requires storage inspection rather than blind replay. Releasing
+a worker assignment does not automatically resolve a held execution or uncertain external effects. Isolation
 covers only the parser and renderer stages listed above and does not provide CPU/memory limits or a security sandbox.
 `Persistence:History:MaxPendingMessages`
 (`Persistence__History__MaxPendingMessages`) defaults to **10000**, range 1-1000000, and bounds Pending,

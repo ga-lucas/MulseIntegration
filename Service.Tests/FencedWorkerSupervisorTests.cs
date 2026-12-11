@@ -40,7 +40,7 @@ public sealed class FencedWorkerSupervisorTests
         Assert.NotNull(execution.WorkerIncarnation);
         Assert.NotNull(execution.WorkerAssignment);
         Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "execution").ToArrayAsync(TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
+        await Assert.ThrowsAsync<WorkerCleanupException>(async () => await supervisor.DisposeAsync());
     }
 
     [Theory]
@@ -173,7 +173,7 @@ public sealed class FencedWorkerSupervisorTests
         Assert.Equal((context.FlowId, context.ExecutionId), Assert.Single(retained));
         using var db = fixture.Factory.CreateDbContext();
         Assert.NotNull((await db.Executions.SingleAsync(cancellationToken: TestContext.Current.CancellationToken)).WorkerAssignment);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
+        await Assert.ThrowsAsync<WorkerCleanupException>(async () => await supervisor.DisposeAsync());
     }
 
     [Theory]
@@ -201,7 +201,10 @@ public sealed class FencedWorkerSupervisorTests
         Assert.Null(saved.WorkerAssignment);
         Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.True(await restarted.Journal.IsBlockedAsync(context.FlowId, TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
+        await Assert.ThrowsAsync<WorkerCleanupException>(() => supervisor.ReconcileHeldWorkerAsync(context.FlowId, TestContext.Current.CancellationToken));
+        Assert.Equal("Held", Assert.Single(supervisor.GetStatuses()).State);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<WorkerCleanupException>(async () => await supervisor.DisposeAsync());
     }
 
     [Theory]
@@ -231,10 +234,63 @@ public sealed class FencedWorkerSupervisorTests
             Assert.Empty(await db.ExecutionEvents.Where(row => row.Stage == "recovery").ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken));
         }
         Assert.Equal("Held", supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State);
+        Assert.Equal(2, supervisor.GetDiagnostics().AllocatedWorkers);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.EnsureStartedAsync(context.FlowId, TestContext.Current.CancellationToken));
         await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, TestContext.Current.CancellationToken);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await supervisor.DisposeAsync());
-        using var after = fixture.Factory.CreateDbContext();
-        Assert.Contains(await after.ExecutionEvents.ToArrayAsync(cancellationToken: TestContext.Current.CancellationToken), row => row.Stage == "fetch:independent");
+        var recovered = await supervisor.ReconcileHeldWorkerAsync(context.FlowId, TestContext.Current.CancellationToken);
+        Assert.Equal("Stopped", recovered.State);
+        Assert.Equal(1, supervisor.GetDiagnostics().AllocatedWorkers);
+        using (var after = fixture.Factory.CreateDbContext())
+        {
+            var saved = await after.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId, TestContext.Current.CancellationToken);
+            Assert.Equal("Held", saved.State);
+            Assert.Null(saved.WorkerAssignment);
+            Assert.Single(await after.ExecutionEvents.Where(row => row.Stage == "recovery" && row.ExecutionKey == saved.Key).ToArrayAsync(TestContext.Current.CancellationToken));
+            Assert.Contains(await after.ExecutionEvents.ToArrayAsync(TestContext.Current.CancellationToken), row => row.Stage == "fetch:independent");
+        }
+        await supervisor.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RealWorkerExitWithFailedReconciliationCanBeRetriedWithoutAffectingAnotherFlow()
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var context = Context();
+        var independent = Context("invoices", "run-2");
+        await pair.Journal.BeginAsync(new() { Id = context.FlowId }, context, TestContext.Current.CancellationToken);
+        await pair.Journal.BeginAsync(new() { Id = independent.FlowId }, independent, TestContext.Current.CancellationToken);
+        var dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
+            OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => await WorkerProcess.StartAsync(flow, dotnet, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+        var otherStatus = await supervisor.EnsureStartedAsync(independent.FlowId, timeout.Token);
+        var session = await supervisor.AssignFencedJournalAsync(context.FlowId, status.Generation!, context.ExecutionId, pair.Journal, timeout.Token);
+        var other = await supervisor.AssignFencedJournalAsync(independent.FlowId, otherStatus.Generation!, independent.ExecutionId, pair.Journal, timeout.Token);
+        fixture.Failure.OnExecutionEventWrite = _ => Task.FromException(new IOException("Simulated recovery write failure."));
+        try
+        {
+            using var process = Process.GetProcessById(status.ProcessId!.Value);
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(timeout.Token);
+            while (supervisor.GetStatuses().Single(row => row.FlowId == context.FlowId).State != "Held")
+                await Task.Delay(20, timeout.Token);
+        }
+        finally { fixture.Failure.OnExecutionEventWrite = null; }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StageAsync(status.Generation!, context, "late", "Started", null, null, timeout.Token));
+        await other.StageAsync(otherStatus.Generation!, independent, "fetch:independent", "Started", null, null, timeout.Token);
+        Assert.Equal("Stopped", (await supervisor.ReconcileHeldWorkerAsync(context.FlowId, timeout.Token)).State);
+        using var db = fixture.Factory.CreateDbContext();
+        var order = await db.Executions.SingleAsync(row => row.ExecutionId == context.ExecutionId, timeout.Token);
+        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == independent.ExecutionId, timeout.Token);
+        Assert.Equal("Held", order.State);
+        Assert.Null(order.WorkerAssignment);
+        Assert.Equal("Running", invoice.State);
+        Assert.NotNull(invoice.WorkerAssignment);
+        Assert.Single(await db.ExecutionEvents.Where(row => row.ExecutionKey == order.Key && row.Stage == "recovery").ToArrayAsync(timeout.Token));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.ExecutionKey == invoice.Key && row.Stage == "fetch:independent").ToArrayAsync(timeout.Token));
     }
 
     [Theory]
