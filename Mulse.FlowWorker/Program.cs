@@ -46,6 +46,7 @@ public static class Program
             await Wire.WriteAsync(pipe, new("ready", Wire.Version,
                 FlowId: initialization.FlowId, Generation: generation), timeout.Token).ConfigureAwait(false);
             WorkerJournalClient? journal = null;
+            string? journalExecutionId = null;
             try
             {
                 while (true)
@@ -68,6 +69,7 @@ public static class Program
                             await journalPipe.ConnectAsync(connectTimeout.Token).ConfigureAwait(false);
                             journal = await WorkerJournalClient.ConnectAsync(journalPipe, message.Token, initialization.FlowId,
                                 message.ExecutionId, generation, connectTimeout.Token).ConfigureAwait(false);
+                            journalExecutionId = message.ExecutionId;
                         }
                         catch { await journalPipe.DisposeAsync().ConfigureAwait(false); throw; }
                         responseType = "journal-connected";
@@ -89,8 +91,8 @@ public static class Program
                     else if (message.Type == "resume-parse-retry")
                     {
                         if (journal is null || message.FlowId != initialization.FlowId || string.IsNullOrWhiteSpace(message.ExecutionId)
-                            || string.IsNullOrWhiteSpace(message.Stage))
-                            throw new InvalidDataException("Invalid worker retry request.");
+                            || message.ExecutionId != journalExecutionId || string.IsNullOrWhiteSpace(message.Stage))
+                            throw new InvalidDataException("Invalid worker retry request or journal execution identity.");
                         var count = await WorkerParseRetry.RunAsync(journal, initialization.FlowId, message.ExecutionId, message.Stage, CancellationToken.None).ConfigureAwait(false);
                         await Wire.WriteAsync(pipe, new(count is null ? "retry-held" : "retry-checkpointed", Wire.Version,
                             FlowId: initialization.FlowId, Generation: generation, RequestId: message.RequestId,
@@ -101,8 +103,9 @@ public static class Program
                     {
                         var isRender = message.Type == "invoke-render-stage";
                         if (message.FlowId != initialization.FlowId || message.Stage is null
-                            || message.ModuleId is null || string.IsNullOrWhiteSpace(message.ExecutionId) || message.StartedAt is null)
-                            throw new InvalidDataException("Invalid data-stage invocation context.");
+                            || message.ModuleId is null || string.IsNullOrWhiteSpace(message.ExecutionId) || message.StartedAt is null
+                            || (journal is not null && message.ExecutionId != journalExecutionId))
+                            throw new InvalidDataException("Invalid data-stage invocation context or journal execution identity.");
                         var moduleId = message.ModuleId.ToLowerInvariant();
                         if (!(isRender ? WorkerStageModules.SupportsRender(moduleId) : WorkerStageModules.SupportsParse(moduleId)))
                             throw new InvalidDataException($"Module '{message.ModuleId}' is not hosted by this worker build.");

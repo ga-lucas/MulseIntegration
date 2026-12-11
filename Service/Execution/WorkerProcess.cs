@@ -68,6 +68,7 @@ internal sealed class WorkerProcess : IWorkerProcess
     private readonly string _flowId;
     private CancellationTokenSource? _journalLifetime;
     private Task? _journalTask;
+    private string? _journalExecutionId;
     private volatile bool _disposed;
     private volatile bool _exitConfirmed;
     private bool _failed;
@@ -278,6 +279,7 @@ internal sealed class WorkerProcess : IWorkerProcess
                 if (reply.Type != "journal-connected" || reply.Version != Wire.Version || reply.Generation != _generation || reply.RequestId != id)
                     throw new InvalidDataException("Worker returned an invalid journal setup response.");
                 if (_journalTask.IsCompleted) { await _journalTask.ConfigureAwait(false); throw new IOException("The worker journal channel closed during setup."); }
+                _journalExecutionId = executionId;
             }
             catch
             {
@@ -405,6 +407,7 @@ internal sealed class WorkerProcess : IWorkerProcess
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failed) throw new InvalidOperationException("The worker control channel has failed.");
+            ValidateJournalExecution(executionId);
             using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
             Stream[]? stagedOutputs = null;
             try
@@ -480,6 +483,7 @@ internal sealed class WorkerProcess : IWorkerProcess
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failed) throw new InvalidOperationException("The worker control channel has failed.");
+            ValidateJournalExecution(executionId);
             using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
             Stream[]? stagedOutputs = null;
             try
@@ -534,6 +538,7 @@ internal sealed class WorkerProcess : IWorkerProcess
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failed || _journalTask is null) throw new InvalidOperationException("The worker journal is not connected.");
+            ValidateJournalExecution(executionId);
             using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
             try
             {
@@ -561,6 +566,12 @@ internal sealed class WorkerProcess : IWorkerProcess
             }
         }
         finally { _requests.Release(); }
+    }
+
+    private void ValidateJournalExecution(string executionId)
+    {
+        if (_journalExecutionId is not null && executionId != _journalExecutionId)
+            throw new InvalidOperationException("The requested execution does not match the worker's connected journal.");
     }
 
     internal async Task FinishJournalAsync(string state, string? detail, CancellationToken cancellationToken)

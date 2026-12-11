@@ -494,6 +494,56 @@ public sealed class WorkerProcessTests
         Assert.True(independent.HasExited);
     }
 
+    [Theory]
+    [InlineData("invoke-parse-stage")]
+    [InlineData("invoke-render-stage")]
+    [InlineData("resume-parse-retry")]
+    public async Task WorkerRejectsMismatchedJournalExecutionOnRawControlChannel(string operation)
+    {
+        var name = "mulse-worker-test-" + Guid.NewGuid().ToString("N");
+        var journalName = "mulse-journal-test-" + Guid.NewGuid().ToString("N");
+        await using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await using var journal = new NamedPipeServerStream(journalName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(DotnetHost) { UseShellExecute = false, RedirectStandardInput = true }
+        };
+        process.StartInfo.ArgumentList.Add(WorkerAssembly);
+        process.StartInfo.ArgumentList.Add(name);
+        Assert.True(process.Start());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var token = new string('A', 64);
+            await process.StandardInput.WriteLineAsync(token.AsMemory(), timeout.Token);
+            process.StandardInput.Close();
+            await pipe.WaitForConnectionAsync(timeout.Token);
+            var hello = await Wire.ReadAsync(pipe, timeout.Token);
+            WorkerProcess.ValidateHello(hello, process.Id, token);
+            await Wire.WriteAsync(pipe, new("initialize", Wire.Version, FlowId: "orders", Generation: "generation"), timeout.Token);
+            Assert.Equal("ready", (await Wire.ReadAsync(pipe, timeout.Token)).Type);
+            await Wire.WriteAsync(pipe, new("journal-connect", Wire.Version, Token: token, Generation: "generation", RequestId: "connect",
+                JournalPipe: journalName, ExecutionId: "assigned"), timeout.Token);
+            await journal.WaitForConnectionAsync(timeout.Token);
+            var journalHello = await WorkerJournalProtocol.ReadAsync(journal, timeout.Token);
+            Assert.Equal(new WorkerJournalMessage("hello", WorkerJournalProtocol.Version, 0, token, "orders", "assigned", "generation"), journalHello);
+            await WorkerJournalProtocol.WriteAsync(journal, new("ready", WorkerJournalProtocol.Version, 0), timeout.Token);
+            Assert.Equal("journal-connected", (await Wire.ReadAsync(pipe, timeout.Token)).Type);
+            await Wire.WriteAsync(pipe, new(operation, Wire.Version, FlowId: "orders", Generation: "generation", RequestId: "mismatch",
+                ExecutionId: "other", Stage: "parse:records", StartedAt: DateTimeOffset.UtcNow,
+                ModuleId: operation == "invoke-render-stage" ? "json-render" : "json-parse"), timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Equal(0, await journal.ReadAsync(new byte[1], timeout.Token));
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(TestContext.Current.CancellationToken); }
+        }
+    }
+
     [Fact]
     public async Task WorkerExitsWhenControlConnectionCloses()
     {

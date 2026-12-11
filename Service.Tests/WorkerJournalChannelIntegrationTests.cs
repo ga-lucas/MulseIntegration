@@ -56,6 +56,51 @@ public sealed class WorkerJournalChannelIntegrationTests
     }
 
     [Theory]
+    [InlineData("parse")]
+    [InlineData("render")]
+    [InlineData("retry")]
+    public async Task HostRejectsControlExecutionDifferentFromFencedJournal(string operation)
+    {
+        using var fixture = new WorkspacePersistenceTests.DatabaseFixture("Sqlite");
+        var pair = fixture.Journal();
+        var orders = Context("orders", "run-1");
+        var invoices = Context("invoices", "run-2");
+        var workers = new Dictionary<string, WorkerProcess>();
+        await using var supervisor = new WorkerSupervisor(Options(), TimeProvider.System, NullLogger<WorkerSupervisor>.Instance,
+            async (flow, token) => workers[flow] = await WorkerProcess.StartAsync(flow, DotnetHost, typeof(Mulse.FlowWorker.Program).Assembly.Location, TimeSpan.FromSeconds(10), token));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        foreach (var context in new[] { orders, invoices })
+        {
+            var status = await supervisor.EnsureStartedAsync(context.FlowId, timeout.Token);
+            var session = await supervisor.BeginFencedExecutionAsync(context.FlowId, status.Generation!, new() { Id = context.FlowId }, context, pair.Journal, timeout.Token);
+            await supervisor.ConnectFencedJournalAsync(context.FlowId, status.Generation!, session, timeout.Token);
+        }
+        var envelope = new Mulse.WorkerProtocol.WorkerBatchEnvelope([]);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            if (operation == "parse")
+                await workers[orders.FlowId].InvokeParseStageAsync("wrong-execution", orders.StartedAt, "parse:wrong", "json-parse", new Dictionary<string, string>(), envelope, [], [], timeout.Token);
+            else if (operation == "render")
+                await workers[orders.FlowId].InvokeRenderStageAsync("wrong-execution", orders.StartedAt, "render:wrong", "json-render", new Dictionary<string, string>(), envelope, [], timeout.Token);
+            else
+                await workers[orders.FlowId].ResumeParseRetryAsync("wrong-execution", "parse:wrong", timeout.Token);
+        });
+        Assert.Contains("does not match", error.Message, StringComparison.Ordinal);
+        await workers[orders.FlowId].ProbeJournalAsync("fetch:still-running", timeout.Token);
+        await workers[invoices.FlowId].ProbeJournalAsync("fetch:independent", timeout.Token);
+        using var db = fixture.Factory.CreateDbContext();
+        var order = await db.Executions.SingleAsync(row => row.ExecutionId == orders.ExecutionId, timeout.Token);
+        var invoice = await db.Executions.SingleAsync(row => row.ExecutionId == invoices.ExecutionId, timeout.Token);
+        Assert.Equal("Running", order.State);
+        Assert.NotNull(order.WorkerAssignment);
+        Assert.Equal("Running", invoice.State);
+        Assert.NotNull(invoice.WorkerAssignment);
+        Assert.Empty(await db.ExecutionEvents.Where(row => row.ExecutionKey == order.Key && row.Stage.EndsWith(":wrong")).ToArrayAsync(timeout.Token));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.ExecutionKey == order.Key && row.Stage == "fetch:still-running").ToArrayAsync(timeout.Token));
+        Assert.Single(await db.ExecutionEvents.Where(row => row.ExecutionKey == invoice.Key && row.Stage == "fetch:independent").ToArrayAsync(timeout.Token));
+    }
+
+    [Theory]
     [MemberData(nameof(WorkspacePersistenceTests.Providers), MemberType = typeof(WorkspacePersistenceTests))]
     public async Task RealWorkerRunsDiagnosticStageAfterFencedRetryAdmission(string provider)
     {
