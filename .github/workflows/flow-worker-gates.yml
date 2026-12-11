@@ -14,8 +14,8 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
       - name: Publish Service and exercise the published worker
@@ -106,8 +106,8 @@ jobs:
       MULSE_TEST_POSTGRESQL: Host=127.0.0.1;Port=5432;Username=postgres;Password=Mulse_test_Postgres_2026!
       MULSE_TEST_SQLSERVER: Server=127.0.0.1,1433;User Id=sa;Password=Mulse_test_Sa_2026!;TrustServerCertificate=True;Encrypt=False
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
       - name: Wait for provider services
