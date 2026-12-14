@@ -28,6 +28,40 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<FlowCheckpointViewModel[]>(response, cancellationToken, "checkpoint response").ConfigureAwait(false);
     }
 
+    private static string QuarantineUrl(string flowId, string id)
+        => $"/api/quarantine/{Uri.EscapeDataString(flowId)}/{Uri.EscapeDataString(id)}";
+
+    public async Task<IReadOnlyList<RoutingQuarantineViewModel>> GetRoutingQuarantineAsync(CancellationToken cancellationToken, int skip = 0)
+    {
+        using var response = await httpClient.GetAsync("/api/quarantine/?skip=" + skip, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<RoutingQuarantineViewModel[]>(response, cancellationToken, "routing quarantine list").ConfigureAwait(false);
+    }
+
+    public async Task<RoutingQuarantineDetailViewModel> GetRoutingQuarantineDetailAsync(string flowId, string id, bool includePayload, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync(QuarantineUrl(flowId, id) + "?includePayload=" + includePayload.ToString().ToLowerInvariant(), cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<RoutingQuarantineDetailViewModel>(response, cancellationToken, "routing quarantine detail").ConfigureAwait(false);
+    }
+
+    public async Task<RoutingQuarantinePreviewViewModel> PreviewRoutingQuarantineAsync(string flowId, string id, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsync(QuarantineUrl(flowId, id) + "/preview", null, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<RoutingQuarantinePreviewViewModel>(response, cancellationToken, "routing quarantine preview").ConfigureAwait(false);
+    }
+
+    public async Task<FlowRunViewModel> ResolveRoutingQuarantineAsync(string flowId, string id, RoutingQuarantineActionViewModel action, bool discard, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync(QuarantineUrl(flowId, id) + (discard ? "/discard" : "/release"), action, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<FlowRunViewModel>(response, cancellationToken, "routing quarantine resolution").ConfigureAwait(false);
+    }
+
+    public async Task PurgeRoutingQuarantineAsync(string flowId, string id, RoutingQuarantineActionViewModel action, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync(QuarantineUrl(flowId, id) + "/purge", action, cancellationToken).ConfigureAwait(false);
+        var result = await ReadRequiredAsync<Dictionary<string, bool>>(response, cancellationToken, "quarantine audit purge").ConfigureAwait(false);
+        if (!result.GetValueOrDefault("purged")) throw new InvalidOperationException("The API did not confirm the audit purge.");
+    }
+
     public async Task<IReadOnlyList<HistoryExecutionViewModel>> GetHistoryExecutionsAsync(string? flowId, CancellationToken cancellationToken)
     {
         var url = "/api/history/executions?take=50";
@@ -172,6 +206,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
     {
         using var response = await httpClient.PostAsJsonAsync($"{ScenarioRoot}/{Uri.EscapeDataString(id)}/run", new { FlowJson = flowJson }, cancellationToken).ConfigureAwait(false);
         return await ReadRequiredAsync<NativeFlowCompareResponseViewModel>(response, cancellationToken, "comparison result").ConfigureAwait(false);
+    }
+
+    public async Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/conditions/preview", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<ConditionPreviewResponseViewModel>(response, cancellationToken, "condition preview").ConfigureAwait(false);
     }
 
     public async Task<FlowExplanationViewModel> ExplainNativeFlowAsync(string flowJson, CancellationToken cancellationToken)

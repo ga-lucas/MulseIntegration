@@ -247,22 +247,10 @@
         }
         @if (node.Expression is null && (node.Kind is "If" or "While" or "Receive"))
         {
-            <p class="field-hint">All conditions must match. Requires exactly one payload; nest inside ForEach when processing a batch. Text comparisons use native case-insensitive semantics.</p>
-            @foreach (var condition in node.Conditions)
-            {
-                <fieldset @key="condition">
-                    <label class="field-label">Source <select class="selector" @bind="condition.Source" @bind:after="Notify">
-                        @foreach (var source in Sources) { <option value="@source">@source</option> }
-                    </select></label>
-                    <label class="field-label">Metadata key / JSON path / literal <input class="mapping-input" @bind="condition.Path" @bind:after="Notify" /></label>
-                    <label class="field-label">Comparison <select class="selector" @bind="condition.Operator" @bind:after="Notify">
-                        @foreach (var operation in Comparisons) { <option value="@operation">@operation</option> }
-                    </select></label>
-                    <label class="field-label">Value <input class="mapping-input" @bind="condition.Value" @bind:after="Notify" /></label>
-                    <button type="button" class="secondary-button" @onclick="() => RemoveCondition(node, condition)">Remove condition</button>
-                </fieldset>
-            }
-            <button type="button" class="secondary-button" disabled="@(node.Conditions.Count >= 32)" @onclick="() => AddCondition(node)">Add condition</button>
+            <ConditionEditor @key="node.Id" Value="@System.Text.Json.JsonSerializer.Serialize(node.Conditions, System.Text.Json.JsonSerializerOptions.Web)"
+                             ValueChanged="value => SetConditions(node, value)" AllowRegex="false" ShowAdvanced="false"
+                             RequireCondition='@(node.Kind != "Receive")' RequirePayloadPath="true"
+                             Description="Requires exactly one payload; nest inside ForEach for a batch. If selects Then/Else; While tests before each iteration; Receive accepts matching arrivals. Advanced JSON is available in the full native definition." />
         }
         @if (node.Kind is "ForEach" or "While")
         {
@@ -311,8 +299,6 @@
     [Parameter] public string? FocusedNodeId { get; set; }
     private static readonly string[] Kinds = ["Sequence", "If", "ForEach", "While", "Augment", "Render", "Wait", "Receive", "SaveMessage", "UseMessage", "Reply", "Deliver", "DeclareVariable", "SetVariable", "CreateXmlMessage", "SetMessageValue", "CreateXmlRoot", "AppendXmlMessage", "ApplyXmlRules", "Terminate", "Try", "InvokeTransform", "Listen", "Blocked"];
     private static string ModuleKind(string kind) => kind == "Render" ? "Render" : kind == "Deliver" ? "Deliver" : kind == "InvokeTransform" ? "Transform" : "OrchestrationAugment";
-    private static readonly string[] Sources = ["Metadata", "Payload", "PayloadName", "ContentType", "Literal"];
-    private static readonly string[] Comparisons = ["Exists", "Equals", "NotEquals", "Contains", "StartsWith", "EndsWith", "In", "IsTrue", "IsFalse"];
     private static bool Excluded(string id) => id is "native-control-flow-augment" or "odx-program-augment" or "stateful-orchestration-augment" or "durable-batch-augment";
     private async Task AddCorrelation(NativeFlowNodeViewModel node) { node.CorrelationKeys.Add(""); await Notify(); }
     private async Task ChangeCorrelation(NativeFlowNodeViewModel node, int index, string? value) { node.CorrelationKeys[index] = value ?? ""; await Notify(); }
@@ -437,6 +423,10 @@
         if (details) node.ExceptionDetailsVariable = name; else node.ExceptionMessageVariable = name;
         await Notify();
     }
-    private async Task AddCondition(NativeFlowNodeViewModel node) { node.Conditions.Add(new()); await Notify(); }
-    private async Task RemoveCondition(NativeFlowNodeViewModel node, NativeFlowConditionViewModel condition) { node.Conditions.Remove(condition); await Notify(); }
+    private async Task SetConditions(NativeFlowNodeViewModel node, string value)
+    {
+        node.Conditions = System.Text.Json.JsonSerializer.Deserialize<List<NativeFlowConditionViewModel>>(value, System.Text.Json.JsonSerializerOptions.Web)
+            ?? throw new System.Text.Json.JsonException("Expected a conditions array.");
+        await Notify();
+    }
 }

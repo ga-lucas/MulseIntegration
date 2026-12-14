@@ -28,9 +28,11 @@ public partial class Designer
         _ => "Manual"
     };
 
-    private double CanvasX => _nodes.Count == 0 ? 0 : Math.Min(0, _nodes.Min(static node => node.X) - CanvasPadding - LanePaddingX);
+    private double CanvasX => _nodes.Count == 0 ? 0 : Math.Min(0,
+        Math.Min(_nodes.Min(static node => node.X), RouteDecision is { } decision ? decision.X - 130 : double.PositiveInfinity) - CanvasPadding - LanePaddingX);
 
-    private double CanvasY => _nodes.Count == 0 ? 0 : Math.Min(0, _nodes.Min(static node => node.Y) - CanvasPadding - LaneHeaderHeight);
+    private double CanvasY => _nodes.Count == 0 ? 0 : Math.Min(0,
+        Math.Min(_nodes.Min(static node => node.Y), RouteDecision?.HeaderY ?? double.PositiveInfinity) - CanvasPadding - LaneHeaderHeight);
 
     private double CanvasWidth => Math.Max(1080, (_nodes.Count == 0 ? 0 : _nodes.Max(static node => node.X)) + NodeWidth + CanvasPadding + LanePaddingX - CanvasX);
 
@@ -869,14 +871,17 @@ public partial class Designer
     private void SelectNode(FlowNode node)
     {
         _selectedNodeId = node.Id;
+        _showRouteDecision = false;
         _newSettingKey = string.Empty;
     }
 
     private void HandleNodeModuleChanged(FlowNode node, ChangeEventArgs args)
     {
+        node.Settings.TryGetValue("conditionJson", out var conditions);
         node.ModuleId = args.Value?.ToString() ?? string.Empty;
         _joinEditors.Remove(node.Id);
         ApplyModuleDefaults(node, FindCatalogModule(node.ModuleId));
+        if (conditions is not null) node.Settings["conditionJson"] = conditions;
     }
 
     private static void ApplyModuleDefaults(FlowNode node, ModuleViewModel? module)
@@ -962,18 +967,19 @@ public partial class Designer
         // centred beside them (mirroring how a parse node sits beside its stacked fetch nodes).
         var deliverStride = NodeHeight + LanePaddingX;
         var routeY = downstreamY;
+        var routeDecisionOffset = RouteDecision is null ? 0 : RouteDecisionGap;
         foreach (var route in Routes)
         {
             var rows = Math.Max(1, route.Delivers.Count);
             if (route.Render is { } render)
             {
-                render.X = downstreamX + (column * ColumnSpacing);
+                render.X = downstreamX + (column * ColumnSpacing) + routeDecisionOffset;
                 render.Y = routeY + ((rows - 1) * deliverStride / 2);
             }
 
             for (var index = 0; index < route.Delivers.Count; index++)
             {
-                route.Delivers[index].X = downstreamX + ((column + 1) * ColumnSpacing);
+                route.Delivers[index].X = downstreamX + ((column + 1) * ColumnSpacing) + routeDecisionOffset;
                 route.Delivers[index].Y = routeY + (index * deliverStride);
             }
 

@@ -29,7 +29,17 @@ internal static class DurableBatchSafety
 
     public static void EnsureUnchanged(PipelineDefinition existing, PipelineDefinition replacement, IEnumerable<FlowOrchestrationCheckpoint> checkpoints)
     {
-        if (!checkpoints.Any(checkpoint => (checkpoint.Batch is not null || checkpoint.Odx is not null || checkpoint.Native is not null) && checkpoint.FlowId.Equals(existing.Id, StringComparison.OrdinalIgnoreCase))) return;
+        var held = checkpoints.Where(checkpoint => checkpoint.FlowId.Equals(existing.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var pending = held.Where(checkpoint => checkpoint.RoutingQuarantine?.State == "Pending").ToArray();
+        if (pending.Length > 0)
+        {
+            static string Upstream(PipelineDefinition flow) => JsonSerializer.Serialize(new { flow.Fetches, flow.Parses, flow.Augments, flow.Trigger, flow.Retry, flow.Migration });
+            if (Upstream(existing) != Upstream(replacement))
+                throw new InvalidOperationException("Pending routing quarantine allows routing/destination repairs only; held upstream definitions cannot be changed.");
+        }
+        if (!held.Any(checkpoint => (checkpoint.Batch is not null || checkpoint.Odx is not null || checkpoint.Native is not null
+            || checkpoint.RoutingQuarantine is { State: "Releasing" or "Discarding" })
+            && !pending.Any(owner => owner.RoutingQuarantine!.ParentCheckpointKey == checkpoint.CorrelationKey))) return;
         if (JsonSerializer.Serialize(FlowMappings.CopyPipeline(existing, existing.Id, false, null))
             != JsonSerializer.Serialize(FlowMappings.CopyPipeline(replacement, replacement.Id, false, null)))
             throw new InvalidOperationException($"Flow '{existing.Id}' has pending durable batches or orchestration continuations. Only enabled/category changes are allowed until they complete; pending data must not be reinterpreted under an edited flow.");

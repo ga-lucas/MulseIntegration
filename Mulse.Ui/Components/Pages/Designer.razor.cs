@@ -499,6 +499,10 @@ public partial class Designer : IAsyncDisposable
 
     private void ResetGraph()
     {
+        _showRouteDecision = false;
+        _routingMode = "AllMatches";
+        _unmatchedPolicy = "Skip";
+        _defaultRouteId = null;
         _nodes.Clear();
         _joinEditors.Clear();
         _bizTalkRequirements = [];
@@ -543,6 +547,10 @@ public partial class Designer : IAsyncDisposable
 
     private void BuildFromFlow(FlowViewModel flow)
     {
+        _showRouteDecision = false;
+        _routingMode = flow.Routing?.Mode ?? "AllMatches";
+        _unmatchedPolicy = flow.Routing?.Unmatched ?? "Skip";
+        _defaultRouteId = flow.Routing?.DefaultRouteIndex is not null ? "missing-default-route" : null;
         _nodes.Clear();
         _joinEditors.Clear();
         _bizTalkRequirements = [];
@@ -601,6 +609,7 @@ public partial class Designer : IAsyncDisposable
         {
             var routeId = Guid.NewGuid().ToString("n");
             var render = CreateNode(NodeStage.Render, route.Render.Module, route.Render.Settings, order: routeIndex, routeId: routeId, name: route.Render.Name);
+            if (flow.Routing?.DefaultRouteIndex == routeIndex) _defaultRouteId = routeId;
             render.AtomicScope = NormalizeAtomicScope(route.AtomicScope);
             render.Retry = ToRetryRequest(route.Render.Retry);
             foreach (var action in route.Delivers ?? [])
@@ -818,6 +827,7 @@ public partial class Designer : IAsyncDisposable
                 interval = parsedInterval;
             }
 
+            ValidateRoutingDraft();
             var trigger = new FlowTriggerRequestViewModel(_triggerMode, interval, _runOnStartup);
             var retry = _hasDefaultRetry
                 ? new RetryPolicyRequestViewModel(_retryMaxAttempts, _retryDelaySeconds, _retryBackoff, _retryMaxDelaySeconds)
@@ -849,14 +859,14 @@ public partial class Designer : IAsyncDisposable
             {
                 var existing = await ApiClient.GetFlowAsync(flowId, CancellationToken.None);
                 saved = await ApiClient.UpdateFlowAsync(
-                    new UpdateFlowRequestViewModel(flowId, _enabled, trigger, fetchSteps, parseSteps, augmentSteps, deliverySteps, retry, existing.Category, _flowName, _migration),
+                    new UpdateFlowRequestViewModel(flowId, _enabled, trigger, fetchSteps, parseSteps, augmentSteps, deliverySteps, retry, existing.Category, _flowName, _migration, RoutingPolicy),
                     CancellationToken.None);
                 _statusMessage = $"Saved flow '{saved.Id}' with {parseSteps.Length} parse node(s) fed by {fetchSteps.Length} fetch node(s).";
             }
             else
             {
                 saved = await ApiClient.CreateFlowAsync(
-                    new CreateFlowRequestViewModel(flowId, _enabled, trigger, fetchSteps, parseSteps, augmentSteps, deliverySteps, retry, _flowName, _migration),
+                    new CreateFlowRequestViewModel(flowId, _enabled, trigger, fetchSteps, parseSteps, augmentSteps, deliverySteps, retry, _flowName, _migration, RoutingPolicy),
                     CancellationToken.None);
 
                 _statusMessage = $"Created flow '{saved.Id}' with {parseSteps.Length} parse node(s), {fetchSteps.Length} fetch node(s), {augmentSteps.Length} augment(s), and {deliverySteps.Length} delivery route(s).";

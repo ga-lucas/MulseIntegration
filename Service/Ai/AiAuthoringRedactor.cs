@@ -13,7 +13,9 @@ internal sealed record AiActionProtection(bool RequireConfirmation, bool HasComp
 internal sealed record AiRedactedDraft(
     AiFlowDoc Context,
     Dictionary<string, AiOriginalSlot> Originals,
-    Dictionary<string, AiActionProtection> Protections);
+    Dictionary<string, AiActionProtection> Protections,
+    HashSet<string> RouteSlots,
+    string? DefaultRouteSlot);
 
 internal static partial class AiAuthoringRedactor
 {
@@ -100,6 +102,16 @@ internal static partial class AiAuthoringRedactor
         context.FetchIds = context.ParseIds = context.FetchModules = context.ParseModules = context.AugmentModules
             = context.RenderModules = context.DeliverModules = context.MissingModules = null;
 
+        var routeSlots = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < context.Deliveries!.Count; index++)
+        {
+            var token = $"r{index}";
+            context.Deliveries[index].Slot = token;
+            routeSlots.Add(token);
+        }
+        var defaultRouteSlot = draft.Routing?.DefaultRouteIndex is { } defaultIndex ? $"r{defaultIndex}" : null;
+        if (context.Routing is { } routing) routing.DefaultRouteSlot = defaultRouteSlot;
+
         var originalSlots = Slots(draft);
         var contextSlots = Slots(context);
         var originals = new Dictionary<string, AiOriginalSlot>(StringComparer.Ordinal);
@@ -127,7 +139,7 @@ internal static partial class AiAuthoringRedactor
                 protections[token] = new AiActionProtection(action.RequireConfirmation, action.Compensation is not null,
                     string.IsNullOrWhiteSpace(route.AtomicScope) ? null : route.AtomicScope);
             }
-        return new AiRedactedDraft(context, originals, protections);
+        return new AiRedactedDraft(context, originals, protections, routeSlots, defaultRouteSlot);
     }
 
     private static bool IsRevealable(string key, string value, ModuleSettingDescriptor? setting, bool includeEnvironmentSettings)

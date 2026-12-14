@@ -1,0 +1,136 @@
+@using System.Text.Json
+@using System.Text.Json.Serialization
+
+<fieldset class="condition-editor">
+    <legend>Conditions</legend>
+    @if (!string.IsNullOrWhiteSpace(Description)) { <p class="field-hint">@Description</p> }
+    <p class="field-hint">All conditions must match (AND). @(RequireCondition ? "At least one condition is required." : "No conditions means always.") Text comparisons ignore case. Missing or blank values do not match, including NotEquals. Payload fields use JSON paths, not XML XPath.</p>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (!RequireCondition)
+    {
+        <button type="button" class="secondary-button" @onclick="Clear">Clear conditions (always run)</button>
+    }
+    @if (!_loadFailed)
+    {
+        @if (_conditions.Count == 0 && !RequireCondition) { <p role="status">Always run (no conditions).</p> }
+        @foreach (var condition in _conditions)
+        {
+            <fieldset @key="condition">
+                <legend>When</legend>
+                <label class="field-label">Source
+                    <select class="selector" @bind="condition.Source" @bind:after="Persist">
+                        @foreach (var source in Sources) { <option value="@source">@SourceLabel(source)</option> }
+                    </select>
+                </label>
+                @if (condition.Source is "Metadata" or "Payload" or "Literal")
+                {
+                    <label class="field-label">@PathLabel(condition.Source)
+                        <input class="mapping-input" @bind="condition.Path" @bind:after="Persist" />
+                    </label>
+                }
+                <label class="field-label">Comparison
+                    <select class="selector" @bind="condition.Operator" @bind:after="Persist">
+                        @foreach (var operation in Comparisons.Where(operation => AllowRegex || operation != "RegexMatch"))
+                        { <option value="@operation">@operation</option> }
+                    </select>
+                </label>
+                @if (condition.Operator is not ("Exists" or "IsTrue" or "IsFalse"))
+                {
+                    <label class="field-label">@(condition.Operator == "In" ? "Values (comma-separated)" : "Value")
+                        <input class="mapping-input" @bind="condition.Value" @bind:after="Persist" />
+                    </label>
+                }
+                <button type="button" class="secondary-button" disabled="@(RequireCondition && _conditions.Count == 1)" @onclick="() => Remove(condition)">Remove condition</button>
+            </fieldset>
+        }
+        <button type="button" class="secondary-button" disabled="@(_conditions.Count >= 32)" @onclick="Add">Add condition</button>
+        @if (_error is null)
+        {
+            <ConditionPreview Groups="@(new ConditionGroupViewModel[] { new("This condition set", Value) })" />
+        }
+    }
+    @if (ShowAdvanced)
+    {
+        <details>
+            <summary>Advanced conditions JSON</summary>
+            <textarea class="mapping-input" aria-label="Conditions JSON" value="@Value" @onchange="ReplaceJson"></textarea>
+        </details>
+    }
+</fieldset>
+
+@code {
+    [Parameter] public string Value { get; set; } = "[]";
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public string Description { get; set; } = "";
+    [Parameter] public bool AllowRegex { get; set; } = true;
+    [Parameter] public bool ShowAdvanced { get; set; } = true;
+    [Parameter] public bool RequireCondition { get; set; }
+    [Parameter] public bool RequirePayloadPath { get; set; }
+    private static readonly string[] Sources = ["Metadata", "Payload", "PayloadName", "ContentType", "Literal"];
+    private static readonly string[] Comparisons = ["Exists", "Equals", "NotEquals", "Contains", "StartsWith", "EndsWith", "In", "RegexMatch", "IsTrue", "IsFalse"];
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+    private List<FlowConditionViewModel> _conditions = [];
+    private string? _loaded, _error;
+    private bool _loadFailed;
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded == Value) { if (!_loadFailed) Validate(); return; }
+        _loaded = Value;
+        _error = null;
+        _loadFailed = false;
+        try
+        {
+            if (Value.Length > 65536) throw new JsonException("Conditions exceed 65536 characters.");
+            _conditions = JsonSerializer.Deserialize<List<FlowConditionViewModel>>(string.IsNullOrWhiteSpace(Value) ? "[]" : Value, Options)
+                ?? throw new JsonException("Expected an array, not null.");
+            if (_conditions.Count > 32 || _conditions.Any(condition => condition is null || condition.Path is null))
+                throw new JsonException("Use at most 32 non-null conditions with non-null paths.");
+            foreach (var condition in _conditions)
+            {
+                condition.Source = Sources.FirstOrDefault(source => source.Equals(condition.Source, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new JsonException("Unsupported condition source.");
+                condition.Operator = Comparisons.FirstOrDefault(operation => operation.Equals(condition.Operator, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new JsonException("Unsupported condition comparison.");
+                if (!AllowRegex && condition.Operator == "RegexMatch") throw new JsonException("RegexMatch is not supported in native branch conditions.");
+            }
+            Validate();
+        }
+        catch (JsonException exception)
+        {
+            _loadFailed = true;
+            _error = "Unable to edit conditions: " + exception.Message + " Repair the original JSON below; it has not been replaced.";
+        }
+    }
+
+    private void Validate() => _error = RequireCondition && _conditions.Count == 0 ? "Add at least one condition for this branch." :
+        _conditions.Any(condition =>
+            (condition.Source is "Metadata" or "Literal" || RequirePayloadPath && condition.Source == "Payload") && string.IsNullOrWhiteSpace(condition.Path)
+            || condition.Operator is not ("Exists" or "IsTrue" or "IsFalse") && condition.Value is null)
+        ? "Supply a metadata key / JSON path / literal and a comparison value where required. Incomplete conditions cannot be saved or previewed." : null;
+
+    private async Task Persist()
+    {
+        Value = _loaded = JsonSerializer.Serialize(_conditions, Options);
+        Validate();
+        await ValueChanged.InvokeAsync(Value);
+    }
+    private async Task Clear() { _loadFailed = false; _conditions = []; await Persist(); }
+    private async Task Add() { _conditions.Add(new() { Operator = "Equals", Value = "" }); await Persist(); }
+    private async Task Remove(FlowConditionViewModel condition) { _conditions.Remove(condition); await Persist(); }
+    private async Task ReplaceJson(ChangeEventArgs args)
+    {
+        Value = args.Value?.ToString() ?? "";
+        _loaded = null;
+        OnParametersSet();
+        await ValueChanged.InvokeAsync(Value);
+    }
+    private static string SourceLabel(string source) => source switch
+    {
+        "Payload" => "Payload JSON field", "PayloadName" => "Message name", "ContentType" => "Content type", _ => source
+    };
+    private string PathLabel(string source) => source switch
+    {
+        "Metadata" => "Metadata key", "Payload" => RequirePayloadPath ? "JSON path (use $ for root)" : "JSON path (blank means $)", _ => "Literal text"
+    };
+}

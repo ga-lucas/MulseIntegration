@@ -35,7 +35,9 @@ For faster restarts, [keep Keycloak running in Docker](docs/feature-reference.md
 - [Screenshot gallery](docs/screenshots.md) - dashboard, designer, and administration views
 - [Feature reference](docs/feature-reference.md) - flow design, execution, storage, and API behavior
 - [Module developer guide](Module-Developer-Guide.md) - build and load custom modules
+- [Copilot missing-transform exercise](samples/missing-transform/README.md) - prepare a prompt, test a mock, and build a plugin
 - [SpaceTrax BizTalk production evidence and native import guide](docs/biztalk-production-evidence-and-import.md) - collect production evidence and create native migration drafts safely
 - [BizTalk import compatibility plan](BizTalk-Import-Compatibility-Plan.md) - supported behavior and known gaps
 - [Notifications and reporting plan](docs/notifications-and-reporting-plan.md) - planned scheduled reports, failure alerts, and provider-neutral notification plugins
+- [UI planning and todos](docs/ui-todo.md) - proposed UI improvements, including the flows overview
 - [Service container publishing](Service/README.md)

@@ -26,6 +26,12 @@ public interface IFlowRuntime
     /// <summary>Explicitly retry exhausted source notifications, without fetching or delivering data again.</summary>
     Task<FlowExecutionResult> RetrySourceOutcomesAsync(string flowId, CancellationToken cancellationToken);
 
+    Task<Service.Models.RoutingQuarantinePreview> PreviewRoutingQuarantineAsync(string flowId, string id, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This runtime does not support routing quarantine.");
+
+    Task<FlowExecutionResult> ResolveRoutingQuarantineAsync(string flowId, string id, Service.Models.RoutingQuarantineAction action, bool discard, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This runtime does not support routing quarantine.");
+
     Task<FlowExecutionResult> ReconcileNativeEffectAsync(string flowId, string instanceId, string expectedEffectId, string evidence,
         IntegrationBatch? output, CancellationToken cancellationToken)
         => throw new NotSupportedException("This runtime does not support native effect reconciliation.");

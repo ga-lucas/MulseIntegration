@@ -67,6 +67,8 @@ public sealed partial class FlowRuntime(
                 return new FlowExecutionResult(pipeline.Id, pendingSourceWork.ExecutionStartedAt, timeProvider.GetUtcNow(), 0, [],
                     FlowExecutionOutcome.Retrying, "An earlier execution still has pending source processing or notification. No new data was fetched.", null, pendingSourceWork.NextAttemptAt);
             var checkpoints = await orchestrationStateStore.GetAllAsync(pipeline.Id, cancellationToken).ConfigureAwait(false);
+            if (checkpoints.Any(checkpoint => checkpoint.RoutingQuarantine is { State: "Pending" or "Releasing" or "Discarding" }))
+                throw new InvalidOperationException("This flow has routing quarantine awaiting deliberate release/discard or recovery. No new input was fetched. Open Routing quarantine.");
             if (checkpoints.FirstOrDefault(checkpoint => checkpoint.Native?.RecoveryPending == true) is { } nativeRecovery)
                 throw new InvalidOperationException($"Flow '{pipeline.Id}' has native instance '{nativeRecovery.InstanceId}' awaiting recovery/completion. No new data was fetched; ambiguous effects cannot be replayed automatically.");
             if (checkpoints.FirstOrDefault(checkpoint => checkpoint.Odx?.RecoveryPending == true) is { } odxRecovery)
@@ -151,8 +153,28 @@ public sealed partial class FlowRuntime(
                     resolvedFetchesForSnapshot: resolvedFetches, resolvedParsesForSnapshot: resolvedParses,
                     invoke: async ct =>
                     {
+                        var applicableInput = fetchInput;
+                        if (fetchStep.Settings.TryGetValue(ConditionJsonSetting, out var fetchCondition) && !string.IsNullOrWhiteSpace(fetchCondition)
+                            && DecisionRuntime.ParseConditions(fetchCondition, fetchStep.Module).Count > 0)
+                        {
+                            var conditionInput = fetchNode.InputParseIds.Count == 0
+                                ? new IntegrationBatch([new IntegrationPayload(fetchNode.Id, BinaryData.FromString("{}"), "application/json",
+                                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                                    {
+                                        ["flowId"] = context.FlowId, ["executionId"] = context.ExecutionId, ["fetchNodeId"] = fetchNode.Id
+                                    })])
+                                : fetchInput;
+                            var applicable = SplitBatch(conditionInput, fetchStep).ApplicableBatch;
+                            if (applicable.Count == 0)
+                            {
+                                logger.LogInformation("Flow {FlowId} execution {ExecutionId} fetch {FetchNodeId} skipped: no input matched its conditions.",
+                                    pipeline.Id, context.ExecutionId, fetchNode.Id);
+                                return IntegrationBatch.Empty;
+                            }
+                            if (fetchNode.InputParseIds.Count != 0) applicableInput = applicable;
+                        }
                         await using var fetch = await moduleCatalog.LeaseFetchAsync(fetchStep.Module, ct).ConfigureAwait(false);
-                        var fetched = await fetch.Module.FetchAsync(context, fetchInput, fetchStep, ct).ConfigureAwait(false);
+                        var fetched = await fetch.Module.FetchAsync(context, applicableInput, fetchStep, ct).ConfigureAwait(false);
                         if (fetch.Module is IFetchOutcomeModule && fetched.SourceReceipt is { } receipt)
                         {
                             context.RegisterSourceReceipt(new FetchProcessingReceipt($"{context.ExecutionId}:{fetchNode.Id}", fetchNode.Id,
@@ -353,6 +375,12 @@ public sealed partial class FlowRuntime(
         HashSet<string> failedAtomicScopes,
         CancellationToken cancellationToken)
     {
+        // Recompute from the complete saved batch, including earlier routes, so first-match/default selection
+        // cannot send an already-selected message to a later route when a delivery retry resumes.
+        IReadOnlyList<int> unmatched = [];
+        var routingPlan = pipeline.Routing is null ? null : DeliveryRouting.Plan(pipeline, postAugmentBatch, cancellationToken, out unmatched);
+        if (pipeline.Routing?.Unmatched == "Quarantine" && unmatched.Count > 0)
+            return await QuarantineRoutingAsync(pipeline, context, postAugmentBatch, unmatched, cancellationToken).ConfigureAwait(false);
         var atomicScopeFailures = new List<Exception>();
 
         for (var routeIndex = startRouteIndex; routeIndex < pipeline.Deliveries.Count; routeIndex++)
@@ -385,7 +413,7 @@ public sealed partial class FlowRuntime(
                 {
                     var renderApplicableBatch = isResumedRoute && resumeRenderInput is { } resumedRenderBatch
                         ? resumedRenderBatch
-                        : SplitBatch(postAugmentBatch, delivery.Render).ApplicableBatch;
+                        : routingPlan is not null ? routingPlan[routeIndex] : SplitBatch(postAugmentBatch, delivery.Render).ApplicableBatch;
 
                     if (renderApplicableBatch.Count == 0)
                     {
@@ -844,6 +872,7 @@ public sealed partial class FlowRuntime(
         _ = OrderSourceGraphTopologically(pipeline);
         // Resolve settings before checking dependencies, including mappingJson configuration references.
         var resolved = configValueResolver.Resolve(pipeline);
+        if (resolved.Routing is not null) DeliveryRouting.Validate(resolved.Routing, DeliveryRouting.ReadConditions(resolved));
         DurableBatchSafety.Validate(resolved);
         DurableBatchSafety.ValidateResolvedSchedule(resolved);
         FlowModuleDependencies.EnsureAvailable(resolved, moduleCatalog.GetAll());

@@ -147,7 +147,7 @@ test('individual nodes cross both origin boundaries at zoom without squashing th
     assert.deepEqual(app.calls, [['OnNodeMoved', 'shared', -210, -150]]);
 });
 
-test('panning reaches negative world coordinates and reports the signed view unchanged', async () => {
+test('panning uses the SVG screen transform even when the viewport aspect ratio differs', async () => {
     const app = setup();
     let scheduled;
     app.context.setTimeout = callback => { scheduled = callback; };
@@ -155,10 +155,10 @@ test('panning reaches negative world coordinates and reports the signed view unc
     app.events.pointerdown(app.pointer(100, 100, { target: 'body' }));
     app.events.pointermove(app.pointer(900, 500, { target: 'body' }));
     await app.events.pointerup(app.pointer(900, 500, { target: 'body' }));
-    assert.equal(app.svg.viewBox.baseVal.x, -1000);
-    assert.equal(app.svg.viewBox.baseVal.y, -500);
+    assert.equal(app.svg.viewBox.baseVal.x, -800);
+    assert.equal(app.svg.viewBox.baseVal.y, -400);
     scheduled();
-    assert.deepEqual(app.calls, [['OnViewChanged', -1000, -500, 1350, 650]]);
+    assert.deepEqual(app.calls, [['OnViewChanged', -800, -400, 1350, 650]]);
 });
 
 test('toolbox drops in a panned zoomed viewport send signed world coordinates', async () => {

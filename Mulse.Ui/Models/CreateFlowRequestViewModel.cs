@@ -10,4 +10,5 @@ public sealed record CreateFlowRequestViewModel(
     IReadOnlyList<DeliveryRouteRequestViewModel> Deliveries,
     RetryPolicyRequestViewModel? Retry = null,
     string? Name = null,
-    FlowMigrationReportViewModel? Migration = null);
+    FlowMigrationReportViewModel? Migration = null,
+    DeliveryRoutingViewModel? Routing = null);

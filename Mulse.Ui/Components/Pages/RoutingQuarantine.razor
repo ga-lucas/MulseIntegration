@@ -1,0 +1,156 @@
+@page "/quarantine"
+@using System.Text
+@using System.Text.Json
+@implements IDisposable
+@inject IMulseApiClient ApiClient
+
+<PageTitle>Routing quarantine | Mulse</PageTitle>
+<div class="page-shell">
+    <header class="page-hero"><div><p class="eyebrow">Operations</p><h1>Routing quarantine</h1><p class="lede">Inspect held post-augment batches and deliberately release or discard them.</p></div></header>
+    <Panel Title="Retention and recovery">
+        <p>One unmatched message holds the entire batch before outer render/delivery, including matched messages. New input is blocked for that flow. Sources and augments may already have performed effects; this does not guarantee source retention or rollback.</p>
+        <p>Unresolved batches never expire automatically. After release/discard and confirmed source notifications, retained payloads, source receipts and definition snapshots are removed. A small audit record remains for at least 30 days, then can be explicitly purged. Existing backups and execution history have their own retention.</p>
+        <p>Release uses the current enabled flow's routing and destinations, not fetch/parse/augment. Disable the flow, repair routing, save, then enable and preview again. Every held message must have a route. Preview never invokes a module and does not guarantee that later delivery conditions or destinations accept it.</p>
+        <p>A release is one-way: saved retries resume their frozen definition; interrupted/uncertain effects must be inspected in <a href="/history">History</a>. Never re-run input to recover quarantine. Discard explicitly abandons the entire held batch/recovery and reports failure to sources; a source may redeliver it. Earlier deliveries are not undone. Reconcile and inspect an interrupted release before discarding it.</p>
+    </Panel>
+    <StatusBanner Error="@_error" Success="@_success" />
+    <Panel Title="Retained batches">
+        <div class="action-row">
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="RefreshAsync">Refresh</button>
+            <button type="button" class="secondary-button" disabled="@(_busy || _offset == 0)" @onclick="() => PageAsync(-200)">Previous 200</button>
+            <button type="button" class="secondary-button" disabled="@(_busy || _items.Count < 200)" @onclick="() => PageAsync(200)">Next 200</button>
+        </div>
+        <p role="status">@(_busy ? "Working..." : $"Showing {_items.Count} records starting at {_offset + 1}; unresolved batches first.")</p>
+        <ul>
+            @foreach (var item in _items)
+            {
+                <li @key="item.Id"><strong>@item.FlowId</strong>: @item.State; @item.PayloadCount held, @item.UnmatchedCount unmatched; @item.CreatedAt.ToString("u")
+                    <button type="button" class="secondary-button" disabled="@_busy" aria-label="@($"Inspect quarantine {item.Id} for {item.FlowId}")" @onclick="() => InspectAsync(item, false)">Inspect @item.Id</button>
+                </li>
+            }
+        </ul>
+    </Panel>
+    @if (_detail is { } detail)
+    {
+        var item = detail.Summary;
+        <Panel Title="Selected quarantine">
+            <h2 tabindex="-1" @ref="_heading">@item.FlowId: @item.State</h2>
+            <p>Batch: @item.Id. Execution: @item.ExecutionId. @item.PayloadCount messages, @item.UnmatchedCount originally unmatched.</p>
+            @if (item.Evidence is not null) { <p>Recovery evidence: @item.Evidence</p> }
+            @if (item.ReleaseDefinitionHash is not null) { <p>Approved release definition SHA-256: <code>@item.ReleaseDefinitionHash</code></p> }
+            @if (item.ReleaseEvidence is not null && item.ReleaseEvidence != item.Evidence) { <p>Original release evidence: @item.ReleaseEvidence</p> }
+            @if (item.State is "Pending" or "Releasing" or "Discarding")
+            {
+                <p>Payloads and metadata may contain sensitive information. Reveal only when needed; do not copy them into AI prompts or shared logs.</p>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => InspectAsync(item, true)">Reveal retained payloads</button>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => InspectAsync(item, false)">Hide payloads</button>
+                @for (var index = 0; index < detail.Payloads.Count; index++)
+                {
+                    var payload = detail.Payloads[index];
+                    <details><summary>@payload.Name (@payload.ContentType): @(detail.UnmatchedPayloadIndices.Contains(index) ? "originally unmatched" : "originally matched; held with batch")</summary>
+                        <pre class="quarantine-content">@JsonSerializer.Serialize(payload.Metadata, new JsonSerializerOptions { WriteIndented = true })</pre>
+                        <pre class="quarantine-content">@PayloadText(payload)</pre>
+                    </details>
+                }
+            }
+            @if (item.State == "Pending")
+            {
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">Preview current routing before release</button>
+                @if (_preview is { } preview)
+                {
+                    <p role="status">@preview.UnmatchedCount unmatched. No modules were invoked.</p>
+                    <ol>@foreach (var count in preview.RouteCounts) { <li>@count message selections</li> }</ol>
+                }
+            }
+            @if (item.State is "Pending" or "Releasing" or "Discarding" or "Released" or "Discarded")
+            {
+                <label class="field-label">Recovery evidence (10-4096 characters; do not enter secrets)<textarea class="mapping-input" maxlength="4096" @bind="_evidence" disabled="@_busy"></textarea></label>
+                <label class="field-label">Type RELEASE, DISCARD or PURGE exactly<input class="mapping-input" autocomplete="off" @bind="_confirmation" disabled="@_busy" /></label>
+                @if (item.State == "Pending")
+                { <button type="button" class="primary-button" disabled="@(_busy || _preview is null || _preview.UnmatchedCount != 0 || !Confirmed("RELEASE"))" @onclick="() => ResolveAsync(false)">Release held batch using previewed routing</button> }
+                @if (item.State is "Pending" or "Releasing" or "Discarding")
+                { <button type="button" class="danger-button" disabled="@(_busy || !Confirmed("DISCARD"))" @onclick="() => ResolveAsync(true)">Discard held batch/recovery without replay</button> }
+                @if (item.State is "Released" or "Discarded")
+                { <button type="button" class="danger-button" disabled="@(_busy || !Confirmed("PURGE") || item.ResolvedAt > DateTimeOffset.UtcNow.AddDays(-30))" @onclick="PurgeAsync">Purge terminal audit (after 30 days)</button> }
+            }
+            @if (item.State is "Releasing" or "Discarding")
+            { <p role="status">No second release is allowed. Inspect saved retries and History, including destination evidence. Pending retries/source notifications must finish before discard.</p> }
+        </Panel>
+    }
+</div>
+
+@code {
+    private IReadOnlyList<RoutingQuarantineViewModel> _items = [];
+    private RoutingQuarantineDetailViewModel? _detail;
+    private RoutingQuarantinePreviewViewModel? _preview;
+    private string? _error, _success;
+    private string _confirmation = "", _evidence = "";
+    private int _offset;
+    private bool _busy, _focus;
+    private ElementReference _heading;
+    private readonly CancellationTokenSource _lifetime = new();
+    protected override Task OnInitializedAsync() => RefreshAsync();
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focus && _detail is not null) { _focus = false; await _heading.FocusAsync(); }
+    }
+    private bool Confirmed(string action) => _confirmation == action && _evidence.Trim().Length is >= 10 and <= 4096;
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true; _error = null; _success = null;
+        try { await action(); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or NotSupportedException or JsonException)
+        { _preview = null; _error = exception.Message; }
+        finally { _busy = false; }
+    }
+    private Task RefreshAsync() => RunAsync(async () =>
+    {
+        _detail = null; _preview = null;
+        _items = await ApiClient.GetRoutingQuarantineAsync(_lifetime.Token, _offset);
+    });
+    private Task PageAsync(int delta) { _offset = Math.Max(0, _offset + delta); return RefreshAsync(); }
+    private Task InspectAsync(RoutingQuarantineViewModel item, bool reveal) => RunAsync(async () =>
+    {
+        _detail = null; _preview = null; _confirmation = ""; _evidence = "";
+        _detail = await ApiClient.GetRoutingQuarantineDetailAsync(item.FlowId, item.Id, reveal, _lifetime.Token);
+        _focus = true;
+    });
+    private Task PreviewAsync() => RunAsync(async () =>
+    {
+        var item = _detail!.Summary;
+        _preview = null;
+        _preview = await ApiClient.PreviewRoutingQuarantineAsync(item.FlowId, item.Id, _lifetime.Token);
+        if (_preview.Version != item.Version) { _preview = null; throw new InvalidOperationException("Quarantine changed. Inspect it again."); }
+    });
+    private Task ResolveAsync(bool discard) => RunAsync(async () =>
+    {
+        var item = _detail?.Summary ?? throw new InvalidOperationException("Inspect a retained batch before acting.");
+        if (!Confirmed(discard ? "DISCARD" : "RELEASE")) throw new InvalidOperationException("Type the exact action and provide recovery evidence first.");
+        if (!discard && (item.State != "Pending" || _preview is null || _preview.UnmatchedCount != 0 || _preview.Version != item.Version))
+            throw new InvalidOperationException("Preview the current routing with no unmatched messages before release.");
+        if (discard && item.State is not ("Pending" or "Releasing" or "Discarding")) throw new InvalidOperationException("This batch is already resolved.");
+        var action = new RoutingQuarantineActionViewModel(_confirmation, _evidence, item.Version, _preview?.DefinitionHash);
+        _detail = null; _preview = null;
+        var result = await ApiClient.ResolveRoutingQuarantineAsync(item.FlowId, item.Id, action, discard, _lifetime.Token);
+        _items = await ApiClient.GetRoutingQuarantineAsync(_lifetime.Token, _offset);
+        _detail = await ApiClient.GetRoutingQuarantineDetailAsync(item.FlowId, item.Id, false, _lifetime.Token);
+        if (result.Outcome == "Completed" && _detail.Summary.State is "Releasing" or "Discarding")
+            _error = $"Recovery remains held: {result.Detail}. Inspect History/source outcomes before acting again.";
+        else _success = $"{result.Outcome}: {result.Detail ?? "Quarantine resolution finished."}";
+        _confirmation = ""; _evidence = ""; _focus = true;
+    });
+    private Task PurgeAsync() => RunAsync(async () =>
+    {
+        var item = _detail?.Summary ?? throw new InvalidOperationException("Inspect a terminal audit before purging.");
+        if (!Confirmed("PURGE") || item.State is not ("Released" or "Discarded")) throw new InvalidOperationException("Type PURGE and provide evidence for a terminal record first.");
+        await ApiClient.PurgeRoutingQuarantineAsync(item.FlowId, item.Id, new(_confirmation, _evidence, item.Version), _lifetime.Token);
+        _detail = null; _preview = null; _success = "Terminal audit purged.";
+        _items = await ApiClient.GetRoutingQuarantineAsync(_lifetime.Token, _offset);
+    });
+    private static string PayloadText(RoutingQuarantinePayloadViewModel payload)
+        => payload.ContentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) || payload.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase) || payload.ContentType.Contains("xml", StringComparison.OrdinalIgnoreCase)
+            ? Encoding.UTF8.GetString(Convert.FromBase64String(payload.ContentBase64)) : "Base64: " + payload.ContentBase64;
+    public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }
+}

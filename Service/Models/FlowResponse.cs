@@ -34,7 +34,8 @@ public sealed record FlowResponse(
     string? Category = null,
     IReadOnlyList<string>? MissingModules = null,
     string? Name = null,
-    Mulse.Modules.Pipeline.FlowMigrationReport? Migration = null);
+    Mulse.Modules.Pipeline.FlowMigrationReport? Migration = null,
+    Mulse.Modules.Pipeline.DeliveryRoutingDefinition? Routing = null);
 
 /// <summary>
 /// Round-trippable trigger shape matching <see cref="FlowTriggerRequest"/>. Kept as a distinct type

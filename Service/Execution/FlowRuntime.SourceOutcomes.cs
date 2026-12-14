@@ -66,7 +66,7 @@ public sealed partial class FlowRuntime
         if (context.SourceReceipts.Count == 0)
         {
             if (context.DeliveryFailures.Count == 0 && context.PendingCheckpointCompletion is { } pending)
-                await orchestrationStateStore.DeleteAsync(pending.FlowId, pending.CorrelationKey, cancellationToken).ConfigureAwait(false);
+                await CompleteCheckpointAsync(pending.FlowId, pending.CorrelationKey, cancellationToken).ConfigureAwait(false);
             await flowRetryStateStore.DeleteAllForExecutionAsync(pipeline.Id, context.ExecutionId, cancellationToken).ConfigureAwait(false);
             return result;
         }
@@ -137,8 +137,9 @@ public sealed partial class FlowRuntime
         }
         await PersistSourceCompletionAsync(pipeline, context, completion, context.SourceReceipts.Count, 0,
             timeProvider.GetUtcNow(), null, cancellationToken).ConfigureAwait(false);
-        if (completion.Outcome.Succeeded && completion.CheckpointFlowId is { } checkpointFlow && completion.CheckpointCorrelationKey is { } checkpointKey)
-            await orchestrationStateStore.DeleteAsync(checkpointFlow, checkpointKey, cancellationToken).ConfigureAwait(false);
+        if (completion.CheckpointFlowId is { } checkpointFlow && completion.CheckpointCorrelationKey is { } checkpointKey
+            && (completion.Outcome.Succeeded || (await orchestrationStateStore.GetAsync(checkpointFlow, checkpointKey, cancellationToken).ConfigureAwait(false))?.RoutingQuarantine?.State == "Discarding"))
+            await CompleteCheckpointAsync(checkpointFlow, checkpointKey, cancellationToken).ConfigureAwait(false);
         await flowRetryStateStore.DeleteAllForExecutionAsync(pipeline.Id, context.ExecutionId, cancellationToken).ConfigureAwait(false);
         if (completion.ThrowProcessingFailure)
         {

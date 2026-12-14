@@ -14,6 +14,17 @@ public interface IMulseApiClient
 
     Task<IReadOnlyList<FlowCheckpointViewModel>> GetFlowCheckpointsAsync(string flowId, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<RoutingQuarantineViewModel>> GetRoutingQuarantineAsync(CancellationToken cancellationToken, int skip = 0)
+        => throw new NotSupportedException("This API client does not support routing quarantine.");
+    Task<RoutingQuarantineDetailViewModel> GetRoutingQuarantineDetailAsync(string flowId, string id, bool includePayload, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support routing quarantine.");
+    Task<RoutingQuarantinePreviewViewModel> PreviewRoutingQuarantineAsync(string flowId, string id, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support routing quarantine.");
+    Task<FlowRunViewModel> ResolveRoutingQuarantineAsync(string flowId, string id, RoutingQuarantineActionViewModel action, bool discard, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support routing quarantine.");
+    Task PurgeRoutingQuarantineAsync(string flowId, string id, RoutingQuarantineActionViewModel action, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support routing quarantine.");
+
     Task<IReadOnlyList<HistoryExecutionViewModel>> GetHistoryExecutionsAsync(string? flowId, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support execution history.");
 
@@ -47,6 +58,9 @@ public interface IMulseApiClient
     Task<ParsedDataPreviewViewModel> PreviewParsedDataMappingAsync(ParsedDataPreviewRequestViewModel request, CancellationToken cancellationToken);
 
     Task<XmlMappingPreviewViewModel> PreviewXmlMappingAsync(XmlMappingPreviewRequestViewModel request, CancellationToken cancellationToken);
+
+    Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support condition preview.");
 
     Task<NativeFlowTestResponseViewModel> TestNativeFlowAsync(NativeFlowTestRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support isolated native testing.");

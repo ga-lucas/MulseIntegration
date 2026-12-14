@@ -41,7 +41,7 @@ public partial class Designer
                         node.Compensation.Settings, AuthoringRetry(node.Compensation.Retry), node.Compensation.Name), node.RequireConfirmation)).ToArray(),
                 NormalizeAtomicScope(route.Render!.AtomicScope))).ToArray(),
             _hasDefaultRetry ? new(_retryMaxAttempts, _retryDelaySeconds, _retryBackoff, _retryMaxDelaySeconds) : null,
-            Category: _authoringCategory, Name: _flowName, Migration: _migration);
+            Category: _authoringCategory, Name: _flowName, Migration: _migration, Routing: RoutingPolicy);
         return JsonSerializer.Serialize(draft, JsonOptions);
     }
 
@@ -74,6 +74,11 @@ public partial class Designer
             throw new InvalidOperationException("The proposal contains incomplete steps. The current draft was not replaced.");
         if (next.TriggerMode == "Interval" && next.Interval is not { Ticks: > 0 })
             throw new InvalidOperationException("The proposal has an invalid trigger interval.");
+        if (next.Routing is { } routing
+            && (routing.Mode is not ("AllMatches" or "FirstMatch")
+                || routing.Unmatched is not ("Skip" or "Fail" or "Quarantine")
+                || routing.DefaultRouteIndex is { } defaultIndex && (defaultIndex < 0 || defaultIndex >= next.Deliveries.Count)))
+            throw new InvalidOperationException("The proposal has an invalid delivery-routing policy or default route.");
         BuildFromFlow(next with { Enabled = false, RunOnStartup = false });
         _assistantUndoDraft = current;
         _assistantAppliedDraft = CaptureAuthoringDraft();

@@ -47,7 +47,7 @@ public static class FlowEndpoints
                 cancellationToken.ThrowIfCancellationRequested();
                 _ = flows.GetById(flowId);
                 return TypedResults.Ok(store.GetState().OrchestrationCheckpoints
-                    .Where(checkpoint => checkpoint.FlowId.Equals(flowId, StringComparison.OrdinalIgnoreCase))
+                    .Where(checkpoint => checkpoint.FlowId.Equals(flowId, StringComparison.OrdinalIgnoreCase) && checkpoint.RoutingQuarantine is null)
                     .OrderBy(checkpoint => checkpoint.CorrelationKey, StringComparer.OrdinalIgnoreCase)
                     .Select(checkpoint =>
                     {

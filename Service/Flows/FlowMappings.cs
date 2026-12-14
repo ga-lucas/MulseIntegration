@@ -28,7 +28,8 @@ internal static class FlowMappings
             new FlowTriggerResponse(flow.Trigger.Mode, flow.Trigger.Interval, flow.Trigger.RunOnStartup),
             flow.Category,
             Name: flow.Name,
-            Migration: flow.Migration);
+            Migration: flow.Migration,
+            Routing: flow.Routing);
     }
 
     /// <summary>
@@ -44,6 +45,7 @@ internal static class FlowMappings
             Name = string.IsNullOrWhiteSpace(request.Name) ? null : request.Name.Trim(),
             Category = NormalizeCategory(request.Category),
             Migration = request.Migration,
+            Routing = request.Routing,
             Enabled = request.Enabled,
             Trigger = new PipelineTriggerOptions
             {
@@ -84,6 +86,7 @@ internal static class FlowMappings
             Parses = pipeline.Parses,
             Augments = augments ?? pipeline.Augments,
             Deliveries = pipeline.Deliveries,
+            Routing = pipeline.Routing,
             Retry = pipeline.Retry
         };
     }

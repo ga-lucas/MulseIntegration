@@ -226,7 +226,10 @@ public partial class Designer : IHandleEvent
             RetryDelaySeconds = _retryDelaySeconds,
             RetryBackoff = _retryBackoff,
             RetryMaxDelaySeconds = _retryMaxDelaySeconds,
-            Category = _authoringCategory
+            Category = _authoringCategory,
+            RoutingMode = _routingMode,
+            UnmatchedPolicy = _unmatchedPolicy,
+            DefaultRouteId = _defaultRouteId
         }, JsonOptions);
 
         string? migrationJson = null;
@@ -284,6 +287,9 @@ public partial class Designer : IHandleEvent
         _retryBackoff = header.RetryBackoff;
         _retryMaxDelaySeconds = header.RetryMaxDelaySeconds;
         _authoringCategory = header.Category;
+        _routingMode = header.RoutingMode;
+        _unmatchedPolicy = header.UnmatchedPolicy;
+        _defaultRouteId = header.DefaultRouteId;
 
         _migration = snapshot.MigrationJson is null
             ? null
@@ -349,6 +355,10 @@ public partial class Designer : IHandleEvent
 
     private sealed class DraftHeader
     {
+        public string RoutingMode { get; init; } = "AllMatches";
+        public string UnmatchedPolicy { get; init; } = "Skip";
+        public string? DefaultRouteId { get; init; }
+
         public string FlowId { get; init; } = string.Empty;
 
         public string FlowName { get; init; } = string.Empty;

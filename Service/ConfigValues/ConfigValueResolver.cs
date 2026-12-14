@@ -52,6 +52,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
             Name = pipeline.Name,
             Category = pipeline.Category,
             Migration = pipeline.Migration,
+            Routing = pipeline.Routing,
             Enabled = pipeline.Enabled,
             Trigger = pipeline.Trigger,
             Fetches = pipeline.Fetches.Select(fetch => ResolveFetchNode(fetch, configValues, missingReferences)).ToList(),

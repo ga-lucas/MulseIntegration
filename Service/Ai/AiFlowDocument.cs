@@ -57,6 +57,7 @@ internal sealed class AiFlowDoc
     public List<AiRouteDoc>? Deliveries { get; set; }
     public AiRetryDoc? Retry { get; set; }
     public string? Category { get; set; }
+    public AiRoutingDoc? Routing { get; set; }
     public List<string>? MissingModules { get; set; }
     public JsonElement? Migration { get; set; }
 }
@@ -77,9 +78,18 @@ internal sealed class AiParseDoc
 
 internal sealed class AiRouteDoc
 {
+    public string? Slot { get; set; }
     public AiStepDoc? Render { get; set; }
     public List<AiActionDoc>? Delivers { get; set; }
     public string? AtomicScope { get; set; }
+}
+
+internal sealed class AiRoutingDoc
+{
+    public string? Mode { get; set; }
+    public string? Unmatched { get; set; }
+    public int? DefaultRouteIndex { get; set; }
+    public string? DefaultRouteSlot { get; set; }
 }
 
 internal sealed class AiActionDoc

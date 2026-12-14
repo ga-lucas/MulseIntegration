@@ -21,7 +21,8 @@ public sealed record FlowViewModel(
     string? Category = null,
     IReadOnlyList<string>? MissingModules = null,
     string? Name = null,
-    FlowMigrationReportViewModel? Migration = null)
+    FlowMigrationReportViewModel? Migration = null,
+    DeliveryRoutingViewModel? Routing = null)
 {
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Id : Name;
 }

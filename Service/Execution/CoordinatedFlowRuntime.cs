@@ -26,6 +26,10 @@ public sealed class CoordinatedFlowRuntime(IFlowRuntime inner, ProcessingCoordin
         => RunAsync(retryState.FlowId, token => inner.ResumeRetryAsync(retryState, token), cancellationToken);
     public Task<FlowExecutionResult> RetrySourceOutcomesAsync(string flowId, CancellationToken cancellationToken)
         => RunAsync(flowId, token => inner.RetrySourceOutcomesAsync(flowId, token), cancellationToken);
+    public Task<Service.Models.RoutingQuarantinePreview> PreviewRoutingQuarantineAsync(string flowId, string id, CancellationToken cancellationToken)
+        => inner.PreviewRoutingQuarantineAsync(flowId, id, cancellationToken);
+    public Task<FlowExecutionResult> ResolveRoutingQuarantineAsync(string flowId, string id, Service.Models.RoutingQuarantineAction action, bool discard, CancellationToken cancellationToken)
+        => RunAsync(flowId, token => inner.ResolveRoutingQuarantineAsync(flowId, id, action, discard, token), cancellationToken);
     public Task<FlowExecutionResult> ReconcileNativeEffectAsync(string flowId, string instanceId, string expectedEffectId, string evidence, IntegrationBatch? output, CancellationToken cancellationToken)
         => RunAsync(flowId, token => inner.ReconcileNativeEffectAsync(flowId, instanceId, expectedEffectId, evidence, output, token), cancellationToken);
 }

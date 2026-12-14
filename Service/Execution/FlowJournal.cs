@@ -137,6 +137,15 @@ public sealed class FlowJournal : IDurableInbox
             return true;
         }, true, cancellationToken);
 
+    public Task EnsureNoUncertainDeliveriesAsync(string executionId, CancellationToken cancellationToken)
+        => UseAsync(async session =>
+        {
+            var key = Key(executionId);
+            if (await session.Db.Deliveries.AnyAsync(row => row.ExecutionKey == key && (row.State == "Unknown" || row.State == "InFlight"), cancellationToken).ConfigureAwait(false))
+                throw new FlowDurabilityException("Reconcile uncertain delivery effects in History before resolving routing quarantine; no effect was replayed.");
+            return true;
+        }, false, cancellationToken);
+
     public Task BeginAsync(PipelineDefinition pipeline, FlowExecutionContext context, CancellationToken cancellationToken)
         => UseAsync(async session =>
         {

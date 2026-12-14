@@ -61,6 +61,30 @@ public sealed class FlowRunbookTests
     private static string Section(FlowRunbook runbook, string title) => string.Join("\n", runbook.Sections.Single(section => section.Title == title).Lines);
 
     [Fact]
+    public void ExplicitRoutingPolicy_DescribesPriorityDefaultAndUnmatchedFailure()
+    {
+        var flow = new PipelineDefinition { Id = "routing", Routing = new("FirstMatch", "Fail", 0), Deliveries = Flow().Deliveries };
+        var outputs = Section(Runbook().Build(flow, Config, null, Now), "Outputs");
+        Assert.Contains("first matching normal route", outputs);
+        Assert.Contains("Default: route 1", outputs);
+        Assert.Contains("not on delivery failure", outputs);
+        Assert.Contains("earlier source/augment effects are not undone", outputs);
+        Assert.DoesNotContain(SecretValue, outputs);
+    }
+
+    [Fact]
+    public void QuarantinePolicy_DescribesWholeBatchRetentionAndDeliberateRecovery()
+    {
+        var flow = new PipelineDefinition { Id = "routing", Routing = new("FirstMatch", "Quarantine"), Deliveries = Flow().Deliveries };
+        var outputs = Section(Runbook().Build(flow, Config, null, Now), "Outputs");
+        Assert.Contains("entire post-augment batch", outputs);
+        Assert.Contains("deliberate release/discard", outputs);
+        Assert.Contains("source retention is not guaranteed", outputs);
+        Assert.Contains("minimum 30-day audit", outputs);
+        Assert.DoesNotContain("Unmatched messages skip delivery", outputs);
+    }
+
+    [Fact]
     public void ItDescribesTheScheduleInputsOutputsAndRetry()
     {
         var runbook = Runbook().Build(Flow(), Config, null, Now);

@@ -34,6 +34,8 @@ public sealed class PipelineDefinition
 
     public List<DeliveryRouteDefinition> Deliveries { get; init; } = [];
 
+    public DeliveryRoutingDefinition? Routing { get; init; }
+
     /// <summary>
     /// Default retry policy applied to every step in this flow that doesn't define its own
     /// <see cref="ModuleStepDefinition.Retry"/>. <c>null</c> means steps without their own policy get exactly one

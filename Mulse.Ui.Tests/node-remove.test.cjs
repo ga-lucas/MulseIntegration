@@ -33,7 +33,7 @@ function setup() {
     return { events, calls, captured, svg, pointer };
 }
 
-for (const actionClass of ['.node-remove', '.node-edit-steps']) {
+for (const actionClass of ['.node-remove', '.node-edit-steps', '.route-branch-button', '.route-decision']) {
     test(`${actionClass} button and its content do not drag, capture the pointer or prevent native focus/click`, async () => {
         const app = setup();
         const event = app.pointer(true, 0, actionClass);

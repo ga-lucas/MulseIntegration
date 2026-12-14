@@ -88,6 +88,38 @@ function updateEdges(svg, nodeId) {
         const control = (x1 + x2) / 2;
         edge.setAttribute('d', `M ${x1} ${y1} C ${control} ${y1}, ${control} ${y2}, ${x2} ${y2}`);
     });
+    updateRouteDecision(svg);
+}
+
+function updateRouteDecision(svg) {
+    const graph = svg.querySelector('.route-decision-graph');
+    if (!graph) return;
+    const branches = [...graph.querySelectorAll('.route-branch')]
+        .map(branch => ({ branch, position: nodePosition(svg, branch.dataset.routeRender) }))
+        .filter(item => item.position);
+    if (!branches.length) return;
+    const x = Math.min(...branches.map(item => item.position.x)) - Number(graph.dataset.decisionGap) + 80;
+    const minY = Math.min(...branches.map(item => item.position.y));
+    const y = (minY + Math.max(...branches.map(item => item.position.y)) + NODE_HEIGHT) / 2;
+    const radius = Number(graph.dataset.decisionRadius);
+    const curve = (x1, y1, x2, y2) => {
+        const control = (x1 + x2) / 2;
+        return `M ${x1} ${y1} C ${control} ${y1}, ${control} ${y2}, ${x2} ${y2}`;
+    };
+    graph.querySelector('.route-decision').setAttribute('transform', `translate(${x}, ${y})`);
+    const heading = graph.querySelector('.route-decision-heading');
+    heading.setAttribute('x', x - 130);
+    heading.setAttribute('y', minY - 82);
+    for (const { branch, position } of branches) {
+        branch.querySelector('.route-branch-edge').setAttribute('d', curve(x + radius, y, position.x, position.y + NODE_HEIGHT / 2));
+        const label = branch.querySelector('.route-branch-label');
+        label.setAttribute('x', position.x - 280);
+        label.setAttribute('y', position.y + 4);
+    }
+    graph.querySelectorAll('.route-decision-input').forEach(edge => {
+        const from = nodePosition(svg, edge.dataset.routeInput);
+        if (from) edge.setAttribute('d', curve(from.x + NODE_WIDTH, from.y + NODE_HEIGHT / 2, x - radius, y));
+    });
 }
 
 function suppressNextClick() {
@@ -136,7 +168,8 @@ export function initialize(svg, dotNetRef) {
     };
 
     const onPointerDown = event => {
-        if (state.drag || event.button !== 0 || event.target.closest('.node-remove') || event.target.closest('.node-port') || event.target.closest('.node-edit-steps')) {
+        if (state.drag || event.button !== 0 || event.target.closest('.node-remove') || event.target.closest('.node-port')
+            || event.target.closest('.node-edit-steps') || event.target.closest('.route-branch-button') || event.target.closest('.route-decision')) {
             return;
         }
 
@@ -178,6 +211,10 @@ export function initialize(svg, dotNetRef) {
 
         const vb = svg.viewBox.baseVal;
         const rect = svg.getBoundingClientRect();
+        const matrix = svg.getScreenCTM();
+        const origin = matrix ? toSvgPoint(svg, event) : null;
+        const right = matrix ? toSvgPoint(svg, { clientX: event.clientX + 1, clientY: event.clientY }) : null;
+        const down = matrix ? toSvgPoint(svg, { clientX: event.clientX, clientY: event.clientY + 1 }) : null;
         state.drag = {
             kind: 'pan',
             pointerId: event.pointerId,
@@ -185,8 +222,8 @@ export function initialize(svg, dotNetRef) {
             startClientY: event.clientY,
             originX: vb.x,
             originY: vb.y,
-            scaleX: vb.width / rect.width,
-            scaleY: vb.height / rect.height,
+            scaleX: origin ? right.x - origin.x : vb.width / rect.width,
+            scaleY: origin ? down.y - origin.y : vb.height / rect.height,
             moved: false
         };
         svg.classList.add('panning');
@@ -308,7 +345,7 @@ export function initialize(svg, dotNetRef) {
         return dotNetRef.invokeMethodAsync('OnSourceConnectionDrop', sourceId, targetId);
     };
     const onKeyDown = event => {
-        if (event.target.matches('.flow-node') && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        if ((event.target.matches('.flow-node') || event.target.matches('.route-decision')) && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
     };
 
     svg.addEventListener('dragstart', onConnectionStart);
@@ -358,8 +395,11 @@ export function zoomBy(svg, factor, dotNetRef) {
     }
 
     const rect = svg.getBoundingClientRect();
+    const surface = svg.closest('.canvas-surface')?.getBoundingClientRect() ?? rect;
+    const left = Math.max(rect.left, surface.left), right = Math.min(rect.right, surface.right);
+    const top = Math.max(rect.top, surface.top), bottom = Math.min(rect.bottom, surface.bottom);
     const state = svg.__flowCanvas?.state;
-    applyZoom(svg, factor, rect.left + (rect.width / 2), rect.top + (rect.height / 2), state);
+    applyZoom(svg, factor, (left + right) / 2, (top + bottom) / 2, state);
 
     if (dotNetRef) {
         const vb = svg.viewBox.baseVal;

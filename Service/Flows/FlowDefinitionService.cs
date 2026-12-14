@@ -114,6 +114,7 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         var availableModules = available.Select(static entry => entry.Descriptor).ToArray();
 
         ValidateSourceGraph(pipeline);
+        if (pipeline.Routing is not null) DeliveryRouting.Validate(pipeline.Routing, DeliveryRouting.ReadConditions(pipeline));
         DurableBatchSafety.Validate(pipeline);
         if (pipeline.Enabled && pipeline.Augments.Any(step => step.Module.Equals("durable-batch-augment", StringComparison.OrdinalIgnoreCase)))
             DurableBatchSafety.ValidateResolvedSchedule(new ConfigValueResolver(runtimeConfigurationStore).Resolve(pipeline));
@@ -126,6 +127,7 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         foreach (var fetch in pipeline.Fetches)
         {
             ValidateModuleReference(fetch.Fetch.Module, ModuleKind.Fetch, availableModules, pipeline.Id);
+            ValidateConditions(fetch.Fetch, pipeline.Id);
         }
 
         foreach (var parse in pipeline.Parses)

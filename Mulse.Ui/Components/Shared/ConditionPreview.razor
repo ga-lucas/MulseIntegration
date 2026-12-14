@@ -1,0 +1,83 @@
+@using System.Text.Json
+@using Mulse.Ui.Services
+@implements IDisposable
+@inject IServiceProvider Services
+
+<details>
+    <summary>@Title</summary>
+    <p class="field-hint">Use synthetic samples only. This evaluates conditions using the runtime engine on the Service. It does not fetch, parse, render, deliver, call AI, resolve configuration references, or save samples. @(Routing is null ? "Every matching group runs; this is not first-match routing." : $"Routing: {Routing.Mode}; unmatched: {Routing.Unmatched}. The explicit default receives only messages with no other selected route.")</p>
+    <label class="field-label">Synthetic messages (JSON array: name, content, contentType, metadata)
+        <textarea class="mapping-input" aria-label="Condition preview samples" @bind="_samples" @bind:after="Invalidate"></textarea>
+    </label>
+    <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">Preview conditions</button>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_result is not null)
+    {
+        @if (_result.Results.Any(result => result.WouldFail))
+        { <p class="status-banner error" role="alert">This batch would fail before any render or delivery because at least one message is unmatched. Selections below are diagnostic only; none would be delivered. No quarantine is created.</p> }
+        @if (_result.Results.Any(result => result.WouldQuarantine))
+        { <p class="status-banner" role="status">This entire batch would be persistently quarantined before outer delivery because at least one message is unmatched. This preview does not save a quarantine.</p> }
+        <ul aria-live="polite">
+            @foreach (var result in _result.Results)
+            {
+                <li>
+                    <strong>@result.SampleName:</strong>
+                    @if (result.WouldFail)
+                    { <strong>No match: fails the entire batch before delivery.</strong> }
+                    else if (result.WouldQuarantine)
+                    { <strong>No match: holds the entire batch in routing quarantine.</strong> }
+                    else if (result.MatchingGroups.Count == 0)
+                    { <span>No match. Follow the stage behavior described above: parse/augment pass through; fetch/render/deliver exclude. If these are all route conditions, no route receives this message.</span> }
+                    else
+                    {
+                        <span>@string.Join(", ", result.MatchingGroups.Select(index => Groups[index].Name))</span>
+                        @if (result.MatchingGroups.Count > 1) { <strong> Multiple matches: every matching route can deliver this message.</strong> }
+                    }
+                </li>
+            }
+        </ul>
+        <p class="field-hint">This tests only these conditions and routing policy against these samples. Later stages, delivery conditions, and module failures may still prevent delivery. A normal route without conditions matches every message; only an explicitly selected default is a fallback. Delivery rejection or failure does not trigger fallback.</p>
+    }
+</details>
+
+@code {
+    [Parameter] public IReadOnlyList<ConditionGroupViewModel> Groups { get; set; } = [];
+    [Parameter] public DeliveryRoutingViewModel? Routing { get; set; }
+    [Parameter] public string Title { get; set; } = "Preview with synthetic messages";
+    private string _samples = "[{\"name\":\"sample\",\"content\":\"{}\",\"contentType\":\"application/json\",\"metadata\":{\"TransportType\":\"FILE\",\"{http://Shs.SpaceTrax2.Interfaces.Core.Schemas.Properties.CoreProperties}TransportType\":\"FILE\"}}]";
+    private string? _definition, _error;
+    private ConditionPreviewResponseViewModel? _result;
+    private bool _busy;
+    private int _revision;
+    private readonly CancellationTokenSource _lifetime = new();
+    protected override void OnParametersSet()
+    {
+        var definition = JsonSerializer.Serialize(new { Groups, Routing });
+        if (definition == _definition) return;
+        _definition = definition;
+        Invalidate();
+    }
+    private void Invalidate() { _revision++; _result = null; _error = null; }
+    private async Task PreviewAsync()
+    {
+        _error = null;
+        _result = null;
+        if (Services.GetService(typeof(IMulseApiClient)) is not IMulseApiClient api)
+        { _error = "The condition preview API is unavailable."; return; }
+        var revision = _revision;
+        _busy = true;
+        try
+        {
+            if (_samples.Length > 262144) throw new JsonException("Samples exceed 262144 characters.");
+            var samples = JsonSerializer.Deserialize<List<ConditionSampleViewModel>>(_samples, JsonSerializerOptions.Web)
+                ?? throw new JsonException("Supply a sample array, not null.");
+            var result = await api.PreviewConditionsAsync(new(Groups, samples, Routing), _lifetime.Token);
+            if (revision == _revision) _result = result;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is JsonException or HttpRequestException or InvalidOperationException or NotSupportedException)
+        { if (revision == _revision) _error = exception.Message; }
+        finally { _busy = false; }
+    }
+    public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }
+}

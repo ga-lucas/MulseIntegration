@@ -27,6 +27,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\samples\missing-transform\native-flow.json" Link="samples\missing-transform\native-flow.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Service\Service.csproj" />
     <ProjectReference Include="..\Mulse.Ui\Mulse.Ui.csproj" />
     <ProjectReference Include="..\Mulse.Excel\Mulse.Excel.csproj" />

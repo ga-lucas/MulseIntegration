@@ -213,6 +213,90 @@ permanent **deliver action** failure is recorded while other actions continue; t
 `Completed` with failure details. A render failure without an atomic scope terminates processing.
 Always inspect `outcome` **and** `detail`, not just the HTTP status or `Completed` label.
 
+**Conditional routing:** select a render node's **Conditions** to filter original post-augment messages
+before rendering. Conditions in one set use AND and case-insensitive comparisons. Missing/blank metadata
+does not match, including `NotEquals`. Parse/augment nonmatches pass through; render/deliver nonmatches
+are excluded from that route/action. Delivery conditions see rendered output, which may have lost the
+original metadata. Fetch conditions run before fetching; root fetch conditions can only inspect execution
+context (`flowId`, `executionId`, `fetchNodeId`, JSON `{}`), not documents that have not yet been fetched.
+Existing fetch `conditionJson` that was previously ignored is now enforced; review it before upgrading.
+
+Open the **Delivery routing** diamond, or **Routing policies and default route** in a delivery node's
+Properties, to choose **All matching routes** (existing behavior) or **First matching route only**.
+Selection is per original message, not per batch. First-match uses saved route order; **Move route
+earlier/later** changes priority, while dragging on the canvas does not. A normal unconditional route
+still matches every message and can shadow later routes in first-match mode.
+
+An explicit **Default route** receives only messages with no matching normal route, regardless of its
+position. Clear that route's render conditions explicitly before selecting it as default. Renderer errors,
+delivery filters and destination failures never cause fallback. **When no route matches** can skip delivery
+(existing behavior), fail, or persistently quarantine the entire post-augment batch before any outer-route
+render/deliver invocation. Sources and augments, including native internal effects, may already have run;
+neither fail nor quarantine undoes those effects or guarantees source retention. **Fail** still creates no
+quarantine/routing retry and uses existing source failure callbacks. **Quarantine** instead holds source
+receipts without sending success/failure notifications until deliberate recovery. Inspect history/source
+outcomes/checkpoints before manually rerunning; do not re-fetch to recover a quarantine.
+
+The optional create/update and persisted-definition property is:
+
+```json
+"routing": { "mode": "FirstMatch", "unmatched": "Fail", "defaultRouteIndex": 2 }
+```
+
+`defaultRouteIndex` is zero-based (the example selects route 3), or `null` for no default. Omit `routing`
+to preserve all-matches/skip behavior. Policies survive save/reload, duplication, enable toggles, config
+resolution and saved retry snapshots. A stage retry uses its saved resolved definition and complete
+post-augment batch, so it neither re-fetches nor falls through to another route. Pending durable
+checkpoints still block policy edits except routing/destination-only repairs for an initial pending routing
+quarantine. The isolated synthetic route preview uses the same selector and reports whole-batch failure or
+quarantine without invoking modules or saving samples. AI authoring supports explicit policies: trusted
+route slots preserve default identity across reorder/add/remove; proposed delivery order defines priority.
+Omitting an existing policy, losing its original default, and invalid policies/default conditions are rejected.
+
+**Persistent routing quarantine:** choose `"unmatched": "Quarantine"` to hold the entire mixed batch,
+including already matched messages. The run returns `Suspended` with a quarantine ID/detail. The checkpoint
+stores post-augment payloads, originally unmatched indices, original resolved settings and source receipts
+using existing JSON/database persistence and its configured encryption. Enable workspace encryption before
+retaining sensitive production data. Storage failures hold processing without acknowledging sources or
+starting outer delivery; source-side retention still depends on the source module/protocol.
+
+Open **Routing quarantine** in the main menu. Lists/details do not include payload bodies unless explicitly
+revealed, and responses are `no-store`; access uses the normal workspace API authorization policy. Records
+are paged in batches of 200 with unresolved work first. Payload inspection distinguishes originally unmatched
+messages from matched messages held with them. Retained batches block new source runs, automatic/manual
+collection release, flow deletion and workspace replacement.
+
+To release: disable the flow, repair its routing/destinations only, save, then enable and **Preview current
+routing before release**. This preview evaluates the actual stored batch without invoking modules or AI.
+Every message must have a selected route, even when the current unmatched policy is Skip. Supply 10-4096
+characters of recovery evidence and type `RELEASE`. The server verifies both inspected record version and
+previewed resolved-definition SHA-256, persists a one-way Releasing transition/frozen definition, then runs
+only current outer render/delivery routes against the retained batch. It never re-fetches/parses/augments.
+Preflight proves routing selection, not that renderers, later delivery filters or destinations accept data.
+
+Saved release retries retain that definition and original execution/source identities. A second release is
+never offered after the transition, including after a crash. Uncertain database delivery outcomes require
+History reconciliation; pending retry/source-notification work must finish before an operator can discard.
+Use source-outcome retry to recover exhausted acknowledgements without replaying delivery. Native/collector
+parent checkpoints are completed only with terminal quarantine/source acknowledgement cleanup.
+
+`DISCARD` plus evidence abandons the held batch/recovery without additional delivery and notifies original
+sources of failure; sources may redeliver. It does not roll back earlier deliveries/effects. An interrupted
+Discarding transition without saved notification work may be explicitly continued. Inspect and reconcile
+external evidence before abandoning an interrupted release. A Completed run with failure details is not
+proof of successful delivery: inspect both detail and quarantine state.
+
+Unresolved data never expires automatically. Confirmed release/discard removes its retained payloads,
+source receipts and full definition snapshots; counts, timestamps, final evidence and approved release
+hash/evidence remain as an audit. Terminal audit records have a minimum 30-day retention, then require
+`PURGE` plus evidence; they continue to block flow deletion/workspace replacement until purged. Copies in
+execution history, backups, sources or destinations have independent retention. Monitor retained storage.
+
+API: `GET /api/quarantine/?skip=0`; `GET /api/quarantine/{flowId}/{id}` (payloads only with
+`?includePayload=true`); `POST .../preview`; `POST .../release`, `.../discard` and `.../purge`.
+Actions require `confirmation`, `evidence` and inspected `version`; release additionally requires the
+preview's `definitionHash`. No quarantine action automatically changes installed flow definitions.
+
 **Database delivery safety:** top-level deliver stages persist their input, resolved step and continuation
 before invocation. The delivery journal progresses through Prepared, InFlight and Succeeded. An exception,
 cancellation or restart during an attempted effect leaves Unknown and holds the execution, instead of

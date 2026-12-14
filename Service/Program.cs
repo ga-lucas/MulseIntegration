@@ -80,6 +80,7 @@ app.MapConfigValueEndpoints();
 app.MapEncryptionEndpoints();
 app.MapStorageEndpoints();
 app.MapHistoryEndpoints();
+app.MapRoutingQuarantineEndpoints();
 app.MapProcessingEndpoints();
 app.MapHttpInboundEndpoints();
 app.MapAiAuthoringEndpoints();

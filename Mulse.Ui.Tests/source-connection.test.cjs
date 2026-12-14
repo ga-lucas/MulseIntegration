@@ -23,7 +23,7 @@ function setup() {
             button: 0, pointerId: 1, dataTransfer: transfer,
             target: { closest: selector => selector === '.flow-node' ? node
                 : selector === `.${kind}-port` || selector === '.node-port' && ['input', 'output'].includes(kind) ? port : null,
-                matches: selector => kind === 'node' && selector === '.flow-node' },
+                matches: selector => kind === 'node' && selector === '.flow-node' || kind === 'decision' && selector === '.route-decision' },
             preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }
         };
     }
@@ -62,10 +62,12 @@ test('file drops, unrelated drags and drops outside input handles are not interc
 
 test('keyboard selection prevents scroll only for Enter/Space on nodes and all listeners are disposed', () => {
     const app = setup();
-    for (const key of ['Enter', ' ']) {
-        const node = { ...app.event('node'), key };
-        app.events.keydown(node);
-        assert.equal(node.prevented, true);
+    for (const kind of ['node', 'decision']) {
+        for (const key of ['Enter', ' ']) {
+            const node = { ...app.event(kind), key };
+            app.events.keydown(node);
+            assert.equal(node.prevented, true);
+        }
     }
     const tab = { ...app.event('node'), key: 'Tab' };
     const button = { ...app.event('input'), key: ' ' };

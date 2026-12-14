@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "durable": true,
+  "outputMessage": "sample",
+  "nodes": [
+    {
+      "id": "save-sample",
+      "name": "Save the input",
+      "kind": "SaveMessage",
+      "messageName": "sample"
+    },
+    {
+      "id": "declare-code",
+      "name": "Declare result",
+      "kind": "DeclareVariable",
+      "variable": "normalizedCode",
+      "variableType": "String",
+      "expression": { "kind": "Literal", "literal": { "type": "String", "value": "" } }
+    },
+    {
+      "id": "normalize-code",
+      "name": "Normalize a sample partner code",
+      "kind": "InvokeTransform",
+      "module": "sample-partner-code-normalize",
+      "variable": "normalizedCode",
+      "transformInputs": [
+        { "kind": "Literal", "literal": { "type": "String", "value": "  ac-42  " } }
+      ]
+    },
+    {
+      "id": "write-result",
+      "name": "Write the result to sample metadata",
+      "kind": "SetMessageValue",
+      "target": { "kind": "Metadata", "messageName": "sample", "metadataKey": "normalizedPartnerCode" },
+      "expression": { "kind": "Variable", "literal": null, "variable": "normalizedCode" }
+    }
+  ]
+}

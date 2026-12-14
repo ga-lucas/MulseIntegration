@@ -79,6 +79,12 @@ public sealed record FlowChangeSummary(IReadOnlyList<string> Changes, IReadOnlyL
 
         if (Text(before, "category") != Text(after, "category"))
             changes.Add($"Category changed from {Quote(Text(before, "category"))} to {Quote(Text(after, "category"))}.");
+        if (Text(before, "routingMode") != Text(after, "routingMode") || Text(before, "unmatchedPolicy") != Text(after, "unmatchedPolicy")
+            || Text(before, "defaultRouteId") != Text(after, "defaultRouteId"))
+        {
+            changes.Add("Delivery-routing selection, default route or unmatched-message policy changed.");
+            cautions.Add("Routing policies can change which destinations receive each message. Preview overlaps and unmatched messages before enabling the flow.");
+        }
     }
 
     private static string DefaultRetryText(JsonObject header)

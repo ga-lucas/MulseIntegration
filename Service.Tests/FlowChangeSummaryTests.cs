@@ -40,6 +40,19 @@ public sealed class FlowChangeSummaryTests
         => FlowChangeSummary.Build(beforeHeader, before, afterHeader, after);
 
     [Fact]
+    public void RoutingPolicyChange_IsReportedWithoutExposingInternalRouteIdentity()
+    {
+        var after = JsonNode.Parse(Header())!;
+        after["routingMode"] = "FirstMatch";
+        after["unmatchedPolicy"] = "Fail";
+        after["defaultRouteId"] = "internal-route-identity";
+        var summary = Build(Header(), [], after.ToJsonString(), []);
+        Assert.Contains(summary.Changes, change => change.Contains("Delivery-routing", StringComparison.Ordinal));
+        Assert.Contains(summary.Cautions, caution => caution.Contains("Preview overlaps", StringComparison.Ordinal));
+        Assert.DoesNotContain("internal-route-identity", string.Join(" ", summary.Changes));
+    }
+
+    [Fact]
     public void NoDifferenceOrOnlyMovedNodes_ProducesNothing()
     {
         var summary = Build(Header(), [Node(4, "sftp", "Send", x: 10, y: 10)], Header(), [Node(4, "sftp", "Send", x: 400, y: 90)]);

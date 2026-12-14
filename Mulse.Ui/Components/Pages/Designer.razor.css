@@ -227,6 +227,19 @@
     fill: var(--warning-text);
 }
 
+.route-decision { cursor: pointer; }
+.route-decision-body { fill: var(--surface-panel); stroke: var(--accent); stroke-width: 2; }
+.route-decision.selected .route-decision-body, .route-decision:focus-visible .route-decision-body { stroke-width: 4; }
+.route-decision:focus-visible { outline: none; }
+.route-decision-symbol { fill: var(--text-primary); font-size: 18px; font-weight: 700; }
+.route-branch-label, .route-decision-heading { overflow: visible; }
+.route-branch-button { display: flex; flex-direction: column; justify-content: center; gap: 3px; width: 100%; height: 100%; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-panel); color: var(--text-primary); text-align: left; cursor: pointer; font: inherit; font-size: 12px; box-sizing: border-box; }
+.route-branch-button strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.route-branch-button span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.route-branch-button:hover, .route-branch-button:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+.route-overview-row { margin-block: 1rem; padding-block: .5rem; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.route-overview-row h4, .route-overview-row p { margin-block: .5rem; }
+
 .source-lane-body {
     fill: var(--surface-panel);
     fill-opacity: 0.85;
@@ -440,6 +453,11 @@
     .designer-topbar { padding: 1rem; }
     .designer-surface { padding: 0.75rem; }
     .designer-topbar-actions > button { flex: 1 1 auto; }
+
+    /* Keep fitted graph text usable on phones; the camera remains pannable and the surface scrolls. */
+    .canvas-surface { overflow: auto; }
+    .flow-canvas { min-width: 2200px; }
+    .zoom-controls { position: sticky; top: 1rem; left: 1rem; bottom: auto; width: max-content; height: 2.5rem; box-sizing: border-box; margin-bottom: -2.5rem; }
 
     .designer-save-bar {
         padding: 0.75rem;

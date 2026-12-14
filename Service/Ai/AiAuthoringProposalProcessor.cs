@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mulse.Modules.ControlFlow;
+using Service.Flows;
 
 namespace Service.Ai;
 
@@ -27,6 +28,7 @@ internal static class AiAuthoringProposalProcessor
         catch (JsonException exception) { return Fail($"The proposal does not match the flow schema{(exception.Path is { Length: > 0 } path ? $" (at {path})" : "")}."); }
         if (proposal is null) return Fail("The proposal must be a JSON object.");
         AiAuthoringRedactor.Normalize(proposal);
+        PreserveRoutingIdentity(proposal, draft, redacted, errors);
 
         // Server-controlled fields: the model has no authority over identity, provenance, enablement or startup runs.
         proposal.Id = draft.Id ?? "";
@@ -47,6 +49,8 @@ internal static class AiAuthoringProposalProcessor
         if (errors.Count > 0) return new AiProposalResult(null, errors.Distinct().Take(25).ToArray());
 
         foreach (var slot in slots) slot.Step.Slot = null;
+        foreach (var route in proposal.Deliveries!) route.Slot = null;
+        if (proposal.Routing is { } routing) routing.DefaultRouteSlot = null;
         var fetches = proposal.Fetches!;
         var parses = proposal.Parses!;
         var routes = proposal.Deliveries!;
@@ -60,6 +64,45 @@ internal static class AiAuthoringProposalProcessor
         return new AiProposalResult(JsonSerializer.Serialize(proposal, AiAuthoringJson.Options), []);
 
         AiProposalResult Fail(string message) => new(null, [message]);
+    }
+
+    private static void PreserveRoutingIdentity(AiFlowDoc proposal, AiFlowDoc draft, AiRedactedDraft redacted, List<string> errors)
+    {
+        if (draft.Routing is not null && proposal.Routing is null)
+        {
+            errors.Add("The proposal omitted the explicit delivery-routing policy; keep its mode, unmatched behavior and default route.");
+            return;
+        }
+        if (proposal.Routing is not { } routing) return;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var route in proposal.Deliveries!)
+        {
+            if (string.IsNullOrWhiteSpace(route.Slot)) continue;
+            if (!redacted.RouteSlots.Contains(route.Slot))
+                errors.Add($"Route slot '{route.Slot}' is not a trusted route identity.");
+            else if (!seen.Add(route.Slot))
+                errors.Add($"Route slot '{route.Slot}' is used by more than one route.");
+        }
+
+        if (redacted.DefaultRouteSlot is { } defaultSlot)
+        {
+            if (!string.Equals(routing.DefaultRouteSlot, defaultSlot, StringComparison.Ordinal))
+            {
+                errors.Add("The proposal changed or omitted the original default-route identity; keep its route slot so the default cannot move to another route.");
+                return;
+            }
+            var matches = proposal.Deliveries!.Select((route, index) => (route, index))
+                .Where(item => string.Equals(item.route.Slot, defaultSlot, StringComparison.Ordinal)).ToArray();
+            if (matches.Length != 1)
+            {
+                errors.Add("The proposal removed or duplicated the original default route; keep its route slot or edit the default manually.");
+                return;
+            }
+            routing.DefaultRouteIndex = matches[0].index;
+        }
+        else if (routing.DefaultRouteSlot is not null)
+            errors.Add("The proposal supplied an untrusted default-route identity; choose the default using its zero-based route index.");
     }
 
     private static void ApplyTrigger(AiFlowDoc proposal, AiFlowDoc draft, List<string> errors)
@@ -188,6 +231,11 @@ internal static class AiAuthoringProposalProcessor
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or NotSupportedException)
             { errors.Add($"Step '{parse.Module}' has invalid conditionJson."); }
         }
+        if (errors.Count == 0)
+        {
+            try { DeliveryRouting.Validate(pipeline.Routing, DeliveryRouting.ReadConditions(pipeline)); }
+            catch (ArgumentException exception) { errors.Add(exception.Message); }
+        }
 
         foreach (var augment in pipeline.Augments)
         {
@@ -258,6 +306,7 @@ internal static class AiAuthoringProposalProcessor
                     RequireConfirmation = action.RequireConfirmation
                 }).ToList()
             }).ToList(),
+            Routing = doc.Routing is { } routing ? new(routing.Mode ?? string.Empty, routing.Unmatched ?? string.Empty, routing.DefaultRouteIndex) : null,
             Retry = Retry(doc.Retry)
         };
     }

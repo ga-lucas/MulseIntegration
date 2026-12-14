@@ -157,6 +157,17 @@ public sealed partial class AssistFlowRunbook(IModuleCatalog catalog, AssistExpl
     private RunbookSection Outputs(PipelineDefinition flow, ModuleDescriptor[] descriptors, SortedDictionary<string, SortedSet<string>> references, SortedDictionary<string, string> modulesUsed)
     {
         var lines = new List<string>();
+        if (flow.Routing is { } routing)
+        {
+            lines.Add(routing.Mode == "FirstMatch" ? "Routing: first matching normal route per message, in saved route order." : "Routing: every matching normal route per message.");
+            if (routing.DefaultRouteIndex is { } fallback) lines.Add($"Default: route {fallback + 1}, only when no normal route matches (not on delivery failure).");
+            lines.Add(routing.Unmatched switch
+            {
+                "Fail" => "Unmatched messages fail the whole post-augment batch before outer route rendering/delivery; earlier source/augment effects are not undone. No routing retry or quarantine is created.",
+                "Quarantine" => "One unmatched message persistently quarantines the entire post-augment batch before outer rendering/delivery and blocks new input until deliberate release/discard. Source/augment effects are not undone and source retention is not guaranteed. Unresolved data never expires; confirmed resolution removes retained payloads and keeps a minimum 30-day audit.",
+                _ => "Unmatched messages skip delivery."
+            });
+        }
         for (var route = 0; route < flow.Deliveries.Count; route++)
         {
             var delivery = flow.Deliveries[route];

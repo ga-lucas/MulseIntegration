@@ -1,0 +1,11 @@
+.quarantine-content {
+    max-height: 24rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+li {
+    overflow-wrap: anywhere;
+    margin-block: 0.75rem;
+}

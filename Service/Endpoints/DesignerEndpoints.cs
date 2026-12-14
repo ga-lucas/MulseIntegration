@@ -9,6 +9,16 @@ public static class DesignerEndpoints
     public static WebApplication MapDesignerEndpoints(this WebApplication app)
     {
         Service.Mapping.ParsedDataMappingEndpoints.MapParsedDataMappingEndpoints(app);
+        app.MapPost("/api/flow-designer/conditions/preview", (ConditionPreviewRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(Service.Flows.ConditionPreview.Evaluate(request, cancellationToken));
+            })
+            .WithName("PreviewFlowConditions")
+            .WithSummary("Evaluate synthetic messages against condition groups without invoking modules or deliveries")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         app.MapPost("/api/flow-designer/xml-mapping/schemas", (XmlSchemaAnalysisRequest request, CancellationToken cancellationToken) =>
                 TypedResults.Ok(Service.Mapping.XmlSchemaInspector.Analyze(request.Schemas, cancellationToken)))
             .WithName("AnalyzeXmlMappingSchemas")

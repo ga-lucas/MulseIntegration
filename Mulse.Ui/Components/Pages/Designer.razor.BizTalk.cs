@@ -173,6 +173,10 @@ public partial class Designer
     {
         var draft = candidate.DraftFlow;
 
+        _routingMode = "AllMatches";
+        _unmatchedPolicy = "Skip";
+        _defaultRouteId = null;
+        _showRouteDecision = false;
         _nodes.Clear();
         _joinEditors.Clear();
         _selectedNodeId = null;

@@ -23,4 +23,6 @@ public sealed class FlowOrchestrationCheckpoint
     public FlowOdxCheckpointState? Odx { get; init; }
 
     public FlowNativeCheckpointState? Native { get; init; }
+
+    public FlowRoutingQuarantineState? RoutingQuarantine { get; init; }
 }

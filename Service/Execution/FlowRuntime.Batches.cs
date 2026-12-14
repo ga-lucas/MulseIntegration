@@ -15,7 +15,8 @@ public sealed partial class FlowRuntime
             if ((await flowRetryStateStore.GetAllAsync(cancellationToken).ConfigureAwait(false))
                 .Any(retry => retry.FlowId.Equals(pipeline.Id, StringComparison.OrdinalIgnoreCase))) return null;
             var checkpoints = await orchestrationStateStore.GetAllAsync(pipeline.Id, cancellationToken).ConfigureAwait(false);
-            if (checkpoints.Any(checkpoint => checkpoint.Batch?.Ready == true || checkpoint.Odx?.RecoveryPending == true || checkpoint.Native?.RecoveryPending == true)) return null;
+            if (checkpoints.Any(checkpoint => checkpoint.Batch?.Ready == true || checkpoint.Odx?.RecoveryPending == true || checkpoint.Native?.RecoveryPending == true
+                || checkpoint.RoutingQuarantine is { State: "Pending" or "Releasing" or "Discarding" })) return null;
             var due = FindDueBatch(checkpoints);
             if (due is not null) return await ReleaseBatchCoreAsync(pipeline, due, cancellationToken).ConfigureAwait(false);
             var odx = FindDueOdx(checkpoints);
@@ -41,8 +42,8 @@ public sealed partial class FlowRuntime
             if ((await flowRetryStateStore.GetAllAsync(cancellationToken).ConfigureAwait(false)).Any(retry => retry.FlowId.Equals(pipeline.Id, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("This flow has pending retry/source work. Resolve it before releasing another batch.");
             var checkpoints = await orchestrationStateStore.GetAllAsync(pipeline.Id, cancellationToken).ConfigureAwait(false);
-            if (checkpoints.Any(checkpoint => checkpoint.Batch?.Ready == true))
-                throw new InvalidOperationException("This flow has already-released batch data awaiting completion/recovery. Manual release cannot replay it.");
+            if (checkpoints.Any(checkpoint => checkpoint.Batch?.Ready == true || checkpoint.RoutingQuarantine is { State: "Pending" or "Releasing" or "Discarding" }))
+                throw new InvalidOperationException("This flow has already-released batch data or routing quarantine awaiting completion/recovery. Manual collection release cannot replay or bypass it.");
             var checkpoint = checkpoints.FirstOrDefault(candidate => candidate.InstanceId == instanceId && candidate.Batch is not null)
                 ?? throw new KeyNotFoundException("The selected collecting batch no longer exists. Refresh checkpoints before confirming release.");
             if (checkpoint.Payloads.Count != expectedPayloadCount)

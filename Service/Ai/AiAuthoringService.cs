@@ -26,11 +26,13 @@ internal sealed partial class AiAuthoringService(
         - Only use module ids that exist in MODULE_CATALOG with the matching kind (fetch/parse/orchestrationAugment/render/deliver). Never invent modules.
         - A setting value of "[WITHHELD]" stands for an existing hidden value. Keep that value and keep the step's "slot" token and module so the server can restore it. Never guess hidden values.
         - You may write new literal setting values for new settings. For credentials and environment specific values use {{config:name}} or {{secret:name}} references instead of literals.
-        - Keep the "slot" token of every existing step you keep, even when you reorder steps. Omit "slot" on new steps.
+        - Keep the "slot" token of every existing step and delivery route you keep, even when you reorder them. Omit "slot" on new steps and routes.
+        - A routing.defaultRouteSlot token identifies the original default route. Keep it unchanged with that route; the server will update defaultRouteIndex if the route moves. Never omit or replace the original default route identity.
+        - When routing.mode is FirstMatch, deliveries array order is priority. Preserve the order unless the operator asks to change priority. Keep an existing routing object and its mode/unmatched policy unless asked to change them; mode is AllMatches or FirstMatch, unmatched is Skip, Fail or Quarantine, and defaultRouteIndex is zero-based.
         - Never remove or lower requireConfirmation, compensation or atomicScope protections that exist on a deliver action; the server rejects such proposals.
         - The server controls id, category, migration, enabled and runOnStartup; they are ignored in your proposal and flows are always saved disabled.
         - Respond with exactly one JSON object and nothing else: {"reply":"short explanation for the operator","proposal":null or a complete flow document}.
-        - A proposal is the complete replacement flow in the same camelCase shape as FLOW_DRAFT (name, triggerMode, interval, retry, fetches[{id,fetch{slot,module,name,settings,retry},inputParseIds}], parses[{id,parse{...},fetchNodeIds}], augments[step], deliveries[{render,delivers[{deliver,compensation,requireConfirmation}],atomicScope}]). Omit derived arrays such as fetchIds.
+        - A proposal is the complete replacement flow in the same camelCase shape as FLOW_DRAFT (name, triggerMode, interval, retry, fetches[{id,fetch{slot,module,name,settings,retry},inputParseIds}], parses[{id,parse{...},fetchNodeIds}], augments[step], deliveries[{slot,render,delivers[{deliver,compensation,requireConfirmation}],atomicScope}], routing{mode,unmatched,defaultRouteIndex,defaultRouteSlot}). Omit derived arrays such as fetchIds.
         - Every fetch node must be consumed by at least one parse node, ids must be unique across fetch and parse nodes, and the graph must be acyclic.
         - Set proposal to null when the operator is only asking a question or the request is unclear.
         """;

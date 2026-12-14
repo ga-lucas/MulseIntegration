@@ -547,7 +547,7 @@
             <button class="secondary-button" @onclick="FitView" title="Reset to fit">Fit</button>
         </div>
 
-        <svg @ref="_canvasElement" class="flow-canvas" width="100%" height="100%" viewBox="@F(_viewX) @F(_viewY) @F(_viewW) @F(_viewH)" @onclick="() => _selectedNodeId = null" @onkeydown="HandleCanvasKey">
+        <svg @ref="_canvasElement" class="flow-canvas" width="100%" height="100%" viewBox="@F(_viewX) @F(_viewY) @F(_viewW) @F(_viewH)" @onclick="ClearCanvasSelection" @onkeydown="HandleCanvasKey">
             <defs>
                 <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                     <path d="M 0 0 L 10 5 L 0 10 z" class="edge-arrow" />
@@ -571,7 +571,8 @@
                 </g>
             }
 
-            @foreach (var edge in BuildEdges())
+            @{ var routing = RouteDecision; }
+            @foreach (var edge in BuildEdges().Where(edge => routing is null || edge.To.Stage != NodeStage.Render))
             {
                 <path class="flow-edge @(edge.IsDependency ? "dependency" : null)"
                       data-edge-from="@edge.From.Id"
@@ -581,6 +582,49 @@
                       marker-end="@(edge.IsDependency ? "url(#dependency-arrow)" : "url(#flow-arrow)")">
                     <title>@(edge.IsDependency ? $"Lookup input: parsed rows from {NodeHeading(edge.From)} supply {NodeHeading(edge.To)}. This does not join rows." : $"Batch flow: {NodeHeading(edge.From)} to {NodeHeading(edge.To)}.")</title>
                 </path>
+            }
+
+            @if (routing is not null)
+            {
+                <g class="route-decision-graph" data-decision-gap="@F(RouteDecisionGap)" data-decision-radius="@F(RouteDecisionRadius)">
+                    @foreach (var input in BuildEdges().Where(edge => edge.To.Stage == NodeStage.Render).Select(edge => edge.From).Distinct())
+                    {
+                        <path class="flow-edge route-decision-input" data-route-input="@input.Id"
+                              d="@RouteCurve(input.X + NodeWidth, input.Y + NodeHeight / 2, routing.X - RouteDecisionRadius, routing.Y)" marker-end="url(#flow-arrow)">
+                            <title>Post-augment batch from @NodeHeading(input) to delivery routing. No row matching or module is added.</title>
+                        </path>
+                    }
+                    @foreach (var render in routing.Renders)
+                    {
+                        var caption = BranchCaption(render);
+                        var description = BranchCaption(render, compact: false);
+                        <g class="route-branch" @key="render.Id" data-route-render="@render.Id">
+                            <path class="flow-edge route-branch-edge" d="@RouteCurve(routing.X + RouteDecisionRadius, routing.Y, render.X, render.Y + NodeHeight / 2)" marker-end="url(#flow-arrow)" />
+                            <foreignObject class="route-branch-label" x="@F(render.X - 280)" y="@F(render.Y + 4)" width="250" height="88">
+                                <button type="button" class="route-branch-button" aria-label="@($"Edit conditions for {NodeHeading(render)}. {description}")" title="@description"
+                                        @onclick="() => SelectNode(render)" @onclick:stopPropagation @onkeydown:stopPropagation>
+                                    <strong>Route @RouteNumber(render): @NodeHeading(render)</strong>
+                                    <span>@caption</span>
+                                </button>
+                            </foreignObject>
+                        </g>
+                    }
+                    <g class="route-decision @(SelectedNode is null && _showRouteDecision ? "selected" : null)" role="button" tabindex="0"
+                       aria-label="@($"Delivery routing: {RoutingDescription} Open route overview.")"
+                       transform="translate(@F(routing.X), @F(routing.Y))"
+                       @onclick="SelectRouteDecision" @onclick:stopPropagation @onkeydown="SelectRouteDecisionByKey" @onkeydown:stopPropagation>
+                        <title>Delivery routing - @RoutingDescription</title>
+                        <polygon class="route-decision-body" points="0,-28 28,0 0,28 -28,0" />
+                        <text class="route-decision-symbol" x="0" y="5" text-anchor="middle">?</text>
+                    </g>
+                    <foreignObject class="route-decision-heading" x="@F(routing.X - 130)" y="@F(routing.HeaderY)" width="260" height="72">
+                        <button type="button" class="route-branch-button" @onclick="SelectRouteDecision" @onclick:stopPropagation @onkeydown:stopPropagation>
+                            <strong>Delivery routing</strong>
+                            <span>@RoutingModeLabel</span>
+                            <span>@UnmatchedLabel</span>
+                        </button>
+                    </foreignObject>
+                </g>
             }
 
             @{
@@ -602,6 +646,13 @@
                     <text class="node-stage" x="16" y="26">@Truncate(NodeHeading(node), 18)</text>
                     <text class="node-title" x="16" y="52">@Truncate(NodeTitle(node), 26)</text>
                     <text class="node-subtitle" x="16" y="74">@(IsNativeAugment(node) ? "Control flow" : NodeSubtitle(node))</text>
+                    @if (HasConditions(node))
+                    {
+                        <g>
+                            <title>@ConditionGuidance(node)</title>
+                            <text class="node-stage" x="16" y="91">CONDITIONAL</text>
+                        </g>
+                    }
                     @if (IsNativeAugment(node))
                     {
                         <foreignObject x="112" y="60" width="90" height="30">
@@ -650,9 +701,55 @@
     <aside class="designer-properties dock-panel" aria-labelledby="properties-heading">
         <h2 id="properties-heading" class="dock-heading">Properties</h2>
         <div class="dock-body">
-        @if (SelectedNode is null)
+        @if (SelectedNode is null && _showRouteDecision && Routes.Count > 0)
         {
-            <p class="panel-hint">Select a node on the canvas to choose its module and edit its settings.</p>
+            <h3>Delivery routing</h3>
+            <p class="field-hint">@RoutingDescription</p>
+            <p class="field-hint">This diamond represents the existing render conditions and explicit routing policy. Delivery conditions are evaluated separately against rendered output.</p>
+            <label class="field-label">Route selection
+                <select class="selector" aria-label="Route selection" value="@_routingMode" @onchange="args => ChangeRouting(args.Value?.ToString() ?? string.Empty, _unmatchedPolicy, _defaultRouteId)">
+                    <option value="AllMatches">All matching routes (existing behavior)</option>
+                    <option value="FirstMatch">First matching route only (saved route order)</option>
+                </select>
+            </label>
+            <label class="field-label">When no route matches
+                <select class="selector" aria-label="Unmatched message policy" value="@_unmatchedPolicy" @onchange="args => ChangeRouting(_routingMode, args.Value?.ToString() ?? string.Empty, _defaultRouteId)">
+                    <option value="Skip">Skip delivery (existing behavior)</option>
+                    <option value="Fail">Fail the batch before any render or delivery</option>
+                    <option value="Quarantine">Quarantine the entire batch for deliberate recovery</option>
+                </select>
+            </label>
+            <label class="field-label">Default route (only if no normal route matches)
+                <select class="selector" aria-label="Default delivery route" value="@(_defaultRouteId ?? string.Empty)" @onchange="args => ChangeRouting(_routingMode, _unmatchedPolicy, args.Value?.ToString())">
+                    <option value="">None</option>
+                    @foreach (var candidate in Routes.Where(candidate => candidate.Render is not null))
+                    {
+                        <option value="@candidate.RouteId" disabled="@HasConditions(candidate.Render!)">Route @RouteNumber(candidate.Render!): @NodeHeading(candidate.Render!)</option>
+                    }
+                </select>
+            </label>
+            @if (_defaultRouteId is not null && !Routes.Any(route => route.RouteId == _defaultRouteId))
+            { <p class="status-banner error" role="alert">The default route was removed. Select another route or None before saving.</p> }
+            <p class="field-hint">Clear a route's render conditions explicitly before selecting it as default. The default is tested last regardless of position. First-match uses saved route order, not canvas coordinates. An earlier unconditional normal route wins every message.</p>
+            <p class="field-hint">Fail checks the entire post-augment batch before any outer route renders or delivers, but creates no quarantine or automatic routing retry. Quarantine persistently holds the entire batch (including matched messages) before outer delivery and blocks new input until deliberate release/discard in <a href="/quarantine">Routing quarantine</a>. Sources and augments, including native internal deliveries, may already have performed effects; source retention is not guaranteed. Saved retries keep their original definition; destination failure never tries another route.</p>
+            @foreach (var render in Routes.Select(route => route.Render).OfType<FlowNode>())
+            {
+                var route = FindRoute(render.RouteId)!;
+                <section class="route-overview-row" @key="render.Id">
+                    <h4>Route @RouteNumber(render): @NodeHeading(render)</h4>
+                    <p>@BranchCaption(render, compact: false)</p>
+                    <p>@route.Delivers.Count configured delivery action(s)</p>
+                    <button type="button" class="secondary-button" @onclick="() => SelectNode(render)">Edit conditions</button>
+                    <button type="button" class="secondary-button" @onclick="() => CopyConditionalRoute(route)">Copy as another conditional route</button>
+                    <button type="button" class="secondary-button" disabled="@(route.RouteId == Routes.First().RouteId)" @onclick="() => MoveRoute(route, -1)">Move route earlier</button>
+                    <button type="button" class="secondary-button" disabled="@(route.RouteId == Routes.Last().RouteId)" @onclick="() => MoveRoute(route, 1)">Move route later</button>
+                </section>
+            }
+            <ConditionPreview Groups="@RouteConditionGroups()" Routing="@RoutingPolicy" Title="Preview all route conditions" />
+        }
+        else if (SelectedNode is null)
+        {
+            <p class="panel-hint">Select a node on the canvas to choose its module and edit its settings. Select the delivery-routing diamond to review branches.</p>
         }
         else
         {
@@ -698,6 +795,16 @@
             @if (catalogModule is not null)
             {
                 <HelpTooltip Label="Module description">@catalogModule.Description</HelpTooltip>
+            }
+
+            @if (node.ModuleId is "native-control-flow-augment" or "odx-program-augment" or "durable-batch-augment")
+            {
+                <p class="field-hint">Durable blocks cannot be selectively skipped: source receipts may cover several messages. Use conditions inside native control flow, or separate source flows for durable collectors. Remove any existing stage conditions before saving a durable block.</p>
+            }
+            @if (node.ModuleId is not ("native-control-flow-augment" or "odx-program-augment" or "durable-batch-augment") || node.Settings.ContainsKey("conditionJson"))
+            {
+                <ConditionEditor @key='(node.Id, "conditions")' Value='@node.Settings.GetValueOrDefault("conditionJson", "[]")'
+                                 ValueChanged="value => SetNodeConditions(node, value)" Description="@ConditionGuidance(node)" />
             }
 
             @if (node.Stage == NodeStage.Fetch)
@@ -1050,6 +1157,7 @@
                 var descriptorKeys = catalogModule?.Settings.Select(static setting => setting.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
                     ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var extraKeys = node.Settings.Keys.Where(key => !descriptorKeys.Contains(key)
+                    && !key.Equals("conditionJson", StringComparison.OrdinalIgnoreCase)
                     && !(IsNativeAugment(node) && key.Equals("flowJson", StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(static key => key, StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -1097,6 +1205,15 @@
                     var deliverCount = route?.Delivers.Count ?? 0;
                     <h3>Delivery route</h3>
                     <HelpTooltip Label="Delivery route">Route @RouteNumber(node) renders once and hands the same output to its @deliverCount deliver node(s). Each deliver runs independently, unless the route has an atomic scope.</HelpTooltip>
+                    <p class="field-hint">@RoutingDescription</p>
+                    <button type="button" class="secondary-button" @onclick="SelectRouteDecision">Routing policies and default route</button>
+                    <p class="field-hint">Conditions choose configured destinations; they do not bind message-provided addresses. Review the endpoint, credentials and (for SFTP) host verification in each delivery module.</p>
+                    @if (route?.Render is { } conditionRender)
+                    {
+                        <button type="button" class="secondary-button" @onclick="() => SelectNode(conditionRender)">Edit route conditions</button>
+                        <button type="button" class="secondary-button" @onclick="() => CopyConditionalRoute(route)">Copy as another conditional route</button>
+                    }
+                    <ConditionPreview Groups="@RouteConditionGroups()" Routing="@RoutingPolicy" Title="Preview all route conditions" />
 
                     @if (route?.Render is { } routeRender)
                     {

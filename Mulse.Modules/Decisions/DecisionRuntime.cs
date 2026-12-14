@@ -13,12 +13,29 @@ public static class DecisionRuntime
     {
         try
         {
-            return JsonSerializer.Deserialize<DecisionConditionDefinition[]>(decisionJson, SerializerOptions)
-                ?? [];
+            var conditions = JsonSerializer.Deserialize<DecisionConditionDefinition[]>(decisionJson, SerializerOptions)
+                ?? throw new JsonException("Expected a conditions array, not null.");
+            foreach (var condition in conditions)
+            {
+                if (condition is null || !Enum.IsDefined(typeof(DecisionValueSourceKind), condition.Source)
+                    || !Enum.IsDefined(typeof(DecisionComparisonOperator), condition.Operator) || condition.Path is null)
+                    throw new JsonException("Conditions require a known source and comparison and a non-null path.");
+                if (condition.Source is DecisionValueSourceKind.Metadata or DecisionValueSourceKind.Literal && string.IsNullOrWhiteSpace(condition.Path))
+                    throw new JsonException("Metadata conditions require a key; literal conditions require text.");
+                if (condition.Operator is not (DecisionComparisonOperator.Exists or DecisionComparisonOperator.IsTrue or DecisionComparisonOperator.IsFalse)
+                    && condition.Value is null)
+                    throw new JsonException("This comparison requires a value.");
+                if (condition.Operator == DecisionComparisonOperator.RegexMatch)
+                {
+                    try { _ = new Regex(condition.Value!, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
+                    catch (ArgumentException exception) { throw new JsonException("Invalid regular expression.", exception); }
+                }
+            }
+            return conditions;
         }
         catch (JsonException exception)
         {
-            throw new ArgumentException($"Module or step '{ownerId}' has invalid conditionJson content.", nameof(decisionJson), exception);
+            throw new ArgumentException($"Module or step '{ownerId}' has invalid conditionJson content: {exception.Message}", nameof(decisionJson), exception);
         }
     }
 
@@ -77,7 +94,7 @@ public static class DecisionRuntime
             DecisionComparisonOperator.StartsWith => values.Any(value => StartsWith(value, condition.Value)),
             DecisionComparisonOperator.EndsWith => values.Any(value => EndsWith(value, condition.Value)),
             DecisionComparisonOperator.In => values.Any(value => IsInSet(value, condition.Value)),
-            DecisionComparisonOperator.RegexMatch => values.Any(value => Regex.IsMatch(value, condition.Value ?? string.Empty, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
+            DecisionComparisonOperator.RegexMatch => values.Any(value => MatchesRegex(value, condition.Value ?? string.Empty, ownerId)),
             DecisionComparisonOperator.IsTrue => values.Any(IsTrue),
             DecisionComparisonOperator.IsFalse => values.Any(IsFalse),
             _ => false
@@ -137,6 +154,12 @@ public static class DecisionRuntime
         {
             return JsonValue.Create(literalValue);
         }
+    }
+
+    private static bool MatchesRegex(string candidate, string pattern, string ownerId)
+    {
+        try { return Regex.IsMatch(candidate, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
+        catch (RegexMatchTimeoutException exception) { throw new ArgumentException($"Module or step '{ownerId}' condition regular expression exceeded its time limit.", exception); }
     }
 
     private static bool Contains(string candidate, string? value)
