@@ -135,7 +135,9 @@ public partial class Designer : IAsyncDisposable
 
     private bool IsExistingFlow => !string.IsNullOrWhiteSpace(FlowId);
 
-    private List<FlowNode> MappingNodes => _nodes.Where(node => (node.Stage == NodeStage.Render && node.ModuleId == "xml-mapping-render") || IsParsedMappingNode(node)).ToList();
+    private List<FlowNode> MappingNodes => _nodes.Where(node => IsParsedMappingNode(node)
+        || (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render" or "render-dispatch" or "render-pipeline")
+        || node.ModuleId is "map-dispatch-augment" or "odx-program-augment" || IsNativeAugment(node)).ToList();
     private string? ActiveMappingNodeId => MappingNodes.FirstOrDefault(node => node.Id == _selectedMappingNodeId)?.Id ?? MappingNodes.FirstOrDefault()?.Id;
 
     private void SetMappingWorkspace(bool mapping)
@@ -143,6 +145,7 @@ public partial class Designer : IAsyncDisposable
         _showAugmentDesigner = false;
         _showMappingDesigner = mapping;
         _mappingDesignerOpened |= mapping;
+        if (mapping) _selectedAugmentStepId = null;
     }
 
     private void OpenMappingDesigner(FlowNode node)
@@ -167,21 +170,25 @@ public partial class Designer : IAsyncDisposable
         await (target == 2 ? _augmentTab : target == 1 ? _mappingTab : _flowTab).FocusAsync();
     }
 
-    private void AddXmlMappingRender()
+    private void AddXmlMappingRender() => AddMappingRender("xml-mapping-render",
+        new() { ["mappingJson"] = JsonSerializer.Serialize(new XmlMappingViewModel(), JsonOptions) });
+
+    private void AddXsltMappingRender() => AddMappingRender("xslt-render", new() { ["xsltText"] = "", ["parametersJson"] = "{}", ["outputExtension"] = ".xml" });
+
+    private void AddMappingRender(string module, Dictionary<string, string> settings)
     {
-        if (FindCatalogModule("xml-mapping-render") is null)
+        if (FindCatalogModule(module) is null)
         {
-            _errorMessage = "Load the compatibility package to add an XML mapping render.";
+            _errorMessage = "Load the compatibility package to add an XML or XSLT mapping render.";
             return;
         }
         var route = Routes.FirstOrDefault(candidate => candidate.Render is null);
-        var render = CreateNode(NodeStage.Render, "xml-mapping-render",
-            new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(new XmlMappingViewModel(), JsonOptions) },
+        var render = CreateNode(NodeStage.Render, module, settings,
             order: route?.Order ?? Routes.Count, routeId: route?.RouteId ?? Guid.NewGuid().ToString("n"));
         _selectedNodeId = render.Id;
         OpenMappingDesigner(render);
         AutoLayout();
-        _statusMessage = "Added XML mapping render. Edit its fields in Mapping Designer and add a deliver node before saving.";
+        _statusMessage = "Added " + (module == "xslt-render" ? "XSLT map" : "XML mapping render") + ". Edit its map in Mapping Designer and add a deliver node before saving.";
     }
 
     private FlowNode? SelectedNode => _nodes.FirstOrDefault(node => string.Equals(node.Id, _selectedNodeId, StringComparison.Ordinal));
@@ -215,8 +222,11 @@ public partial class Designer : IAsyncDisposable
 
     protected override async Task OnInitializedAsync()
     {
+        _pendingMappingInputs.Changed += PendingMappingInputsChanged;
         await LoadCatalogAsync();
     }
+
+    private void PendingMappingInputsChanged() => _ = InvokeAsync(StateHasChanged);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -225,6 +235,7 @@ public partial class Designer : IAsyncDisposable
             return;
         }
 
+        if (_graphInitialized) _pendingMappingInputs.Clear();
         _graphInitialized = true;
         _loadedFlowId = FlowId;
 
@@ -293,6 +304,7 @@ public partial class Designer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _pendingMappingInputs.Changed -= PendingMappingInputsChanged;
         if (_splitterModule is not null)
         {
             try
@@ -751,6 +763,8 @@ public partial class Designer : IAsyncDisposable
 
         try
         {
+            if (_pendingMappingInputs.HasEntries)
+                throw new InvalidOperationException("Correct, apply, or explicitly discard all unapplied mapping text before saving. The previous map values have not been replaced.");
             var wasExisting = IsExistingFlow;
             var flowId = IsExistingFlow ? FlowId! : _flowId.Trim();
             if (string.IsNullOrWhiteSpace(flowId))
@@ -874,7 +888,9 @@ public partial class Designer : IAsyncDisposable
                 FlowId = saved.Id;
                 _flowId = saved.Id;
                 _seedSource = SeedSource.ExistingFlow;
-                Navigation.NavigateTo($"/designer/{Uri.EscapeDataString(saved.Id)}");
+                var savedLocation = $"/designer/{Uri.EscapeDataString(saved.Id)}";
+                _navigationAfterCreate = Navigation.ToAbsoluteUri(savedLocation).ToString();
+                Navigation.NavigateTo(savedLocation);
             }
 
             _enabled = saved.Enabled;

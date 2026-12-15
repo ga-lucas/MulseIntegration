@@ -123,10 +123,17 @@ public sealed class XmlFormulaUiTests
         Assert.Contains("Formula error", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
 
         await (Task)Invoke(editor, "SetConditionAsync", field, "")!;
+        Assert.Equal(before, editor.Value);
+        Invoke(editor, "CancelChange");
+        Assert.NotNull(JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!.Fields[0].Condition);
+        await (Task)Invoke(editor, "SetConditionAsync", field, "")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         Assert.Null(JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!.Fields[0].Condition);
 
         await (Task)Invoke(editor, "SetConditionAsync", field, "LogicalEq(/In/Kind, 'Y')")!;
         await (Task)Invoke(editor, "SetKindAsync", field, "Constant")!;
+        Assert.NotNull(field.Condition);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         Assert.Null(JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!.Fields[0].Condition);
     }
 
@@ -144,6 +151,11 @@ public sealed class XmlFormulaUiTests
         var field = map.Fields[0];
 
         await (Task)Invoke(editor, "SetKindAsync", field, "Formula")!;
+        Assert.Null(field.Expression);
+        Invoke(editor, "CancelChange");
+        Assert.Equal("/In/A", field.SourcePath);
+        await (Task)Invoke(editor, "SetKindAsync", field, "Formula")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         Assert.Equal(2, map.Version);
         Assert.Equal("StringConcat('', '')", XmlFormula.Format(field.Expression!));
 
@@ -159,6 +171,8 @@ public sealed class XmlFormulaUiTests
         Assert.Contains("Formula error", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
 
         await (Task)Invoke(editor, "SetKindAsync", field, "Constant")!;
+        Assert.NotNull(field.Expression);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         Assert.Null(field.Expression);
         Assert.DoesNotContain("\"function\":\"StringConcat\"", editor.Value);
         Assert.Null(JsonSerializer.Deserialize<XmlMappingDefinition>(editor.Value, Web)!.Fields[0].Expression);
@@ -201,6 +215,32 @@ public sealed class XmlFormulaUiTests
         Assert.DoesNotContain("original definition is preserved", html);
     }
 
+    [Fact]
+    public async Task FormulaEditor_RerendersInvalidInputWithoutKeyCollision()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out",
+            Fields = [new XmlFieldMappingViewModel { TargetPath = "Value", Expression = XmlFormula.Starter() }]
+        }, Web);
+        using var http = new HttpClient(new NotFoundHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var activator = new EditorActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<XmlMappingEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(XmlMappingEditor.Value)] = json }));
+            var editor = Assert.IsType<XmlMappingEditor>(activator.Editor);
+            var map = Assert.IsType<XmlMappingViewModel>(Field(editor, "_map").GetValue(editor));
+            await (Task)Invoke(editor, "SetFormulaAsync", map.Fields[0], "StringConcat(")!;
+            await editor.SetParametersAsync(ParameterView.Empty);
+            Assert.Contains("The previous formula remains", rendered.ToHtmlString());
+            Assert.Contains("StringConcat(", rendered.ToHtmlString());
+            Assert.Equal(json, editor.Value);
+        });
+    }
+
     [Theory]
     [InlineData("{\"version\":1,\"targetRoot\":\"Out\",\"fields\":[{\"targetPath\":\"B\",\"expression\":{\"kind\":\"Constant\",\"constant\":\"x\"}}]}")]
     [InlineData("{\"version\":2,\"targetRoot\":\"Out\",\"fields\":[{\"targetPath\":\"B\",\"expression\":{\"kind\":\"Function\",\"function\":\"Nope\",\"arguments\":[]}}]}")]
@@ -219,6 +259,17 @@ public sealed class XmlFormulaUiTests
     private static FieldInfo Field(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static PropertyInfo Property(object target, string name) => target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
+
+    private sealed class EditorActivator : IComponentActivator
+    {
+        public XmlMappingEditor? Editor { get; private set; }
+        public IComponent CreateInstance(Type type)
+        {
+            var component = (IComponent)Activator.CreateInstance(type)!;
+            if (component is XmlMappingEditor editor) Editor = editor;
+            return component;
+        }
+    }
 
     private sealed class NotFoundHandler : HttpMessageHandler
     {

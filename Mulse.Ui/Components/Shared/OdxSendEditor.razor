@@ -2,8 +2,15 @@
 @using System.Text.Json.Serialization
 
 <fieldset>
-    <legend>Outbound sends</legend>
-    <p>Select a program send, its delivery module and any ordered renderer stages. Responses use the request/reply port setting instead. This editor is available for native scratch programs as well as imported source; it does not approve imported execution.</p>
+    <legend>@(MappingOnly ? "ODX send-adapter map stages" : "Outbound sends")</legend>
+    @if (MappingOnly)
+    {
+        <p>Only saved adapter renderer stages are edited here. Source send identities and delivery settings are unchanged. Configure adapters in Flow; no send or destination is invoked by this workspace.</p>
+    }
+    else
+    {
+        <p>Select a program send, its delivery module and any ordered renderer stages. Responses use the request/reply port setting instead. This editor is available for native scratch programs as well as imported source; it does not approve imported execution.</p>
+    }
     @if (_sourceError is not null) { <p class="status-banner error" role="alert">@_sourceError</p> }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (!_loadFailed)
@@ -13,6 +20,12 @@
             var descriptor = Modules.FirstOrDefault(module => module.Kind == "Deliver" && module.Id.Equals(send.Module, StringComparison.OrdinalIgnoreCase));
             <fieldset @key="send">
                 <legend>Send adapter</legend>
+                @if (MappingOnly)
+                {
+                    <p>@(_targets.FirstOrDefault(target => target.Id == send.NodeId)?.Label ?? $"Source send node {send.NodeId}")</p>
+                }
+                else
+                {
                 <label>Program send
                     <select class="selector" aria-label="Outbound program send" value="@send.NodeId" @onchange="args => ChangeNode(send, args)">
                         <option value="0">Choose a send</option>
@@ -36,22 +49,31 @@
                 <ReferenceInput Label="Capture transport response" InputKind="Boolean" Value="@send.Settings.GetValueOrDefault("expectsResponse", "false")" References="References"
                                 ValueChanged='value => SetResponse(send, value)' />
                 <p class="field-hint">Requires a request-response delivery module. Captures the transport reply; it does not route a named program receive.</p>
-                <RenderPipelineEditor Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
-                <button type="button" class="secondary-button" @onclick="() => Remove(send)">Remove send adapter</button>
+                }
+                <RenderPipelineEditor Owner="send" Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
+                @if (!MappingOnly) { <button type="button" class="secondary-button" @onclick="() => Remove(send)">Remove send adapter</button> }
             </fieldset>
         }
-        <button type="button" class="secondary-button" disabled="@(_sends.Count >= 128 || !_targets.Any(target => !_sends.Any(send => send.NodeId == target.Id)))" @onclick="Add">Add send adapter</button>
+        @if (!MappingOnly)
+        {
+            <button type="button" class="secondary-button" disabled="@(_sends.Count >= 128 || !_targets.Any(target => !_sends.Any(send => send.NodeId == target.Id)))" @onclick="Add">Add send adapter</button>
+        }
+        else if (_sends.Count == 0) { <p>No saved send-adapter renderer stages. Configure a send adapter in Flow first.</p> }
     }
-    <details>
-        <summary>Advanced outbound sends JSON</summary>
-        <textarea class="mapping-input" aria-label="Outbound sends JSON" value="@Settings.GetValueOrDefault("sendsJson", "[]")" @onchange="ReplaceJson"></textarea>
-    </details>
+    @if (!MappingOnly)
+    {
+        <details>
+            <summary>Advanced outbound sends JSON</summary>
+            <textarea class="mapping-input" aria-label="Outbound sends JSON" value="@Settings.GetValueOrDefault("sendsJson", "[]")" @onchange="ReplaceJson"></textarea>
+        </details>
+    }
 </fieldset>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public bool MappingOnly { get; set; }
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 256 };
     private static readonly IReadOnlyList<string> ResponseKeys = ["expectsResponse"];
     private List<Send> _sends = [];

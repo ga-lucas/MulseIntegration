@@ -6,7 +6,8 @@
 @implements IAsyncDisposable
 
 <PageTitle>@(IsExistingFlow ? $"Edit flow {(string.IsNullOrWhiteSpace(_flowName) ? FlowId : _flowName)}" : "Flow designer")</PageTitle>
-
+<NavigationLock ConfirmExternalNavigation="@HasUnsavedWork" OnBeforeInternalNavigation="BeforeInternalNavigationAsync" />
+<CascadingValue Value="_pendingMappingInputs" IsFixed="true">
 <div class="designer-shell">
     <header class="designer-topbar">
         <div class="designer-heading">
@@ -67,10 +68,35 @@
         <div class="status-banner error designer-banner" role="alert">@_errorMessage</div>
     }
 
+    @if (_pendingMappingInputs.HasEntries)
+    {
+        <details class="status-banner error designer-banner" open>
+            <summary>Unapplied mapping text blocks saving (@_pendingMappingInputs.Entries.Count)</summary>
+            <p>Correct or apply the text in its map, or copy and discard it below. If its editor was removed or recreated, the text is retained here for recovery and is not in the map.</p>
+            @foreach (var entry in _pendingMappingInputs.Entries.ToArray())
+            {
+                <div @key="entry.Key">
+                    <label class="field-label">@entry.Description</label>
+                    <textarea class="mapping-input" aria-label="@($"Unapplied {entry.Description}")" readonly>@entry.Text</textarea>
+                    <button type="button" class="secondary-button" @onclick="() => _pendingMappingInputs.Remove(entry.Key)">Discard this unapplied text</button>
+                </div>
+            }
+        </details>
+    }
+
+    @if (_pendingNavigation is not null)
+    {
+        <div class="status-banner designer-banner" role="alertdialog" aria-label="Confirm leaving the flow designer">
+            <span>Leave without saving? Unsaved flow and mapping changes, local edit history, and session-only samples will be lost.</span>
+            <button type="button" class="run-button" @onclick="ConfirmLeave">Discard and leave</button>
+            <button type="button" class="secondary-button" @onclick="CancelLeave">Keep editing</button>
+        </div>
+    }
+
     @if (_confirmReload)
     {
         <div class="status-banner designer-banner" role="alertdialog" aria-label="Confirm reload" data-testid="reload-confirmation">
-            <span>Reloading discards your unsaved changes and the undo history, and loads the flow as saved.</span>
+            <span>Reloading discards your unsaved changes, unapplied mapping input, and undo history, and loads the flow as saved.</span>
             <button class="run-button" @onclick="ReloadSavedAsync">Discard and reload</button>
             <button class="secondary-button" @onclick="CancelReload">Keep editing</button>
         </div>
@@ -1088,10 +1114,10 @@
                         <button class="secondary-button" @onclick="@(() => AddJoinMapping(node))">Add mapping</button>
                     </div>
                 }
-                else if (node.Stage == NodeStage.Render && node.ModuleId == "xml-mapping-render")
+                else if (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render")
                 {
-                    <HelpTooltip Label="XML mapping settings">Edit this node's saved XML field mappings and preview sample output in the Mapping workspace.</HelpTooltip>
-                    <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit XML mapping</button>
+                    <HelpTooltip Label="XML mapping settings">Edit this node's saved map and preview synthetic input in Mapping. Visual maps generate read-only XSLT; custom XSLT is preserved without automatic conversion.</HelpTooltip>
+                    <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">@(node.ModuleId == "xslt-render" ? "Edit XSLT mapping" : "Edit XML mapping")</button>
                 }
                 else if (IsParsedMappingNode(node))
                 {
@@ -1127,6 +1153,7 @@
                 }
                 else if (node.ModuleId == "odx-program-augment")
                 {
+                    <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open embedded ODX maps in Mapping</button>
                     <p>Native durable subset: supported filters and scoped receive/send correlations execute with explicit bindings. Original helpers, transaction scopes and full source translation remain incomplete. Private source JSON is editable below; this does not approve imported execution.</p>
                     @RenderSettingsEditor(catalogModule?.Settings.Where(setting => setting.Key is not ("casesJson" or "sendsJson")).ToArray(), node.Settings)
                     <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" OdxMode="true" />
@@ -1136,10 +1163,12 @@
                 {
                     <p class="field-hint">Sequences, branches, loops and message operations are edited as visual steps, not nested property forms.</p>
                     <button class="run-button" @onclick="() => OpenAugmentDesigner(node)">Edit augment steps</button>
+                    <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open embedded native maps in Mapping</button>
                 }
                 else if (node.ModuleId == "render-pipeline")
                 {
-                    <RenderPipelineEditor @key="node.Id" Value="@node.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => node.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                    <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open renderer stages in Mapping</button>
+                    <RenderPipelineEditor @key="node.Id" Owner="node.Settings" Value="@node.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => node.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
                 }
                 else if (node.ModuleId is "render-dispatch" or "map-dispatch-augment")
                 {
@@ -1147,7 +1176,8 @@
                     {
                         <p>The selected map replaces the working payload here. Later augments must accept its output format; this step does not deliver messages.</p>
                     }
-                    <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" />
+                    <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open map choices in Mapping</button>
+                    <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" SettingsModule="@node.ModuleId" />
                 }
                 else
                 {
@@ -1343,7 +1373,7 @@
             {
                 <div class="mapping-workspace-toolbar">
                     <h2>Mapping Designer</h2>
-                    <HelpTooltip Label="Mapping workspace">Parsed-data maps run after parsing and before rendering. XML maps belong to XML render nodes. Both save with the flow. XSLT paths and join mappings remain in Flow Properties.</HelpTooltip>
+                    <HelpTooltip Label="Mapping workspace">Standalone visual XML maps, custom XSLT, ordered renderer stages, dynamic choices and embedded native/ODX map owners share this workspace and save with the flow. Native statements link back to Augment; ODX source transforms are read-only. Parsed-data maps run before rendering. Original XSLT is never automatically converted to visual fields. Join mappings remain in Flow Properties.</HelpTooltip>
                     @if (MappingNodes.Count > 0)
                     {
                         <label for="active-xml-map">Mapping step</label>
@@ -1356,6 +1386,7 @@
                     }
                     <button class="secondary-button" @onclick="AddParsedDataMapping">Add parsed-data map</button>
                     <button class="secondary-button" @onclick="AddXmlMappingRender">Add XML mapping render</button>
+                    <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
                 </div>
                 @if (_migration is not null)
                 {
@@ -1368,13 +1399,32 @@
                 @foreach (var mapNode in MappingNodes)
                 {
                     <div @key="mapNode.Id" hidden="@(mapNode.Id != ActiveMappingNodeId)">
+                        <h3>@NodeHeading(mapNode) (@mapNode.ModuleId)</h3>
+                        <button type="button" class="secondary-button" @onclick="() => { SelectNode(mapNode); SetMappingWorkspace(false); }">Back to this step in Flow</button>
                         @if (IsParsedMappingNode(mapNode))
                         {
                             <ParsedDataMappingEditor Settings="mapNode.Settings" Sources="ParsedMappingSources" TransformModules="TransformModules" References="_configReferences" />
                         }
+                        else if (IsNativeAugment(mapNode))
+                        {
+                            <NativeFlowEditor Value='@(mapNode.Settings.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}"))' ValueChanged='value => mapNode.Settings["flowJson"] = value'
+                                              Modules="_modules" References="_configReferences" MappingOnly="true" OpenStepRequested="id => OpenNativeMappingStep(mapNode, id)" />
+                        }
+                        else if (mapNode.ModuleId == "odx-program-augment")
+                        {
+                            <OdxMappingWorkspace Settings="mapNode.Settings" Modules="_modules" References="_configReferences" />
+                        }
+                        else if (mapNode.ModuleId is "render-dispatch" or "map-dispatch-augment")
+                        {
+                            <RenderDispatchEditor Settings="mapNode.Settings" Modules="_modules" References="_configReferences" SettingsModule="@mapNode.ModuleId" />
+                        }
+                        else if (mapNode.ModuleId == "render-pipeline")
+                        {
+                            <RenderPipelineEditor Owner="mapNode.Settings" Value="@mapNode.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => mapNode.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                        }
                         else
                         {
-                            <XmlMappingEditor Value="@(mapNode.Settings.GetValueOrDefault("mappingJson") ?? string.Empty)" ValueChanged='value => mapNode.Settings["mappingJson"] = value' />
+                            <XmlMapEditor Module="@mapNode.ModuleId" Settings="mapNode.Settings" References="_configReferences" />
                         }
                     </div>
                 }
@@ -1414,7 +1464,7 @@
                 {
                     <div @key="augment.Id" hidden="@(augment.Id != ActiveNativeAugmentId)">
                         <NativeFlowEditor Value='@(augment.Settings.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}"))'
-                                          ValueChanged='value => augment.Settings["flowJson"] = value' Modules="_modules" References="_configReferences" ShowGraph="true" />
+                                          ValueChanged='value => augment.Settings["flowJson"] = value' Modules="_modules" References="_configReferences" ShowGraph="true" FocusedNodeId="@(augment.Id == _selectedAugmentNodeId ? _selectedAugmentStepId : null)" />
                     </div>
                 }
             }
@@ -1426,4 +1476,5 @@
         <button class="run-button designer-save-button" @onclick="SaveAsync" disabled="@(_isSaving || _isAnalyzingSample)">@(_isSaving ? "Saving..." : IsExistingFlow ? "Save flow" : "Create flow")</button>
     </footer>
 </div>
+</CascadingValue>
 

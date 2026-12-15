@@ -160,6 +160,24 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<XmlMappingPreviewViewModel>(response, cancellationToken, "XML mapping preview").ConfigureAwait(false);
     }
 
+    public async Task<XsltVisualProposalResponseViewModel> AnalyzeXsltVisualProposalAsync(XsltVisualProposalRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xslt/visual-proposal", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XsltVisualProposalResponseViewModel>(response, cancellationToken, "XSLT visual proposal").ConfigureAwait(false);
+    }
+
+    public async Task<XmlMappingCompiledViewModel> CompileXmlMappingAsync(XmlMappingCompileRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/compile", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XmlMappingCompiledViewModel>(response, cancellationToken, "compiled XML mapping").ConfigureAwait(false);
+    }
+
+    public async Task<XmlMapWorkspaceResponseViewModel> PreviewXmlMapWorkspaceAsync(XmlMapWorkspaceRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/maps/preview", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XmlMapWorkspaceResponseViewModel>(response, cancellationToken, "XML map workspace preview").ConfigureAwait(false);
+    }
+
     public async Task<NativeFlowTestResponseViewModel> TestNativeFlowAsync(NativeFlowTestRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/native/test", request, cancellationToken).ConfigureAwait(false);

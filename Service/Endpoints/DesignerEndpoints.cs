@@ -9,6 +9,39 @@ public static class DesignerEndpoints
     public static WebApplication MapDesignerEndpoints(this WebApplication app)
     {
         Service.Mapping.ParsedDataMappingEndpoints.MapParsedDataMappingEndpoints(app);
+        app.MapPost("/api/flow-designer/xslt/visual-proposal", (XsltVisualProposalRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(Service.Mapping.XsltVisualProposal.Analyze(request, cancellationToken));
+            })
+            .WithName("AnalyzeXsltVisualProposal")
+            .WithSummary("Analyze inline XSLT and propose supported field edits without modifying a flow")
+            .WithDescription("Conservative single-template XSLT 1.0 subset. Unsupported constructs produce a read-only outline, never partial conversion. No file/network/config/secret access or transformation. Proposed serialization may normalize lexical formatting; review source and synthetic output before explicitly applying. Does not convert to native mapping JSON.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xml-mapping/compile", (XmlMappingCompileRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                cancellationToken.ThrowIfCancellationRequested();
+                return TypedResults.Ok(new XmlMappingCompiledResponse(new Mulse.CompatibilityPack.XmlMappingEngine(request.MappingJson).Xslt));
+            })
+            .WithName("CompileXmlMapping")
+            .WithSummary("Inspect generated XSLT for the authoritative visual definition without executing it")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/maps/preview", (XmlMapWorkspaceRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(Service.Mapping.XmlMapWorkspacePreview.Evaluate(request, cancellationToken));
+            })
+            .WithName("PreviewXmlMapWorkspace")
+            .WithSummary("Test an inline XML map, ordered map pipeline or exact selection choice using synthetic XML")
+            .WithDescription("No flow, plugins, file paths, config/secret resolution or deliveries. Pipelines use 1-32 visual XML/inline XSLT stages in saved order and return intermediate outputs only on full success; each stage output is limited to 1000000 characters and the output/stylesheet trace to 4000000. Inline XSLT 1.0 supports templates, modes, sorting and keys; the whole preview shares 10000 execution checkpoints and a cooperative 5-second deadline, with 64 nested template calls and 128 XML nesting levels (not a hard timeout/process sandbox). Imports, includes, apply-imports, scripts and document() remain blocked. Expected XML comparison ignores indentation and declarations, not content. Preview is not production equivalence.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         app.MapPost("/api/flow-designer/conditions/preview", (ConditionPreviewRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";

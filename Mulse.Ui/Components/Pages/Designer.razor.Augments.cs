@@ -8,6 +8,7 @@ public partial class Designer
     private bool _showAugmentDesigner;
     private bool _augmentDesignerOpened;
     private string? _selectedAugmentNodeId;
+    private string? _selectedAugmentStepId;
     private Microsoft.AspNetCore.Components.ElementReference _augmentTab;
     private List<FlowNode> NativeAugmentNodes => AugmentNodes.Where(IsNativeAugment).ToList();
     private string? ActiveNativeAugmentId => NativeAugmentNodes.FirstOrDefault(node => node.Id == _selectedAugmentNodeId)?.Id ?? NativeAugmentNodes.FirstOrDefault()?.Id;
@@ -23,8 +24,15 @@ public partial class Designer
     private void OpenAugmentDesigner(FlowNode node)
     {
         _selectedAugmentNodeId = node.Id;
+        _selectedAugmentStepId = null;
         SelectNode(node);
         SetAugmentWorkspace();
+    }
+
+    private void OpenNativeMappingStep(FlowNode node, string stepId)
+    {
+        OpenAugmentDesigner(node);
+        _selectedAugmentStepId = stepId;
     }
 
     private void AddNativeAugment() => AddNativeAugmentCore(null);

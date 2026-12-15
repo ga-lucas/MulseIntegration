@@ -42,6 +42,7 @@ public sealed class XmlMappingUiTests
         var model = (XmlMappingViewModel)Field(editor, "_map").GetValue(editor)!;
         var added = model.Fields.Last();
         await (Task)Invoke(editor, "SetKindAsync", added, "Constant")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         added.Constant = "from UI";
         added.TargetPath = "t:EditorAdded";
         await (Task)Invoke(editor, "WriteAsync")!;
@@ -189,6 +190,42 @@ public sealed class XmlMappingUiTests
         Assert.Contains("original definition is preserved", html);
         Assert.Contains("role=\"alert\"", html);
         Assert.DoesNotContain("Add XML field mapping", html);
+    }
+
+    [Fact]
+    public async Task VisualDesigner_ShowsControlFlowAndSelectedFieldSemantics()
+    {
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var field = new XmlFieldMappingViewModel
+        {
+            SourcePath = "/In/Item/V", TargetPath = "Row/V", MissingValueBehavior = "Default", DefaultValue = "fallback", FirstOccurrence = true,
+            Operations = [new() { Kind = "Prefix", Argument = "first" }, new() { Kind = "UppercaseAscii" }]
+        };
+        var map = new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Fields = [field],
+            Repeats = [new() { SourcePath = "/In/Item", TargetPath = "Row" }],
+            RecordConditions = [new() { TargetPath = "Row", AnySourcePath = "/In/List", Condition = new() { Kind = "Constant", Constant = "true" } }]
+        };
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<XmlMappingVisualDesigner>(
+            ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(XmlMappingVisualDesigner.Map)] = map, [nameof(XmlMappingVisualDesigner.SelectedField)] = field }))).ToHtmlString());
+        Assert.Contains("Mapping control flow", html);
+        Assert.Contains("Edit repeating records (1)", html);
+        Assert.Contains("Edit conditional records (1)", html);
+        Assert.Contains("/In/List", html);
+        Assert.Contains("Inside repeat", html);
+        Assert.Contains("is written when", html);
+        Assert.Contains("Missing source: Default", html);
+        Assert.Contains("fallback", html);
+        Assert.Contains("Use first occurrence", html);
+        Assert.True(html.IndexOf("Prefix", StringComparison.Ordinal) < html.IndexOf("UppercaseAscii", StringComparison.Ordinal));
+        Assert.Contains("Edit selected field settings", html);
+        Assert.Contains("Add parent record condition", html);
+        Assert.Contains("Move Prefix down for Row/V", html);
+        Assert.Contains("Remove UppercaseAscii from Row/V", html);
     }
 
     [Fact]
@@ -446,6 +483,8 @@ public sealed class XmlMappingUiTests
         Assert.Equal("", operation.Argument);
         operation.Argument = "literal";
         await (Task)Invoke(editor, "SetOperationKindAsync", operation, "UppercaseAscii")!;
+        Assert.Equal("literal", operation.Argument);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         Assert.Null(operation.Argument);
         var original = editor.Value;
         await (Task)Invoke(editor, "MoveOperationAsync", field, operation, -1)!;

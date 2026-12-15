@@ -33,11 +33,19 @@
             else if (input.Kind == "Field")
             {
                 <select class="selector" aria-label="Transform input scope" @bind="input.SourceScope" @bind:after="NotifyAsync"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select>
-                <input class="mapping-input" aria-label="Transform input path" @bind="input.SourcePath" @bind:after="NotifyAsync" placeholder="/input" />
+                <input class="mapping-input" aria-label="Transform input path" value="@(Drafts.Get(InputKey(input)) ?? input.SourcePath)" @oninput='e => UpdateInput(input, e.Value?.ToString())' @onchange='e => SetInputAsync(input, e.Value?.ToString())' placeholder="/input" />
             }
             <button class="secondary-button" @onclick="() => MoveInputAsync(input, -1)" disabled="@(Inputs.IndexOf(input) == 0)">Move up</button>
             <button class="secondary-button" @onclick="() => MoveInputAsync(input, 1)" disabled="@(Inputs.IndexOf(input) == Inputs.Count - 1)">Move down</button>
-            <button class="secondary-button" @onclick="() => RemoveInputAsync(input)">Remove transform input</button>
+            <button class="secondary-button" @onclick="() => RequestRemoveInput(input)">Remove transform input</button>
+            @if (ReferenceEquals(_pendingInput, input))
+            {
+                <div role="alert">
+                    <p>Remove transform input @(Inputs.IndexOf(input) + 1)? Argument order and output may change. The map edit can be undone.</p>
+                    <button type="button" class="secondary-button" @onclick="ConfirmRemoveInputAsync">Confirm input removal</button>
+                    <button type="button" class="secondary-button" @onclick="CancelRemoveInput">Cancel input removal</button>
+                </div>
+            }
         </div>
     }
     <button class="secondary-button" @onclick="AddInputAsync">Add transform input</button>
@@ -55,7 +63,26 @@
     [Parameter] public string DefaultInputPath { get; set; } = "";
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public EventCallback InputDropped { get; set; }
-    private string? _error;
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Drafts => SharedInputs ?? _localInputs;
+    private readonly Dictionary<ParsedDataTransformInputViewModel, object> _draftKeys = [];
+    private object InputKey(ParsedDataTransformInputViewModel input)
+    {
+        if (!_draftKeys.TryGetValue(input, out var key)) _draftKeys[input] = key = new object();
+        return key;
+    }
+    private void UpdateInput(ParsedDataTransformInputViewModel input, string? text) => Drafts.Set(InputKey(input), "Transform input path", text ?? string.Empty);
+    private async Task SetInputAsync(ParsedDataTransformInputViewModel input, string? text)
+    {
+        input.SourcePath = text ?? string.Empty;
+        Drafts.Remove(InputKey(input));
+        await NotifyAsync();
+    }
+    private string? _error, _pendingSnapshot;
+    private long _pendingInputRevision;
+    private List<ParsedDataTransformInputViewModel>? _pendingInputs;
+    private ParsedDataTransformInputViewModel? _pendingInput;
     private ModuleViewModel? Descriptor => Modules.FirstOrDefault(module => string.Equals(module.Id, Module, StringComparison.OrdinalIgnoreCase));
     private Task NotifyAsync() => Changed.InvokeAsync();
     private async Task ModuleChangedAsync(ChangeEventArgs args) { await ModuleChanged.InvokeAsync(args.Value?.ToString() ?? ""); await NotifyAsync(); }
@@ -76,5 +103,24 @@
         Inputs.RemoveAt(index); Inputs.Insert(target, input);
         return NotifyAsync();
     }
-    private Task RemoveInputAsync(ParsedDataTransformInputViewModel input) { Inputs.Remove(input); _error = null; return NotifyAsync(); }
+    private void RequestRemoveInput(ParsedDataTransformInputViewModel input)
+    {
+        _pendingInput = input;
+        _pendingInputs = Inputs;
+        _pendingSnapshot = System.Text.Json.JsonSerializer.Serialize(Inputs);
+        _pendingInputRevision = Drafts.Revision;
+        _error = null;
+    }
+    private void CancelRemoveInput() { _pendingInput = null; _pendingInputs = null; _pendingSnapshot = null; }
+    private async Task ConfirmRemoveInputAsync()
+    {
+        var input = _pendingInput;
+        var valid = input is not null && ReferenceEquals(_pendingInputs, Inputs) && Inputs.Contains(input)
+            && _pendingInputRevision == Drafts.Revision && _pendingSnapshot == System.Text.Json.JsonSerializer.Serialize(Inputs);
+        CancelRemoveInput();
+        if (!valid) { _error = "Transform inputs changed; review the removal again."; return; }
+        Inputs.Remove(input!);
+        _error = null;
+        await NotifyAsync();
+    }
 }

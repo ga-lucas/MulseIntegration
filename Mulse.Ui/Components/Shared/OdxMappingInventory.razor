@@ -1,0 +1,79 @@
+@using System.Text.Json
+
+<fieldset>
+    <legend>ODX source transform inventory</legend>
+    <p class="field-hint">Read-only static Transform shapes from the saved source program. Inputs remain in source order. Configure exact map identities in the choices below; this does not translate expression-based transforms, validate bindings, load CLR maps or approve execution. Send-adapter renderer stages appear separately below.</p>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    else if (_transforms.Count == 0) { <p>No static Transform shapes found. Expression-based selection may still use the configured choices.</p> }
+    else
+    {
+        <ul aria-label="ODX source transforms">
+            @foreach (var transform in _transforms)
+            {
+                <li>Node @transform.Id, source line @transform.Line: @transform.Name. Map identity: <code>@transform.Map</code>. Ordered inputs: @transform.Inputs. Outputs: @transform.Outputs.
+                    @if (OpenChoiceRequested.HasDelegate && !string.IsNullOrWhiteSpace(transform.Map))
+                    {
+                        <button type="button" class="secondary-button" @onclick="() => OpenChoiceRequested.InvokeAsync(transform.Map.Trim())">Find configured choice for @transform.Map</button>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</fieldset>
+
+@code {
+    [Parameter] public string ProgramJson { get; set; } = "";
+    [Parameter] public EventCallback<string> OpenChoiceRequested { get; set; }
+    private string? _loaded, _error;
+    private List<SourceTransform> _transforms = [];
+    protected override void OnParametersSet()
+    {
+        if (_loaded == ProgramJson) return;
+        _loaded = ProgramJson;
+        _error = null;
+        _transforms = [];
+        try
+        {
+            if (ProgramJson.Length > 8_000_000) throw new JsonException("Source program exceeds 8,000,000 characters.");
+            using var document = JsonDocument.Parse(ProgramJson, new JsonDocumentOptions { MaxDepth = 256 });
+            if (document.RootElement.GetProperty("version").GetInt32() != 1) throw new JsonException("Expected a version-1 source program.");
+            var count = 0;
+            var ids = new HashSet<int>();
+            void Visit(JsonElement nodes, int depth)
+            {
+                if (depth > 64) throw new JsonException("Source exceeds 64 levels.");
+                foreach (var node in nodes.EnumerateArray())
+                {
+                    var id = node.GetProperty("id").GetInt32();
+                    if (++count > 10000 || !ids.Add(id)) throw new JsonException("Source must have at most 10000 unique nodes.");
+                    if (node.GetProperty("shapeType").GetString() == "Transform")
+                    {
+                        var properties = node.GetProperty("properties");
+                        string Property(string key) => properties.TryGetProperty(key, out var value) ? value.GetString() ?? "" : "";
+                        var inputs = new List<string>();
+                        var outputs = new List<string>();
+                        foreach (var child in node.GetProperty("children").EnumerateArray())
+                        {
+                            if (child.GetProperty("shapeType").GetString() != "MessagePartRef") continue;
+                            var childProperties = child.GetProperty("properties");
+                            var message = childProperties.TryGetProperty("MessageRef", out var reference) ? reference.GetString() ?? "" : "";
+                            if (childProperties.TryGetProperty("PartRef", out var part) && !string.IsNullOrEmpty(part.GetString())) message += " (part: " + part.GetString() + "; source-only)";
+                            var link = child.GetProperty("parentLink").GetString();
+                            if (link == "Transform_InputMessagePartRef") inputs.Add(message);
+                            if (link == "Transform_OutputMessagePartRef") outputs.Add(message);
+                        }
+                        _transforms.Add(new(id, node.GetProperty("sourceLine").GetInt32(), Property("Name"), Property("ClassName"), string.Join(", ", inputs), string.Join(", ", outputs)));
+                    }
+                    Visit(node.GetProperty("children"), depth + 1);
+                }
+            }
+            Visit(document.RootElement.GetProperty("roots"), 0);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+        {
+            _transforms = [];
+            _error = "Unable to list source transforms: " + exception.Message + " Original source and choices are unchanged; repair the private source program in Flow.";
+        }
+    }
+    private sealed record SourceTransform(int Id, int Line, string Name, string Map, string Inputs, string Outputs);
+}

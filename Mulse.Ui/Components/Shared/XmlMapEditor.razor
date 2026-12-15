@@ -1,0 +1,88 @@
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<section aria-label="Unified XML map editor">
+    @if (Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase))
+    {
+        <p class="field-hint">Visual map: the saved mapping definition is authoritative. Generated XSLT is read-only and regenerated from this same definition, never saved as a competing copy. It can require Mulse extension functions and is not guaranteed to run in another XSLT host.</p>
+        <div class="action-row" role="group" aria-label="Map representation">
+            <button type="button" class="secondary-button" aria-pressed="@(!_showXslt ? "true" : "false")" @onclick="() => _showXslt = false">Visual mapping</button>
+            <button type="button" class="secondary-button" aria-pressed="@(_showXslt ? "true" : "false")" disabled="@_busy" @onclick="ShowXsltAsync">Generated XSLT (read-only)</button>
+        </div>
+        <div hidden="@_showXslt">
+            <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" />
+        </div>
+        @if (_showXslt)
+        {
+            @if (_busy) { <p role="status">Generating XSLT...</p> }
+            @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+            @if (_xslt is not null) { <pre aria-label="Generated map XSLT">@_xslt</pre> }
+            else if (!_busy && _error is null) { <p role="status">The map changed. Choose Generated XSLT again to regenerate.</p> }
+        }
+    }
+    else
+    {
+        <p class="field-hint">Custom XSLT: the original inline text, path and parameters remain authoritative. Arbitrary XSLT cannot be safely converted to visual fields. Analyze the supported subset below for an explicit visual edit proposal; opening this editor never converts or overwrites it.</p>
+        <p class="field-hint">Use exactly one of path or inline text. Paths are read by the Service at runtime, not by your browser or this preview.</p>
+        <label class="field-label">XSLT path</label>
+        <ReferenceInput Label="XSLT path" SettingKey="xsltPath" Value="@Settings.GetValueOrDefault("xsltPath", "")" ValueChanged='value => Set("xsltPath", value)' References="References" />
+        <label class="field-label">XSLT text</label>
+        <ReferenceInput Label="XSLT text" SettingKey="xsltText" InputKind="TextArea" Value="@Settings.GetValueOrDefault("xsltText", "")" ValueChanged='value => Set("xsltText", value)' References="References" />
+        <label class="field-label">Parameters JSON</label>
+        <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => Set("parametersJson", value)' References="References" />
+        <label class="field-label">Output extension</label>
+        <ReferenceInput Label="Output extension" SettingKey="outputExtension" Value="@Settings.GetValueOrDefault("outputExtension", ".xml")" ValueChanged='value => Set("outputExtension", value)' References="References" />
+        <XsltVisualProposalEditor Settings="Settings" Changed="Changed" />
+        <p class="field-hint">Inline XSLT 1.0 preview supports named/recursive templates, apply-templates with modes, parameters, sorting, keys and grouping. It stops at 64 nested template calls or 10,000 execution checkpoints, with cancellation and a cooperative 5-second deadline; XML nesting is limited to 128 elements. These are cooperative limits, not a process sandbox or a hard timeout. Imports/includes, apply-imports, scripts and document() remain blocked; original maps stay unchanged. Runtime compatibility is a separate check.</p>
+    }
+    <XmlMapPreview Module="@Module" Settings="Settings" />
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string Module { get; set; } = "";
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private string? _xslt, _error, _mappingJson, _module;
+    private Dictionary<string, string>? _ownerSettings;
+    private int _revision;
+    private bool _showXslt, _busy;
+    protected override void OnParametersSet()
+    {
+        var json = Settings.GetValueOrDefault("mappingJson", "");
+        if (ReferenceEquals(_ownerSettings, Settings) && _mappingJson == json && _module == Module) return;
+        _ownerSettings = Settings;
+        _module = Module;
+        _mappingJson = json;
+        _revision++;
+        _xslt = _error = null;
+    }
+    private async Task ShowXsltAsync()
+    {
+        _showXslt = true;
+        _busy = true;
+        _xslt = _error = null;
+        var json = Settings.GetValueOrDefault("mappingJson", "");
+        var owner = Settings;
+        var module = Module;
+        var revision = _revision;
+        bool IsCurrent() => revision == _revision && ReferenceEquals(owner, Settings) && module == Module && json == Settings.GetValueOrDefault("mappingJson", "");
+        try
+        {
+            var compiled = await ApiClient.CompileXmlMappingAsync(new(json), _lifetime.Token);
+            if (IsCurrent()) _xslt = compiled.Xslt;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (IsCurrent()) _error = "Unable to generate XSLT; the original map is unchanged: " + exception.Message;
+        }
+        finally { _busy = false; }
+    }
+    public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
+    public static bool OwnsSetting(string module, string key) => module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase)
+        ? key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
+        : module.Equals("xslt-render", StringComparison.OrdinalIgnoreCase) && key is "xsltPath" or "xsltText" or "parametersJson" or "outputExtension";
+    private async Task Set(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
+}

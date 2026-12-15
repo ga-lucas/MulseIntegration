@@ -159,7 +159,7 @@ public sealed class XmlCustomFunctionUiTests
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            Reply(editor, map.CustomFunctions[0]).GetType().GetProperty("Text")!.SetValue(Reply(editor, map.CustomFunctions[0]), "```\nDateReformat($raw, 'yyyyMMdd', 'yyyy-MM-dd')\n```");
+            Invoke(editor, "UpdateReply", map.CustomFunctions[0], "```\nDateReformat($raw, 'yyyyMMdd', 'yyyy-MM-dd')\n```");
             await (Task)Invoke(editor, "ApplyReplyAsync", map.CustomFunctions[0])!;
             Assert.Null(Field(editor, "_error").GetValue(editor));
             Assert.Equal(1, changes);
@@ -185,11 +185,55 @@ public sealed class XmlCustomFunctionUiTests
         var editor = await RenderEditorAsync(renderer, map);
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            Reply(editor, map.CustomFunctions[0]).GetType().GetProperty("Text")!.SetValue(Reply(editor, map.CustomFunctions[0]), reply);
+            Invoke(editor, "UpdateReply", map.CustomFunctions[0], reply);
             await (Task)Invoke(editor, "ApplyReplyAsync", map.CustomFunctions[0])!;
             Assert.Null(map.CustomFunctions[0].Body);
             Assert.False(string.IsNullOrEmpty((string?)Field(editor, "_error").GetValue(editor)));
         });
+    }
+
+    [Fact]
+    public async Task CustomFunction_InvalidInputIsRetainedAndClearRequiresConfirmation()
+    {
+        var function = Stub("Greet", "name");
+        var map = MapWith(function);
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlCustomFunctionsEditor { Map = map, Inputs = inputs };
+        await (Task)Invoke(editor, "SetParametersAsync", function, "name, name")!;
+        Assert.Equal("name, name", Assert.Single(inputs.Entries).Text);
+        await (Task)Invoke(editor, "SetBodyAsync", function, "StringConcat(")!;
+        Assert.Equal(2, inputs.Entries.Count);
+        await (Task)Invoke(editor, "SetParametersAsync", function, "name")!;
+        Assert.Single(inputs.Entries);
+        await (Task)Invoke(editor, "SetBodyAsync", function, "StringUpperCase($name)")!;
+        Assert.False(inputs.HasEntries);
+        Assert.NotNull(function.Body);
+        await (Task)Invoke(editor, "SetBodyAsync", function, "")!;
+        Assert.NotNull(function.Body);
+        Invoke(editor, "CancelChange");
+        Assert.NotNull(function.Body);
+        await (Task)Invoke(editor, "SetBodyAsync", function, "")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Null(function.Body);
+    }
+
+    [Fact]
+    public async Task CreationAndReplyDrafts_AreRecoverableUntilAppliedOrDiscarded()
+    {
+        var function = Stub("Greet", "name");
+        var map = MapWith(function);
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlCustomFunctionsEditor { Map = map, Inputs = inputs };
+        Invoke(editor, "UpdateNewName", new ChangeEventArgs { Value = "Other" });
+        Invoke(editor, "UpdateReply", function, "StringUpperCase($name)");
+        Assert.Equal(2, inputs.Entries.Count);
+        await (Task)Invoke(editor, "ApplyReplyAsync", function)!;
+        Assert.Equal("StringUpperCase($name)", XmlFormula.Format(function.Body!));
+        Assert.Equal("Other", Assert.Single(inputs.Entries).Text);
+        inputs.Clear();
+        await (Task)Invoke(editor, "AddAsync")!;
+        Assert.Single(map.CustomFunctions);
+        Assert.NotNull(Field(editor, "_error").GetValue(editor));
     }
 
     [Fact]
@@ -201,7 +245,7 @@ public sealed class XmlCustomFunctionUiTests
         var editor = await RenderEditorAsync(renderer, map);
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            Field(editor, "_newName").SetValue(editor, "Greet");
+            Invoke(editor, "UpdateNewName", new ChangeEventArgs { Value = "Greet" });
             await (Task)Invoke(editor, "AddAsync")!;
             var function = Assert.Single(map.CustomFunctions);
             Assert.Equal("Greet", function.Name);
@@ -212,7 +256,7 @@ public sealed class XmlCustomFunctionUiTests
             Assert.Equal(["first", "second"], function.Parameters.Select(parameter => parameter.Name));
             Assert.NotNull(Field(editor, "_error").GetValue(editor));
 
-            Field(editor, "_newName").SetValue(editor, "Greet");
+            Invoke(editor, "UpdateNewName", new ChangeEventArgs { Value = "Greet" });
             await (Task)Invoke(editor, "AddAsync")!;
             Assert.Single(map.CustomFunctions);
 
@@ -286,7 +330,7 @@ public sealed class XmlCustomFunctionUiTests
         Assert.Equal(json, editor.Value);
     }
 
-    private static object Reply(object editor, XmlCustomFunctionViewModel function) => Invoke(editor, "Reply", function)!;
+
     private static FieldInfo Field(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
 

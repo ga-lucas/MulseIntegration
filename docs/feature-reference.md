@@ -1152,6 +1152,11 @@ This standalone `parsed-data-map-augment` runs after parsing, in augment order, 
 it needs no join or second source. Choose a parse-node source or the current working batch.
 Unselected sources pass through unchanged, so review route conditions when several sources exist.
 Renaming a parse node updates its map reference; removing one requires choosing a replacement before saving.
+**Undo map edit / Redo map edit** cover the last 32 mapping-definition edits in the current editor session,
+including raw mapping JSON. History resets on an external definition or owner change and does not indicate
+whether the flow was saved; source and format settings are not included. Removing an input hint, mapping,
+condition, transform input or transform-chain step requires confirmation and can be undone while history remains
+available. Sample state is cleared when the owner changes; late discovery and preview results are discarded after relevant changes.
 
 1. Enter input fields manually with **Add input**, or open **Sample / parsed data and preview**.
    Paste/upload already parsed JSON/XML (choose Text for plain parsed text), or select **Raw sample through
@@ -1263,6 +1268,157 @@ the same mapping engine.
 API clients can POST `/api/flow-designer/parsed-mapping/inspect` and
 `/api/flow-designer/parsed-mapping/preview` without executing a flow.
 
+### Unified XML mapping and map selection
+
+**Flow Designer > Mapping** lists standalone visual XML maps, custom XSLT renderers,
+metadata-selected render/mid-flow map choices, and ordered renderer stages. Parsed-data maps
+are also available here; join mappings remain linked to Flow Properties. Use **Edit XSLT mapping**
+or **Open map choices in Mapping** from an owning step, **Edit map for choice** inside a selection,
+and **Back to this step in Flow** to return. Native/ODX owners now appear in this inventory too.
+**Open embedded native maps in Mapping** lists nested renderer statements, their ordered named inputs/output,
+and shared/local exact map choices using the existing native definition, not a copied map document.
+**Edit this native statement in Augment** selects its exact graph node for message/expression/control-flow edits.
+Pure scalar UDFs are identified separately and never invoked by Mapping. Source blockers remain intact.
+**Open embedded ODX maps in Mapping** shows static source Transform class identities and input order read-only,
+configured map choices, and saved send-adapter renderer pipelines. **Find configured choice** opens a uniquely matching,
+case-sensitive source class identity; a missing, duplicate or invalid choice table leaves no unrelated choice selected.
+The link is a navigation aid, not proof the static source transform is bound or executable. It does not interpret expression-based transforms,
+validate source bindings or expose destination configuration in that map-only view. Malformed source fails explicitly;
+source definitions and choices are not replaced. Full adapter configuration stays in Flow.
+All choices/stages reuse the same map editor. **Add XSLT map** creates a render-only route; add a delivery node and save explicitly.
+This is the preliminary single-payload authoring baseline, not signoff for named-message composition or live destinations.
+
+A visual map has one saved, authoritative `mappingJson` definition. **Visual mapping** and
+**Generated XSLT (read-only)** are two views of that definition. Compilation uses the runtime
+engine, needs no sample, and does not change module identity or settings. Edits invalidate the
+compiled view. Generated stylesheets may use Mulse extension functions; another XSLT host is
+not assumed compatible. A pending compile is discarded when the map owner or renderer changes or when the map changes
+and changes back, rather than publishing an older result. Custom XSLT keeps its original `xsltText` or `xsltPath`, `parametersJson`
+and `outputExtension`; arbitrary XSLT-to-visual import is not implemented. Merely opening a map,
+changing views or failing preview never converts or replaces its source. Replacing a configured
+choice/stage renderer or removing a choice/stage requires explicit confirmation. Choice and stage editors
+have their own bounded, session-only undo/redo; history resets when the owner or its definition changes
+externally. Undoing a choice or stage edit reopens its nested map editors and resets their local history.
+Pending renderer replacement is rejected if its settings change before confirmation. Save the flow to persist.
+The flow designer warns before navigating away from recorded unsaved flow changes or unapplied mapping
+text, with a browser confirmation for external navigation where supported. Local map history is not a save
+indicator, and session-only samples are not saved or included in the dirty indicator.
+
+The native XML editor offers **Undo map edit** and **Redo map edit** for recent definition edits,
+including raw JSON and an applied import proposal. History is limited to 32 draft states, remains in the
+current editor session, and is cleared when the owner or definition changes externally. It does not
+indicate that a flow was saved: use **Save flow** to persist changes. Removing a field connection,
+repeat, field or record condition, namespace, validation schemas or custom function, changing a field's value
+kind, clearing a configured missing-value default or string-operation argument, clearing a custom-function formula,
+and replacing a map with edited JSON or an import proposal require confirmation; the result can be undone while
+history remains available. In-progress XML roots, namespace entries, field and repeat paths, values, operation
+arguments, record conditions, raw JSON, formulas, custom-function names, bodies, parameters and pasted replies
+are retained separately from the map. Parsed-data record, field, condition and transform paths, new field names,
+typed values and raw JSON use the same recovery mechanism; invalid typed values do not overwrite the definition.
+Replacing parsed-data JSON or changing an existing typed value to another type requires confirmation. These drafts
+block flow save until applied or explicitly discarded. If an editor is recreated, recover or copy the
+text from the flow's unapplied-input panel; it is not automatically applied to a different owner. This session-only
+protection does not cover every other input or survive closing the browser.
+
+**Test map with synthetic XML** uses common synthetic input and optional expected XML for visual
+maps, inline XSLT, ordered map pipelines and exact metadata-based choices (including pipeline choices).
+Selection values are case-sensitive; missing or unknown values fail, without fallback. This tests one
+payload's content, not the preceding decision, PerSelection grouping, multi-input native transforms,
+metadata/filename/content-type propagation or arbitrary plugin renderer behavior. Preview never
+runs a flow, plugin or destination, reads a Service path, or resolves configuration/secrets. For a
+path/reference-backed XSLT map, **Use a separate inline preview copy** lets you paste synthetic
+stylesheet text without changing the saved source; its results are labeled as copy-only. Changing the sample, expected output,
+selection or preview-only copy invalidates the displayed result immediately as the field is edited.
+
+Nonempty **Ordered renderer stages** editors also offer this preview. A pipeline uses the runtime
+1-32-stage definition parser, allowlists only `xml-mapping-render` and `xslt-render`, and feeds each
+stage's output into the next in saved order. Nested pipelines, dispatch stages and all other renderers
+are rejected before any map runs; no generic module invoker is used. Each intermediate output must
+be valid XML for the following map. A final XSLT stage may emit text/HTML (leave expected XML empty).
+Only a fully successful preview displays **Ordered pipeline trace**, with numbered renderer identities,
+stage outputs and read-only original/generated stylesheets. Errors identify the failing stage and return
+no partial result. Paths and config/secret references are not resolved; single-stage preview copies do
+not replace saved pipeline assets. The entire chain shares its cooperative 5-second/checkpoint budget,
+not a fresh budget per stage. Stage input/output is capped at 1,000,000 characters, and retained stage
+output/stylesheet evidence at 4,000,000 characters total. These preview-only limits do not alter runtime
+pipelines. Empty optional outbound chains are not previewed; add a map to test content transformation.
+
+The isolated custom-XSLT preview uses XSLT 1.0 with scripts/document resolution disabled and no
+resolver. It supports named and recursive templates, `apply-templates` with modes, template
+parameters/default bodies, identity transforms, built-in templates, sorting, keys/grouping, numbering
+and attribute sets. Only an in-memory copy is instrumented: guards stop execution above 64 nested
+template calls or 10,000 checkpoints (template entries, calls and loop iterations), check cancellation,
+and enforce a cooperative 5-second deadline. Template parameters and sort declarations remain first,
+and guards add no result content. The original source is returned unchanged. Empty-output loops and
+recursive default parameters are guarded too; a failed preview returns an error, never partial output.
+
+These are cooperative limits, not a process sandbox or hard timeout: an individual XPath evaluation
+or compilation can run between checks. XML input/stylesheet/expected-output nesting is limited to
+128 elements to bound built-in template traversal. Includes/imports, `apply-imports`, scripts,
+`document()` and DTDs remain blocked. XSLT 2.0/3.0 and arbitrary XSLT-to-visual conversion are not
+supported. This preview-only policy does not reduce runtime stylesheet support. Custom-XSLT output
+and synthetic/expected XML are limited to 1,000,000 characters each. Visual maps retain their runtime
+engine limits (the common expected-XML comparison uses the 128-element nesting limit). Expected XML
+comparison ignores insignificant indentation and declarations, but retains element order and XML
+names/values (including namespace declarations). Text/HTML output can be inspected with expected
+XML left empty. Samples/results are not saved and are cleared after map/sample/selection edits;
+stale asynchronous responses cannot overwrite a newer map's results. Matching output is synthetic
+evidence, not production equivalence or migration approval.
+
+API clients can POST `/api/flow-designer/xml-mapping/compile` with `mappingJson`, or
+`/api/flow-designer/maps/preview` with `module`, `settings`, `sampleXml`, optional `expectedXml`
+and (for metadata dispatch) `selectionValue`. Both return `Cache-Control: no-store`; neither changes
+a flow. Compilation returns `xslt`; preview returns `outputXml`, `xslt`, nullable `matchesExpected`,
+`renderer`, nullable `selectionValue` and nullable `stages`. Pipeline responses identify `render-pipeline`,
+return `xslt: null`, and populate `stages` with one-based `stage`, `renderer`, `outputXml` and `xslt`;
+single-map responses retain their top-level stylesheet and return no stage trace.
+
+### Source-backed XSLT visual proposals
+
+Custom XSLT editors (including selection choices and pipeline stages) offer **Analyze XSLT / visual edit proposal**.
+This limited round-trip slice places editable fields beneath their corresponding output or control nodes in a
+source-backed outline. It is not a native mapping graph or arbitrary XSLT import. XSLT remains the only
+authoritative document: no automatic rewrite on opening a view, no competing mapping JSON,
+and no conversion to the native mapper's different missing-value/schema/whitespace semantics.
+
+The conservative XSLT 1.0 subset requires one template matching `/` or `/QName`; it preserves literal output elements,
+constant attributes/text, namespace-aware simple value paths, `for-each`, and simple `if`/`choose` conditions.
+Existing paths, conditions and constants can be edited; output element names, namespaces and template topology cannot.
+Functions, variables/parameters, predicates, `//`, attribute-value templates, named/multiple templates and other
+instructions are source-only in this slice. Preview supports more features than visual proposals.
+Classification is **FullySupported**, **PartiallySupported** or **Unsupported**. Any unsupported construct leaves the
+whole outline read-only with diagnostics, never a partial rewrite that silently loses logic.
+
+Use **Analyze inline XSLT**, edit fields, then **Build proposed XSLT**. Review the original and proposed source:
+no-op proposals preserve the exact original text, but a changed proposal uses XML serialization and may normalize
+quotes, entity spelling or declaration formatting. Compare original and proposed outputs with one shared synthetic
+XML input and the existing parameters. Only a successful comparison and explicit review confirmation enable apply;
+outputs may intentionally differ, and matching a fixture is not proof of production equivalence. No destination runs.
+**Apply proposed XSLT to this map** changes only `xsltText` in the editor draft; renderer identity, choice ordering,
+parameters, extension and other settings are retained. **Undo last visual XSLT apply** restores the exact prior source
+while that draft has no intervening edits. Review and undo also belong to the exact map owner, not another map
+with identical settings. Unapplied visual field text blocks flow save and is retained for recovery if the editor
+is recreated; it is never applied to a different owner. Correct, review and apply it, or explicitly discard it.
+**Save flow** is still required to persist either operation.
+Multiline field controls preserve constants; before/after field summaries accompany the complete source.
+Source/settings/field/sample edits invalidate the relevant review immediately and late responses cannot reinstate it.
+Serialization preserves significant carriage-return references and unchanged CDATA; editing a CDATA value that
+requires escaping may use equivalent text syntax. Source/output regions support keyboard scrolling and wrap at
+narrow widths. These automated safeguards do not replace browser/screen-reader verification.
+Path/reference-backed assets are never loaded; analyze a separate inline copy instead.
+
+The no-store POST `/api/flow-designer/xslt/visual-proposal` accepts `xslt` and optional `edits` (`id`, `value`);
+returns `classification`, `diagnostics`, line-aware `outline`/`fields`, and nullable `proposedXslt`. Each editable
+field's `nodeIndex` identifies its containing outline element in that response, including when several elements
+share a source line. Field IDs and outline indexes belong to the exact submitted source, not a persistent map
+identity. Unsupported source returns no editable fields/proposal;
+edits against unsupported source or invalid proposals return 400. Analysis compiles fully supported source without
+executing it or reading external assets. Limits: 1,000,000 source characters, 2,048 elements, 64 nesting levels,
+512 fields/edits, 65,536 characters per edit and 2,048 per editable path/condition. Invalid XML characters in
+edits are rejected; the restricted path/condition grammars use non-backtracking matching. DTDs are prohibited.
+This is not process isolation or a hard compilation timeout. Browser/assistive-technology and real local-only demo
+walkthroughs remain separate verification work.
+
 ### Native XML Mapping Designer
 
 In **Flow Designer > Mapping**, choose **Add XML mapping render**. The builder has **Flow / Mapping**
@@ -1277,23 +1433,46 @@ Use Left/Right or Home/End on the workspace tabs to navigate by keyboard.
 
 Explanatory guidance is behind **?** help controls: hover, focus with Tab, or click/tap to keep help open;
 press Escape or click again to dismiss. Errors, import-execution blocks and unsaved status remain visible.
-**Map settings**, **Field settings**, **Mapping definition JSON** and **Test mapping** are collapsible.
+**Map settings**, **Field settings**, **Mapping definition JSON** and **Test map with synthetic XML** are collapsible in the shared map editor.
 Selecting a visual connection/operation or adding a field opens its field settings automatically.
 
 The **Visual mapping designer** shows hierarchical source paths on the left, target paths on the right,
-connection lines and ordered operation nodes in the middle. Inspect source/target XSDs in the section above
-it, select a supported scalar field on each side, then choose **Connect fields**. Repeating/unsupported
-fields remain visible but disabled. Duplicate/overlapping targets, incompatible roots and namespace limits
-are rejected without changing the saved map; matching namespace URIs reuse existing prefixes.
+connection lines and ordered operation nodes in the middle. A control-flow summary lists repeat scopes and
+conditional records and opens their editors; selecting a connection shows its enclosing repeat and conditional
+record scopes, missing-value/first-occurrence policy or formula condition, and ordered operations. For a selected
+nested target, a reviewed action can add an initially true condition to its parent record. Search by full path, expand or collapse records,
+and inspect mapping, namespace, required/repeating and unsupported cues. Inspect source/target XSDs in the
+section above it, select a supported scalar field on each side, then choose **Connect fields**. Without either
+schema, use the manual connection controls to enter source and target paths. When a side has no inspected or
+saved XSD, **Infer paths from a sample XML** supplies session-only, explicitly inferred hints. Use synthetic
+data: the sample passes through the Blazor connection and is parsed in the UI server session, not by the
+mapping API. Values are discarded and the sample is not saved or used for runtime validation. A single sample
+cannot establish types, optionality or true cardinality, and hint-based links fail on missing input by default.
+For an otherwise empty map with matching roots, select supported repeating source and target records to review
+and add an initial repeat; then connect scalar children inside that scope. The repeat cannot be previewed or
+executed until it has at least one mapped field. Nested repeats and repeating schema groups still require explicit handling. Schema-selected scalar children can be connected within matching configured
+repeat scopes when neither field repeats independently and the repeat's source prefixes agree. Unsupported and
+independently repeating fields cannot be connected as scalars. For an occupied target, **Review source replacement**
+can change an existing plain scalar source after confirmation while preserving its target, operations and
+missing-value policy; use schema selections or validated manual paths. The change can be undone. Formula/constant
+fields, overlapping targets and repeat-scope changes cannot be replaced this way. For an eligible variadic
+formula, **Review appending source argument** instead adds a source as the last argument after an explicit
+before/after review, including a source already used by the formula; existing arguments, condition, operations
+and policies are kept. Field settings also allow a reviewed literal argument to be appended to an eligible formula,
+or an existing formula to be wrapped with a supported unary function after review. These actions change the formula's
+result, and missing formula sources read as empty text. They are undoable; positional, full, unsupported
+or unsafe repeat-scope formulas require explicit editing. Duplicate connections, incompatible roots and namespace
+limits are rejected without changing the map; matching namespace URIs reuse existing prefixes.
 Optional-source to optional-target links start with Omit; review that policy in field settings.
 Select a connection or operation node to show that field's settings below the canvas; use **Add operation**
-to extend its chain, **Remove connection** to delete its assignment, or **Show all field settings** to return
-to the full editor. Constants and manually entered paths also appear visually. Connections are created by
+to extend its chain, the operation controls to reorder or review removal, **Remove connection** to delete its
+assignment, or **Show all field settings** to return to the full editor. Constants and manually entered paths also appear visually. Connections are created by
 click selection (keyboard-accessible buttons), not by dragging; canvas layout is automatic, not freeform.
 Attached validation XSDs reload on reopen, with visible errors and an explicit retry action. Inspected
-schemas are labeled separately and are not attached automatically. Without XSDs, existing saved paths
-still appear, but inspect schemas before adding visual links. The scrollable canvas and field forms edit
-the same definition; there is no separate unsaved graph or execution-approval switch.
+schemas are labeled separately and are not attached automatically. Without XSDs, saved paths remain visible;
+use manual paths or sample-derived hints to add links, understanding that those hints do not validate the data.
+The scrollable canvas and field forms edit the same definition; there is no separate unsaved graph or
+execution-approval switch.
 
 Configure the target root, namespace prefixes and field mappings, then **Create flow / Save flow**.
 The versioned model is saved in that node's `mappingJson` setting and survives reopen and duplication.

@@ -1,0 +1,102 @@
+@using System.Text.Json
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<details>
+    <summary>Test map with synthetic XML</summary>
+    <p class="field-hint">Samples and expected output are not saved. This never runs a flow or destination, reads Service files, or resolves config/secrets. A matching preview is not production equivalence.</p>
+    <p class="field-hint">Ordered pipelines may contain only visual XML maps and inline XSLT. Each stage receives the previous output; only the final stage may return text/HTML. Preview tests one payload, not batch metadata, names/content types, plugin behavior or deliveries. All stages must succeed before any result is shown.</p>
+    @if (IsSelection)
+    {
+        <label class="field-label">Synthetic selection value (exact, case-sensitive)
+            <input class="mapping-input" aria-label="Synthetic map selection" value="@_selection" @oninput="e => SetInput(ref _selection, e)" />
+        </label>
+        <p class="field-hint">Represents the value of the configured selection metadata key. Tests one payload, not batch grouping or the preceding decision.</p>
+    }
+    <label class="field-label">Sample XML (not saved)
+        <textarea class="sample-textarea" aria-label="XML map synthetic input" value="@_sample" @oninput="e => SetInput(ref _sample, e)"></textarea>
+    </label>
+    <label class="field-label">Expected output XML (optional, not saved)
+        <textarea class="sample-textarea" aria-label="XML map expected output" value="@_expected" @oninput="e => SetInput(ref _expected, e)"></textarea>
+    </label>
+    <p class="field-hint">Comparison ignores insignificant indentation and XML declarations. Element order and XML names/values (including namespace declarations) remain significant; attribute order does not. Leave expected output empty for text/HTML maps.</p>
+    @if (Module == "xslt-render")
+    {
+        <details>
+            <summary>Use a separate inline preview copy</summary>
+            <p class="field-hint">For path/reference-backed maps, paste synthetic stylesheet text here. This does not read or replace the saved map. Saved inline parameter settings still apply.</p>
+            <label class="field-label"><input type="checkbox" @bind="_useCopy" @bind:after="Invalidate" /> Preview the copy instead of the saved map</label>
+            <textarea class="sample-textarea" aria-label="Preview-only XSLT copy" value="@_copy" @oninput="e => SetInput(ref _copy, e)"></textarea>
+        </details>
+    }
+    <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_preview is { } preview)
+    {
+        <div role="status">
+            <p>Renderer: @preview.Renderer @(preview.SelectionValue is null ? "" : " / choice: " + preview.SelectionValue)</p>
+            @if (_useCopy && Module == "xslt-render") { <p>Result is for the preview-only copy, not the saved stylesheet.</p> }
+            @if (preview.MatchesExpected is { } matches) { <p>@(matches ? "Expected XML matches." : "Expected XML does not match.")</p> }
+        </div>
+        <h4>Sample output XML / text</h4>
+        <pre>@preview.OutputXml</pre>
+        @if (preview.Xslt is not null)
+        {
+            <details><summary>@(preview.Renderer == "xml-mapping-render" ? "Generated XSLT (read-only)" : "Tested XSLT (read-only)")</summary><pre>@preview.Xslt</pre></details>
+        }
+        @if (preview.Stages is { Count: > 0 } stages)
+        {
+            <h4>Ordered pipeline trace</h4>
+            @foreach (var stage in stages)
+            {
+                <details @key="stage.Stage">
+                    <summary>Stage @stage.Stage: @stage.Renderer</summary>
+                    <h5>Stage output XML / text</h5><pre>@stage.OutputXml</pre>
+                    <details><summary>@(stage.Renderer.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) ? "Generated stage XSLT (read-only)" : "Tested stage XSLT (read-only)")</summary><pre>@stage.Xslt</pre></details>
+                </details>
+            }
+        }
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public string Module { get; set; } = "";
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    private readonly CancellationTokenSource _lifetime = new();
+    private string _sample = "", _expected = "", _selection = "", _copy = "", _snapshot = "";
+    private bool _busy, _useCopy;
+    private int _revision;
+    private string? _error;
+    private XmlMapWorkspaceResponseViewModel? _preview;
+    private bool IsSelection => Module is "render-dispatch" or "map-dispatch-augment";
+    protected override void OnParametersSet()
+    {
+        var snapshot = JsonSerializer.Serialize(new { Module, Settings });
+        if (_snapshot == snapshot) return;
+        _snapshot = snapshot;
+        Invalidate();
+    }
+    private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? ""; Invalidate(); }
+    private void Invalidate() { _preview = null; _error = null; _revision++; }
+    private async Task PreviewAsync()
+    {
+        Invalidate();
+        var revision = _revision;
+        var snapshot = JsonSerializer.Serialize(new { Module, Settings });
+        _busy = true;
+        try
+        {
+            var settings = new Dictionary<string, string>(Settings, StringComparer.OrdinalIgnoreCase);
+            if (_useCopy && Module == "xslt-render") { settings.Remove("xsltPath"); settings["xsltText"] = _copy; }
+            var result = await ApiClient.PreviewXmlMapWorkspaceAsync(new(Module, settings, _sample, _expected, _selection), _lifetime.Token);
+            if (revision == _revision && snapshot == JsonSerializer.Serialize(new { Module, Settings })) _preview = result;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (revision == _revision && snapshot == JsonSerializer.Serialize(new { Module, Settings })) _error = "Unable to preview map: " + exception.Message;
+        }
+        finally { _busy = false; }
+    }
+    public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
+}

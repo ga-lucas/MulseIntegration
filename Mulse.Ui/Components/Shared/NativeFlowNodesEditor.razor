@@ -113,7 +113,7 @@
             </label>
             @if (node.Module == "render-pipeline")
             {
-                <RenderPipelineEditor Value='@(node.Settings.GetValueOrDefault("stagesJson", "[]"))' ValueChanged='value => SetSetting(node, "stagesJson", value)' Modules="Modules" References="References" />
+                <RenderPipelineEditor Owner="node.Settings" Value='@(node.Settings.GetValueOrDefault("stagesJson", "[]"))' ValueChanged='value => SetSetting(node, "stagesJson", value)' Modules="Modules" References="References" />
             }
             else if (node.Module is "render-dispatch" or "map-dispatch-augment")
             {

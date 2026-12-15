@@ -1,6 +1,7 @@
 @using Mulse.Ui.Models
 @using Mulse.Ui.Services
 @inject IMulseApiClient ApiClient
+@implements IDisposable
 
 <details>
     <summary>XSD schema trees and BizTalk map import</summary>
@@ -10,13 +11,13 @@
         <p class="status-banner error" role="alert">@_error</p>
     }
     <label class="field-label">Source XSD</label>
-    <textarea class="sample-textarea" aria-label="Source XSD" value="@_sourceXsd" @onchange="e => SetText(e.Value?.ToString() ?? string.Empty, true)"></textarea>
+    <textarea class="sample-textarea" aria-label="Source XSD" value="@_sourceXsd" @oninput="e => SetText(e.Value?.ToString() ?? string.Empty, true)"></textarea>
     <InputFile OnChange="e => ReadSchemasAsync(e, true)" accept=".xsd" multiple disabled="@_busy" />
     <p>@_sourceFiles.Count source XSD file(s) selected</p>
     <button class="secondary-button" disabled="@_busy" @onclick="() => AnalyzeAsync(true)">Inspect source schema tree</button>
     <XmlSchemaBrowser Tree="_sourceTree" Side="source" Selected="selection => _sourceSelection = selection" />
     <label class="field-label">Target XSD</label>
-    <textarea class="sample-textarea" aria-label="Target XSD" value="@_targetXsd" @onchange="e => SetText(e.Value?.ToString() ?? string.Empty, false)"></textarea>
+    <textarea class="sample-textarea" aria-label="Target XSD" value="@_targetXsd" @oninput="e => SetText(e.Value?.ToString() ?? string.Empty, false)"></textarea>
     <InputFile OnChange="e => ReadSchemasAsync(e, false)" accept=".xsd" multiple disabled="@_busy" />
     <p>@_targetFiles.Count target XSD file(s) selected</p>
     <button class="secondary-button" disabled="@_busy" @onclick="() => AnalyzeAsync(false)">Inspect target schema tree</button>
@@ -26,7 +27,7 @@
     <button class="secondary-button" disabled="@_busy" @onclick="AttachSchemasAsync">Use supplied XSDs for runtime validation</button>
     <HelpTooltip Label="Runtime validation">Optional sources require an explicit missing-value policy. Repeating/record values cannot be added as scalar mappings. Attaching schemas upgrades the mapping to version 2 and validates input and output in preview and execution; it does not approve an imported flow.</HelpTooltip>
     <label class="field-label">BizTalk map XML (.btm)</label>
-    <textarea class="sample-textarea" aria-label="BizTalk map XML" value="@_mapXml" @onchange="e => { _mapXml = e.Value?.ToString() ?? string.Empty; Invalidate(); }"></textarea>
+    <textarea class="sample-textarea" aria-label="BizTalk map XML" value="@_mapXml" @oninput="e => { _mapXml = e.Value?.ToString() ?? string.Empty; Invalidate(); }"></textarea>
     <InputFile OnChange="ReadMapAsync" accept=".btm" disabled="@_busy" />
     <button class="secondary-button" disabled="@_busy" @onclick="ConvertAsync">Create native map proposal</button>
     XSLT scripting functoids also become stubs; one that builds a whole record is only documented, and that record must be mapped natively before the stub is deleted. Unknown functoids and unsupported targets fail explicitly; no partial map replaces your work.
@@ -42,7 +43,16 @@
         }
         <details><summary>Proposed native mapping JSON</summary><pre>@proposal.MappingJson</pre></details>
         <details><summary>Proposed XSLT</summary><pre>@proposal.Xslt</pre></details>
-        <button class="secondary-button" @onclick="() => Applied.InvokeAsync(proposal.MappingJson)">Replace this node's mapping with proposal</button>
+        @if (_confirmProposal)
+        {
+            <p role="alert">Replace the entire current mapping with this proposal? This changes the draft and can be undone in the map editor.</p>
+            <button class="secondary-button" @onclick="() => ApplyProposalAsync(proposal.MappingJson)">Confirm replacement</button>
+            <button class="secondary-button" @onclick="() => _confirmProposal = false">Keep current mapping</button>
+        }
+        else
+        {
+            <button class="secondary-button" @onclick="() => _confirmProposal = true">Replace this node's mapping with proposal</button>
+        }
         <HelpTooltip Label="Apply proposal">This replaces only the selected mapping, not its flow provenance. Imported flows stay blocked. Save the flow to persist the change.</HelpTooltip>
     }
 </details>
@@ -52,6 +62,8 @@
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> FieldAdded { get; set; }
     [Parameter] public EventCallback<XmlMappingSchemasViewModel> SchemasApplied { get; set; }
     [Parameter] public EventCallback<XmlMappingTreesViewModel> TreesChanged { get; set; }
+    [Parameter] public string CurrentMapping { get; set; } = string.Empty;
+    private string? _loadedMapping;
     private string _sourceXsd = string.Empty;
     private string _targetXsd = string.Empty;
     private string _mapXml = string.Empty;
@@ -63,12 +75,28 @@
     private XmlSchemaSelectionViewModel? _targetSelection;
     private NativeMapConversionViewModel? _proposal;
     private string? _error;
-    private bool _busy;
+    private bool _busy, _confirmProposal;
     private int _revision;
+
+    public void Dispose() => _revision++;
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedMapping == CurrentMapping) return;
+        _loadedMapping = CurrentMapping;
+        Invalidate();
+    }
+
+    private async Task ApplyProposalAsync(string value)
+    {
+        Invalidate();
+        await Applied.InvokeAsync(value);
+    }
 
     private void Invalidate()
     {
         _revision++;
+        _confirmProposal = false;
         _proposal = null;
         _error = null;
     }

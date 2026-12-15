@@ -21,9 +21,19 @@
         <ReferenceInput Label="Renderer input grouping" InputKind="Select" Options="BatchModes" Value="@Settings.GetValueOrDefault("batchMode", "PerPayload")" ValueChanged='value => SetTopSetting("batchMode", value)' References="References" />
         <p>Default: process each payload separately in order. Grouping sends all current inputs with the same selection to one renderer call, in first-seen group order; it can reorder nonadjacent messages. The renderer decides whether to combine outputs. This does not collect messages across runs or wait for batch boundaries. Use distinct selection values for client groups that must remain separate, even when they use the same renderer.</p>
     }
+    <div role="group" aria-label="Renderer choice history">
+        <button type="button" class="secondary-button" disabled="@(_undo.Count == 0)" @onclick="UndoAsync">Undo choice edit</button>
+        <button type="button" class="secondary-button" disabled="@(_redo.Count == 0)" @onclick="RedoAsync">Redo choice edit</button>
+    </div>
+    <p class="field-hint">Choice history is local to this editor; save the flow to persist changes.</p>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (!_loadFailed)
     {
+        @if (_selectedChoice is not null)
+        {
+            <p role="status">Editing map for choice: @_selectedChoice.Value</p>
+            <button type="button" class="secondary-button" @onclick="() => _selectedChoice = null">Back to choice list</button>
+        }
         @foreach (var choice in _choices)
         {
             var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && string.Equals(module.Id, choice.Module, StringComparison.OrdinalIgnoreCase));
@@ -37,33 +47,47 @@
                         @if (choice.Module.Length > 0 && descriptor is null) { <option value="@choice.Module">@choice.Module (not loaded)</option> }
                     </select>
                 </label>
-                <p class="field-hint">Changing this renderer clears this choice's renderer settings. Other choices are unchanged.</p>
-                @if (descriptor is not null)
+                <p class="field-hint">Replacing a configured renderer requires confirmation before clearing its settings. Navigating between choices never converts a map.</p>
+                @if (_pendingChoice == choice)
                 {
-                    <p>@descriptor.Description</p>
-                    @foreach (var setting in descriptor.Settings)
+                    <p role="alert">Replace @choice.Module with @_pendingModule and clear this choice's saved renderer settings? This is not a map conversion.</p>
+                    <button type="button" class="secondary-button" @onclick="ConfirmModuleChange">Replace renderer and clear settings</button>
+                    <button type="button" class="secondary-button" @onclick="CancelModuleChange">Keep original renderer</button>
+                }
+                <button type="button" class="secondary-button" @onclick="() => _selectedChoice = choice">Edit map for choice @choice.Value</button>
+                <div hidden="@(_selectedChoice != choice)">
+                    @if (descriptor is not null)
                     {
-                        @if (choice.Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) && setting.Key == "mappingJson")
+                        @if (choice.Module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase))
                         {
-                            <XmlMappingEditor Value="@choice.Settings.GetValueOrDefault(setting.Key, "")" ValueChanged="value => SetSetting(choice, setting.Key, value)" />
-                        }
-                        else if (choice.Module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase) && setting.Key == "stagesJson")
-                        {
-                            <RenderPipelineEditor Value="@choice.Settings.GetValueOrDefault(setting.Key, "[]")" ValueChanged="value => SetSetting(choice, setting.Key, value)" Modules="Modules" References="References" />
+                            <RenderPipelineEditor Owner="choice.Settings" Value="@choice.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => SetSetting(choice, "stagesJson", value)' Modules="Modules" References="References" />
                         }
                         else
                         {
-                            <label>@setting.Label @(setting.IsRequired ? "*" : "")</label>
-                            <ReferenceInput @key="(choice.Module, setting.Key)" SettingKey="@setting.Key" Label="@setting.Label" InputKind="@setting.InputKind" Options="setting.Options" References="References" DefaultValue="@setting.DefaultValue"
-                                Value="@choice.Settings.GetValueOrDefault(setting.Key, setting.DefaultValue ?? "")" ValueChanged="value => SetSetting(choice, setting.Key, value)" />
-                            <p class="field-hint">@setting.Description</p>
+                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="Persist" />
                         }
                     }
+                    else if (!string.IsNullOrEmpty(choice.Module))
+                    {
+                        <p role="alert">Renderer @choice.Module is not loaded. Its settings are preserved in the advanced choices JSON.</p>
+                    }
+                </div>
+                <button class="secondary-button" @onclick="() => RequestRemove(choice)">Remove renderer choice</button>
+                @if (ReferenceEquals(_pendingRemoval, choice))
+                {
+                    <div role="alert">
+                        <p>Remove choice @choice.Value and its renderer/map settings? The draft change can be undone.</p>
+                        <button type="button" class="secondary-button" @onclick="ConfirmRemovalAsync">Confirm choice removal</button>
+                        <button type="button" class="secondary-button" @onclick="CancelRemoval">Cancel choice removal</button>
+                    </div>
                 }
-                <button class="secondary-button" @onclick="() => Remove(choice)">Remove renderer choice</button>
             </div>
         }
         <button class="secondary-button" disabled="@(_choices.Count >= 128)" @onclick="Add">Add renderer choice</button>
+        @if (!OdxMode && !NativeSelectionMode)
+        {
+            <XmlMapPreview Module="@(SettingsModule)" Settings="Settings" />
+        }
     }
     <details>
         <summary>Advanced renderer choices JSON</summary>
@@ -78,6 +102,15 @@
     [Parameter] public bool OdxMode { get; set; }
     [Parameter] public bool NativeSelectionMode { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public string SettingsModule { get; set; } = "render-dispatch";
+    private RendererChoice? _selectedChoice, _pendingChoice, _pendingRemoval;
+    private string? _pendingModule, _pendingModuleSnapshot, _removalSnapshot;
+    private readonly record struct ChoiceSnapshot(bool Exists, string? Value);
+    private readonly List<ChoiceSnapshot> _undo = [];
+    private readonly List<ChoiceSnapshot> _redo = [];
+    private ChoiceSnapshot _currentSnapshot;
+    private Dictionary<string, string>? _loadedOwner;
+    private bool _restoring;
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     private static readonly IReadOnlyList<ModuleSettingOptionViewModel> BatchModes = [new("PerPayload", "Each payload separately"), new("PerSelection", "Group current batch by selection")];
     private List<RendererChoice> _choices = [];
@@ -85,11 +118,18 @@
     private bool _loadFailed;
     protected override void OnParametersSet()
     {
-        var json = Settings.GetValueOrDefault("casesJson", "[]");
-        if (_loaded == json) return;
+        var snapshot = Snapshot();
+        var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
+        if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
+        if (!_restoring) { _undo.Clear(); _redo.Clear(); }
+        _loadedOwner = Settings; _currentSnapshot = snapshot;
+        var json = snapshot.Value ?? "[]";
         _loaded = json;
         _error = null;
         _loadFailed = false;
+        _selectedChoice = null;
+        CancelModuleChange();
+        CancelRemoval();
         try
         {
             if (json.Length > 262144) throw new JsonException("Choices JSON exceeds 262144 characters.");
@@ -99,9 +139,34 @@
         }
         catch (JsonException ex) { _loadFailed = true; _error = "Unable to edit renderer choices: " + ex.Message + " Repair the original JSON below; it has not been replaced."; }
     }
+    private ChoiceSnapshot Snapshot() => Settings.TryGetValue("casesJson", out var json) ? new(true, json) : new(false, null);
+    private static void Push(List<ChoiceSnapshot> history, ChoiceSnapshot snapshot) { if (history.Count == 32) history.RemoveAt(0); history.Add(snapshot); }
+    private async Task RestoreAsync(ChoiceSnapshot snapshot)
+    {
+        if (snapshot.Exists) Settings["casesJson"] = snapshot.Value!; else Settings.Remove("casesJson");
+        _restoring = true;
+        try { OnParametersSet(); } finally { _restoring = false; }
+        await Changed.InvokeAsync();
+    }
+    private async Task UndoAsync()
+    {
+        if (_undo.Count == 0) return;
+        var snapshot = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); Push(_redo, _currentSnapshot);
+        await RestoreAsync(snapshot);
+    }
+    private async Task RedoAsync()
+    {
+        if (_redo.Count == 0) return;
+        var snapshot = _redo[^1]; _redo.RemoveAt(_redo.Count - 1); Push(_undo, _currentSnapshot);
+        await RestoreAsync(snapshot);
+    }
     private async Task Persist()
     {
-        _loaded = JsonSerializer.Serialize(_choices, Options);
+        var json = JsonSerializer.Serialize(_choices, Options);
+        var snapshot = new ChoiceSnapshot(true, json);
+        if (snapshot != _currentSnapshot) { Push(_undo, _currentSnapshot); _redo.Clear(); }
+        CancelRemoval();
+        _loaded = json; _currentSnapshot = snapshot;
         Settings["casesJson"] = _loaded;
         var values = new HashSet<string>(StringComparer.Ordinal);
         _error = _loaded.Length > 262144 ? "Choices JSON exceeds 262144 characters." :
@@ -112,23 +177,70 @@
             ? "Supply 1 to 128 choices with unique nonblank values and loaded renderer IDs; nested render-dispatch is not allowed. Invalid choices cannot execute." : null;
         await Changed.InvokeAsync();
     }
+    public bool TryOpenChoice(string identity)
+    {
+        var matches = _loadFailed ? [] : _choices.Where(choice => string.Equals(choice.Value, identity, StringComparison.Ordinal)).Take(2).ToArray();
+        _selectedChoice = matches.Length == 1 ? matches[0] : null;
+        StateHasChanged();
+        return _selectedChoice is not null;
+    }
     private async Task Add()
     {
         if (_choices.Count >= 128) { _error = "At most 128 choices are supported."; return; }
         _choices.Add(new()); await Persist();
     }
-    private async Task Remove(RendererChoice choice) { _choices.Remove(choice); await Persist(); }
+    private void RequestRemove(RendererChoice choice) { _pendingRemoval = choice; _removalSnapshot = JsonSerializer.Serialize(_choices, Options); }
+    private void CancelRemoval() { _pendingRemoval = null; _removalSnapshot = null; }
+    private async Task ConfirmRemovalAsync()
+    {
+        var choice = _pendingRemoval;
+        var valid = choice is not null && _choices.Contains(choice) && _removalSnapshot == JsonSerializer.Serialize(_choices, Options);
+        CancelRemoval();
+        if (!valid) { _error = "Choices changed; review the removal again."; return; }
+        await Remove(choice!);
+    }
+    private async Task Remove(RendererChoice choice)
+    {
+        _choices.Remove(choice);
+        if (_selectedChoice == choice) _selectedChoice = null;
+        if (_pendingChoice == choice) CancelModuleChange();
+        await Persist();
+    }
     private async Task SetSetting(RendererChoice choice, string key, string value) { choice.Settings[key] = value; await Persist(); }
     private async Task SetTopSetting(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
     private async Task ChangeModule(RendererChoice choice, ChangeEventArgs args)
     {
         var module = args.Value?.ToString() ?? "";
+        CancelModuleChange();
         if (module == choice.Module) return;
+        if (choice.Settings.Count > 0)
+        {
+            _pendingChoice = choice;
+            _pendingModule = module;
+            _pendingModuleSnapshot = JsonSerializer.Serialize(choice, Options);
+            return;
+        }
+        choice.Module = module;
+        await Persist();
+    }
+    private async Task ConfirmModuleChange()
+    {
+        if (_pendingChoice is not { } choice || _pendingModule is not { } module) return;
+        var valid = _choices.Contains(choice) && _pendingModuleSnapshot == JsonSerializer.Serialize(choice, Options);
+        CancelModuleChange();
+        if (!valid) { _error = "Choice changed; review renderer replacement again."; return; }
         choice.Module = module;
         choice.Settings.Clear();
         await Persist();
     }
-    private async Task ReplaceJson(ChangeEventArgs args) { Settings["casesJson"] = args.Value?.ToString() ?? ""; _loaded = null; OnParametersSet(); await Changed.InvokeAsync(); }
+    private void CancelModuleChange() { _pendingChoice = null; _pendingModule = null; _pendingModuleSnapshot = null; }
+    private async Task ReplaceJson(ChangeEventArgs args)
+    {
+        var snapshot = new ChoiceSnapshot(true, args.Value?.ToString() ?? "");
+        if (snapshot == _currentSnapshot) return;
+        Push(_undo, _currentSnapshot); _redo.Clear();
+        await RestoreAsync(snapshot);
+    }
     private sealed class RendererChoice
     {
         public string Value { get; set; } = "";

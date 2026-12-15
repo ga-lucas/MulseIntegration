@@ -3,7 +3,9 @@
 @using Mulse.Ui.Models
 @using Mulse.Ui.Services
 @inject IMulseApiClient ApiClient
+@implements IDisposable
 
+<CascadingValue Value="Inputs" IsFixed="true">
 <section class="parsed-map" aria-label="Parsed-data mapping editor">
     <div class="action-row">
         <h3>Map parsed data</h3>
@@ -11,6 +13,29 @@
     </div>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (_notice is not null) { <p role="status">@_notice</p> }
+    @if (SharedInputs is null && Inputs.HasEntries)
+    {
+        <details open><summary>Unapplied mapping input</summary>
+            @foreach (var entry in Inputs.Entries.ToArray())
+            {
+                <div @key="entry.Key"><label>@entry.Description</label><textarea class="mapping-input" readonly>@entry.Text</textarea>
+                    <button type="button" @onclick="() => Inputs.Remove(entry.Key)">Discard this unapplied text</button></div>
+            }
+        </details>
+    }
+    @if (_pendingChange is not null)
+    {
+        <div role="alert">
+            <p>@_pendingDescription This changes the draft and can be undone.</p>
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="ConfirmChange">Confirm change</button>
+            <button type="button" class="secondary-button" @onclick="CancelChange">Cancel change</button>
+        </div>
+    }
+    <div class="action-row" role="group" aria-label="Parsed-data map edit history">
+        <button type="button" class="secondary-button" disabled="@(_busy || _undo.Count == 0)" @onclick="Undo">Undo map edit</button>
+        <button type="button" class="secondary-button" disabled="@(_busy || _redo.Count == 0)" @onclick="Redo">Redo map edit</button>
+    </div>
+    <p class="field-hint">Undo history covers the mapping definition in this editor session; it is not a flow-save indicator. Save the flow to persist changes.</p>
     <fieldset disabled="@(_busy || _loadFailed)">
         <div class="map-options">
             <label>Input source
@@ -26,7 +51,7 @@
                     <option value="Auto">JSON / XML (auto)</option><option value="Json">JSON</option><option value="Xml">XML</option><option value="Text">Text</option>
                 </select>
             </label>
-            <label>Record path <input class="mapping-input" @bind="_map.RecordPath" @bind:after="Persist" placeholder="Root, or /Orders/Order" /></label>
+            <label>Record path <input class="mapping-input" value='@InputText(_map, "record", _map.RecordPath)' @oninput='e => UpdateInput(_map, "record", "Parsed-data record path", e.Value?.ToString())' @onchange='e => CommitInput(_map, "record", e.Value?.ToString(), text => _map.RecordPath = text)' placeholder="Root, or /Orders/Order" /></label>
             <HelpTooltip Label="Record selection">The selected array is mapped once per item. An object, scalar or null is one record; an empty array produces []. For XML use the discovered root/element path; repeated sibling elements become arrays. Object and Repeating array mappings have child templates with paths relative to their selected object/item. Root means the original selected record, and Parent means its containing template input. Other sources pass through unchanged.</HelpTooltip>
         </div>
         <nav class="mapping-scope" aria-label="Mapping scope">
@@ -37,14 +62,14 @@
         <div class="map-board">
             <section aria-label="Input fields">
                 <h4>Input fields</h4>
-                <div class="action-row"><input aria-label="New input field" class="mapping-input" @bind="_newInput" placeholder="Column name or /field/path" /><button class="secondary-button" @onclick="AddInput">Add input</button></div>
+                <div class="action-row"><input aria-label="New input field" class="mapping-input" value='@InputText(CurrentScopeOwner, "new-input", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-input", $"New input in {ScopeLabel}", e.Value?.ToString())' placeholder="Column name or /field/path" /><button class="secondary-button" @onclick="AddInput">Add input</button></div>
                 <p>Click an input or drag it to Connections to add a mapping. Drop onto a transform to add an input.</p>
                 <button class="secondary-button" draggable="true" @ondragstart='() => BeginInputDrag("")' @ondragend="ClearDrag" @onclick='() => AddInputMapping("")'>Whole record</button>
                 <ul class="field-tree">
                     @foreach (var path in CurrentInputFields.Distinct(StringComparer.Ordinal))
                     {
                         <li><button class="field-node" draggable="true" aria-pressed="@(_selectedInput == path)" @ondragstart="() => BeginInputDrag(path)" @ondragend="ClearDrag" @onclick="() => AddInputMapping(path)">@Display(path)</button>
-                            <button class="secondary-button" aria-label="@($"Remove input {Display(path)}")" @onclick="() => { CurrentInputFields.RemoveAll(value => value == path); Persist(); }">Remove field</button></li>
+                            <button class="secondary-button" aria-label="@($"Remove input {Display(path)}")" @onclick='() => RequestChange($"Remove input hint {Display(path)}? Existing mappings remain.", () => { CurrentInputFields.RemoveAll(value => value == path); Persist(); })'>Remove field</button></li>
                     }
                 </ul>
             </section>
@@ -71,7 +96,7 @@
                         else
                         {
                             <label>Source scope <select class="selector" @bind="field.SourceScope" @bind:after="Persist"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select></label>
-                            <input class="mapping-input" aria-label="Mapping input path" @bind="field.SourcePath" @bind:after="Persist" placeholder="/input (empty for whole record/item)" />
+                            <input class="mapping-input" aria-label="Mapping input path" value='@InputText(field, "source", field.SourcePath)' @oninput='e => UpdateInput(field, "source", $"Input path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(field, "source", e.Value?.ToString(), text => field.SourcePath = text)' placeholder="/input (empty for whole record/item)" />
                             @if (field.Kind is "Object" or "Array")
                             {
                                 <p>@(field.Kind == "Array" ? "Maps each source array item to an object. Empty arrays stay empty; null stays null." : "Builds an object using child mappings against the selected input. Null stays null.")</p>
@@ -79,7 +104,7 @@
                             }
                         }
                         <span aria-hidden="true">&#8594;</span>
-                        <input class="mapping-input" aria-label="Mapping output path" @bind="field.TargetPath" @bind:after="Persist" placeholder="/output" />
+                        <input class="mapping-input" aria-label="Mapping output path" value='@InputText(field, "target", field.TargetPath)' @oninput='e => UpdateInput(field, "target", $"Output path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(field, "target", e.Value?.ToString(), text => field.TargetPath = text)' placeholder="/output" />
                         <label>Missing input <select class="selector" @bind="field.Missing" @bind:after="Persist"><option>Error</option><option>Omit</option><option>Null</option></select></label>
                         <details>
                             <summary>Conditions (@field.Conditions.Count)</summary>
@@ -89,13 +114,13 @@
                             {
                                 <div class="condition-row" @key="condition">
                                     <select class="selector" aria-label="Condition scope" @bind="condition.SourceScope" @bind:after="Persist"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select>
-                                    <input class="mapping-input" aria-label="Condition input path" @bind="condition.SourcePath" @bind:after="Persist" placeholder="/field" />
+                                    <input class="mapping-input" aria-label="Condition input path" value='@InputText(condition, "source", condition.SourcePath)' @oninput='e => UpdateInput(condition, "source", $"Condition input for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(condition, "source", e.Value?.ToString(), text => condition.SourcePath = text)' placeholder="/field" />
                                     <select class="selector" aria-label="Condition operator" @bind="condition.Operator" @bind:after="Persist">
                                         @foreach (var operation in ConditionOperators) { <option value="@operation">@operation</option> }
                                     </select>
                                     @if (condition.Operator is not ("Exists" or "Missing" or "IsNull" or "IsNotNull"))
                                     { <ParsedMappingValueInput Label="Condition comparison" Value="@condition.ValueJson" ValueChanged="value => { condition.ValueJson = value; Persist(); }" /> }
-                                    <button class="secondary-button" @onclick="() => { field.Conditions.Remove(condition); Persist(); }">Remove condition</button>
+                                    <button class="secondary-button" @onclick='() => RequestChange($"Remove a condition for {field.TargetPath}? This may change when the field is written.", () => { field.Conditions.Remove(condition); Persist(); })'>Remove condition</button>
                                 </div>
                             }
                             <button class="secondary-button" @onclick="() => AddCondition(field)">Add condition</button>
@@ -114,19 +139,19 @@
                                         Modules="TransformModules" References="References" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, step.Inputs)" />
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, -1)" disabled="@(field.TransformChain.IndexOf(step) == 0)">Move step up</button>
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, 1)" disabled="@(field.TransformChain.IndexOf(step) == field.TransformChain.Count - 1)">Move step down</button>
-                                    <button class="secondary-button" @onclick="() => { field.TransformChain.Remove(step); Persist(); }">Remove chain step</button>
+                                    <button class="secondary-button" @onclick='() => RequestChange($"Remove a transform step from {field.TargetPath}? Output may change.", () => { field.TransformChain.Remove(step); Persist(); })'>Remove chain step</button>
                                 </div>
                             }
                             <button class="secondary-button" @onclick="() => AddChainStep(field)">Add chain step</button>
                         </details>
-                        <button class="secondary-button" @onclick="() => Remove(field)">Remove mapping</button>
+                        <button class="secondary-button" @onclick='() => RequestChange($"Remove mapping {field.TargetPath} and its {field.Fields.Count} direct child mapping(s)?", () => Remove(field))'>Remove mapping</button>
                     </div>
                 }
             </section>
             <section aria-label="Output fields">
                 <h4>Output fields</h4>
                 <p>Click an output to assign the selected mapping, or drag a connection onto it. You can also drag an output onto a connection.</p>
-                <div class="action-row"><input aria-label="New output field" class="mapping-input" @bind="_newOutput" placeholder="Column name or /field/path" /><button class="secondary-button" @onclick="AddOutput">Add output</button></div>
+                <div class="action-row"><input aria-label="New output field" class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Column name or /field/path" /><button class="secondary-button" @onclick="AddOutput">Add output</button></div>
                 <ul class="field-tree">
                     @foreach (var path in CurrentOutputFields.Concat(CurrentFields.Select(field => field.TargetPath)).Where(path => path.Length > 0).Distinct(StringComparer.Ordinal))
                     {
@@ -174,37 +199,100 @@
             @if (_preview is not null) { <pre aria-label="Mapped preview">@_preview</pre> }
         </details>
             </fieldset>
-            <details><summary>Mapping JSON</summary><textarea class="mapping-input" aria-label="Parsed-data mapping JSON" rows="10" disabled="@_busy" value="@Settings.GetValueOrDefault("mappingJson", "")" @onchange="ReplaceJson"></textarea></details>
+            <details><summary>Mapping JSON</summary><textarea class="mapping-input" aria-label="Parsed-data mapping JSON" rows="10" disabled="@_busy" value='@InputText(_rawOwner, "json", Settings.GetValueOrDefault("mappingJson", ""))' @oninput='e => UpdateInput(_rawOwner, "json", "Parsed-data mapping JSON", e.Value?.ToString())' @onchange="RequestJsonChange"></textarea></details>
         </section>
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<ParsedMappingSourceViewModel> Sources { get; set; } = [];
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
+    private PendingMappingInputs? _subscribedInputs;
+    private readonly Dictionary<(object Item, string Kind), object> _inputKeys = [];
+    private object _rawOwner = new();
+    private object InputKey(object item, string kind)
+    {
+        if (!_inputKeys.TryGetValue((item, kind), out var token)) _inputKeys[(item, kind)] = token = new object();
+        return token;
+    }
+    private string InputText(object item, string kind, string value) => Inputs.Get(InputKey(item, kind)) ?? value;
+    private void UpdateInput(object item, string kind, string description, string? value)
+    {
+        CancelChange();
+        Inputs.Set(InputKey(item, kind), description, value ?? string.Empty);
+    }
+    private void CommitInput(object item, string kind, string? value, Action<string> apply)
+    {
+        apply(value ?? string.Empty);
+        Inputs.Remove(InputKey(item, kind));
+        Persist();
+    }
+    protected override void OnInitialized() { _subscribedInputs = Inputs; _subscribedInputs.Changed += InputsChanged; }
+    private void InputsChanged() => _ = InvokeAsync(StateHasChanged);
     private ParsedDataFieldViewModel? _selectedMapping, _draggedMapping;
     private string? _draggedInput, _draggedOutput;
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
     private ParsedDataMapViewModel _map = new();
     private string? _loaded;
+    private const int HistoryLimit = 32;
+    private readonly record struct MappingSnapshot(bool Exists, string? Value);
+    private readonly List<MappingSnapshot> _undo = [];
+    private readonly List<MappingSnapshot> _redo = [];
+    private Dictionary<string, string>? _loadedOwner;
+    private MappingSnapshot _currentSnapshot;
+    private bool _restoring;
+    private Action? _pendingChange;
+    private long _pendingInputRevision;
+    private string? _pendingDescription;
     private string? _error, _notice, _selectedInput, _selectedOutput, _parsed, _preview, _binary, _fileName, _sampleContentType;
-    private string _newInput = "", _newOutput = "", _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "";
+    private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "";
     private IReadOnlyList<string> _samples = [];
-    private int _sampleIndex;
+    private int _sampleIndex, _revision;
     private bool _busy, _loadFailed;
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
     private List<string> CurrentOutputFields => _scopes.Count == 0 ? _map.OutputFields : _scopes[^1].OutputFields;
+    private object CurrentScopeOwner => _scopes.Count == 0 ? _map : _scopes[^1];
     private string ScopeLabel => "Root record" + string.Concat(_scopes.Select(template => " > " + template.TargetPath + (template.Kind == "Array" ? " [each item]" : "")));
     private static readonly string[] ConditionOperators = ["Exists", "Missing", "IsNull", "IsNotNull", "Equals", "NotEquals", "GreaterThan", "GreaterOrEqual", "LessThan", "LessOrEqual", "Contains", "StartsWith", "EndsWith"];
     private string Format => Settings.GetValueOrDefault("inputFormat", "Auto");
 
+    public void Dispose() { _revision++; if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
+
     protected override void OnParametersSet()
     {
-        var json = Settings.GetValueOrDefault("mappingJson", "{}");
-        if (json == _loaded) return;
+        var snapshot = Snapshot();
+        var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
+        if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
+        _revision++;
+        if (!_restoring)
+        {
+            _undo.Clear();
+            _redo.Clear();
+        }
+        if (ownerChanged)
+        {
+            InvalidateSample();
+            _sample = _targetSample = "";
+            _binary = _fileName = _sampleContentType = null;
+            _sampleMode = "Parsed";
+            _sampleSource = Settings.GetValueOrDefault("sourceId", "");
+            _sampleIndex = 0;
+        }
+        _loadedOwner = Settings;
+        _currentSnapshot = snapshot;
+        _rawOwner = new object();
+        var json = snapshot.Value ?? "{}";
         _loaded = json;
+        CancelChange();
+        _scopes.Clear();
+        ClearSelection();
+        _preview = null;
         try
         {
             var map = JsonSerializer.Deserialize<ParsedDataMapViewModel>(json, Options) ?? throw new JsonException("Mapping must be an object.");
@@ -240,7 +328,7 @@
         }
         return true;
     }
-    private void ClearSelection() { _selectedMapping = null; _selectedInput = _selectedOutput = null; _newInput = _newOutput = ""; ClearDrag(); }
+    private void ClearSelection() { _selectedMapping = null; _selectedInput = _selectedOutput = null; ClearDrag(); }
     private void OpenChildren(ParsedDataFieldViewModel field)
     {
         if (field.Kind is not ("Object" or "Array")) { _error = "Choose an Object template or Repeating array first."; return; }
@@ -249,7 +337,7 @@
         if (!RefreshScopeInputs()) { _scopes.RemoveAt(_scopes.Count - 1); return; }
         ClearSelection(); _error = null; Persist();
     }
-    private void LeaveScope() { if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
+    private void LeaveScope() { _revision++; CancelChange(); if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
     private bool RefreshScopeInputs()
     {
         var updates = new List<(ParsedDataFieldViewModel Template, List<string> Paths)>();
@@ -268,17 +356,83 @@
         foreach (var update in updates) update.Template.InputFields = update.Paths;
         return true;
     }
+    private void RequestChange(string description, Action change) { _pendingDescription = description; _pendingChange = change; _pendingInputRevision = Inputs.Revision; }
+    private void CancelChange() { _pendingDescription = null; _pendingChange = null; }
+    private void ConfirmChange()
+    {
+        var change = _pendingChange;
+        var changed = _pendingInputRevision != Inputs.Revision;
+        CancelChange();
+        if (change is null) return;
+        if (changed) { _error = "Unapplied mapping input changed since this action was reviewed. Review the change again."; return; }
+        change();
+    }
+    private MappingSnapshot Snapshot() => Settings.TryGetValue("mappingJson", out var json) ? new(true, json) : new(false, null);
+    private static void PushHistory(List<MappingSnapshot> history, MappingSnapshot snapshot)
+    {
+        if (history.Count == HistoryLimit) history.RemoveAt(0);
+        history.Add(snapshot);
+    }
+    private void RecordChange(MappingSnapshot next)
+    {
+        if (next == _currentSnapshot) return;
+        PushHistory(_undo, _currentSnapshot);
+        _redo.Clear();
+    }
+    private void Restore(MappingSnapshot snapshot)
+    {
+        if (snapshot.Exists) Settings["mappingJson"] = snapshot.Value!;
+        else Settings.Remove("mappingJson");
+        _restoring = true;
+        try { OnParametersSet(); }
+        finally { _restoring = false; }
+    }
+    private void Undo()
+    {
+        if (_undo.Count == 0) return;
+        var previous = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        PushHistory(_redo, _currentSnapshot);
+        Restore(previous);
+    }
+    private void Redo()
+    {
+        if (_redo.Count == 0) return;
+        var next = _redo[^1];
+        _redo.RemoveAt(_redo.Count - 1);
+        PushHistory(_undo, _currentSnapshot);
+        Restore(next);
+    }
     private void Persist()
     {
-        _loaded = JsonSerializer.Serialize(_map, Options);
-        Settings["mappingJson"] = _loaded;
+        _revision++;
+        CancelChange();
+        var json = JsonSerializer.Serialize(_map, Options);
+        var next = new MappingSnapshot(true, json);
+        RecordChange(next);
+        Settings["mappingJson"] = _loaded = json;
+        _currentSnapshot = next;
         if (_selectedMapping is not null) { _selectedInput = _selectedMapping.SourcePath; _selectedOutput = _selectedMapping.TargetPath; }
         _preview = null;
     }
     private static string Display(string path) => path.Length == 0 ? "(whole record)" : path;
     private static string PathFor(string value) => value.StartsWith('/') ? value : "/" + value.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
-    private void AddInput() { if (string.IsNullOrWhiteSpace(_newInput)) { _error = "Enter an input field name or path; use Whole record for the root."; return; } if (!CanAdd(CurrentInputFields.Count)) return; CurrentInputFields.Add(PathFor(_newInput)); _newInput = ""; _error = null; Persist(); }
-    private void AddOutput() { if (string.IsNullOrWhiteSpace(_newOutput)) { _error = "Enter an output field name or path."; return; } if (!CanAdd(CurrentOutputFields.Count)) return; CurrentOutputFields.Add(PathFor(_newOutput)); _newOutput = ""; _error = null; Persist(); }
+    private void AddInput()
+    {
+        var owner = CurrentScopeOwner;
+        var text = InputText(owner, "new-input", string.Empty);
+        if (string.IsNullOrWhiteSpace(text)) { _error = "Enter an input field name or path; use Whole record for the root."; return; }
+        if (!CanAdd(CurrentInputFields.Count)) return;
+        CurrentInputFields.Add(PathFor(text)); Inputs.Remove(InputKey(owner, "new-input")); _error = null; Persist();
+    }
+    private void AddOutput()
+    {
+        var owner = CurrentScopeOwner;
+        var text = InputText(owner, "new-output", string.Empty);
+        if (string.IsNullOrWhiteSpace(text)) { _error = "Enter an output field name or path."; return; }
+        if (!CanAdd(CurrentOutputFields.Count)) return;
+        CurrentOutputFields.Add(PathFor(text)); Inputs.Remove(InputKey(owner, "new-output")); _error = null; Persist();
+    }
     private bool CanAdd(int count) { if (count < 256) return true; _error = "Each mapping list supports at most 256 fields."; return false; }
     private static int CountFields(List<ParsedDataFieldViewModel> fields) => fields.Sum(field => 1 + CountFields(field.Fields));
     private bool CanAddMapping() => CanAdd(CountFields(_map.Fields));
@@ -404,10 +558,28 @@
     }
     private void SourceChanged(ChangeEventArgs args) { Settings["sourceId"] = args.Value?.ToString() ?? ""; _sampleSource = Settings["sourceId"]; InvalidateSample(); }
     private void FormatChanged(ChangeEventArgs args) { Settings["inputFormat"] = args.Value?.ToString() ?? "Auto"; InvalidateSample(); }
-    private void InvalidateSample() { _parsed = _preview = null; _samples = []; _notice = null; }
+    private void InvalidateSample() { _revision++; _parsed = _preview = null; _samples = []; _notice = null; }
     private void ClearBinary() { _binary = _fileName = _sampleContentType = null; InvalidateSample(); }
-    private void SelectSample(ChangeEventArgs args) { if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count) { _sampleIndex = index; _parsed = _samples[index]; _preview = null; } }
-    private void ReplaceJson(ChangeEventArgs args) { Settings["mappingJson"] = args.Value?.ToString() ?? ""; OnParametersSet(); }
+    private void SelectSample(ChangeEventArgs args) { if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count) { _revision++; _sampleIndex = index; _parsed = _samples[index]; _preview = null; } }
+    private void RequestJsonChange(ChangeEventArgs args)
+    {
+        var text = args.Value?.ToString() ?? string.Empty;
+        var owner = _rawOwner;
+        if (text == (_currentSnapshot.Value ?? string.Empty)) { Inputs.Remove(InputKey(owner, "json")); return; }
+        UpdateInput(owner, "json", "Parsed-data mapping JSON", text);
+        RequestChange("Replace the complete parsed-data mapping definition with the edited JSON?", () =>
+        {
+            Inputs.Remove(InputKey(owner, "json"));
+            ReplaceJson(new ChangeEventArgs { Value = text });
+        });
+    }
+    private void ReplaceJson(ChangeEventArgs args)
+    {
+        var next = new MappingSnapshot(true, args.Value?.ToString() ?? "");
+        if (next == _currentSnapshot) return;
+        RecordChange(next);
+        Restore(next);
+    }
 
     private async Task ReadFileAsync(InputFileChangeEventArgs args)
     {
@@ -416,6 +588,7 @@
         _binary = null;
         _sample = "";
         InvalidateSample();
+        var revision = _revision;
         try
         {
             _fileName = args.File.Name;
@@ -423,17 +596,19 @@
             await using var stream = args.File.OpenReadStream(_sampleMode == "Source" ? 10 * 1024 * 1024 : 1_000_000);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
+            if (revision != _revision) return;
             if (_sampleMode == "Source") { _binary = Convert.ToBase64String(buffer.ToArray()); _sample = ""; }
             else { _sample = new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray()).TrimStart('\uFEFF'); _binary = null; }
             await InspectAsync();
         }
-        catch (Exception ex) { _error = $"Unable to read mapping sample: {ex.Message}"; }
+        catch (Exception ex) { if (revision == _revision) _error = $"Unable to read mapping sample: {ex.Message}"; }
         finally { _busy = false; }
     }
 
     private async Task InspectAsync()
     {
         _busy = true; _error = _notice = null; InvalidateSample();
+        var revision = _revision;
         var signature = JsonSerializer.Serialize(new { Settings, Sources });
         try
         {
@@ -441,6 +616,7 @@
             if (_sampleMode == "Source" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
             var inspection = await ApiClient.InspectParsedDataAsync(new(_sample, Format, _map.RecordPath, source?.Module,
                 source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType), default);
+            if (revision != _revision) return;
             if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; return; }
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined manual and discovered inputs exceed 256 paths. Remove unused fields or use a smaller sample.");
@@ -451,35 +627,39 @@
             _notice = $"Discovered {inspection.Fields.Count} paths across {inspection.RecordCount} sample record(s). Sample values are not saved with the flow.";
             Persist();
         }
-        catch (Exception ex) { _error = $"Unable to discover input fields: {ex.Message}"; }
+        catch (Exception ex) { if (revision == _revision) _error = $"Unable to discover input fields: {ex.Message}"; }
         finally { _busy = false; }
     }
     private async Task InspectTargetAsync()
     {
         _busy = true; _error = null;
+        var revision = _revision;
+        var sample = _targetSample;
         try
         {
-            var result = await ApiClient.InspectParsedDataAsync(new(_targetSample), default);
+            var result = await ApiClient.InspectParsedDataAsync(new(sample), default);
+            if (revision != _revision || sample != _targetSample) return;
             var fields = CurrentOutputFields.Concat(result.Fields.Where(path => path.Length > 0)).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
             CurrentOutputFields.Clear(); CurrentOutputFields.AddRange(fields);
             Persist();
         }
-        catch (Exception ex) { _error = $"Unable to discover output fields: {ex.Message}"; }
+        catch (Exception ex) { if (revision == _revision && sample == _targetSample) _error = $"Unable to discover output fields: {ex.Message}"; }
         finally { _busy = false; }
     }
     private async Task PreviewAsync()
     {
         _busy = true; _error = null; _preview = null;
+        var revision = _revision;
         var mapping = Settings.GetValueOrDefault("mappingJson", "{}");
         var sample = _parsed;
         try
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
             var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json"), default);
-            if (mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed) _preview = result.OutputJson;
+            if (revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed) _preview = result.OutputJson;
         }
-        catch (Exception ex) { _error = $"Unable to preview mapping: {ex.Message}"; }
+        catch (Exception ex) { if (revision == _revision) _error = $"Unable to preview mapping: {ex.Message}"; }
         finally { _busy = false; }
     }
 }

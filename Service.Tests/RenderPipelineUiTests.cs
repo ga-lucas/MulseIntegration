@@ -29,7 +29,9 @@ public sealed class RenderPipelineUiTests
     private static object[] Items(object instance, string name) => ((IEnumerable)instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!).Cast<object>().ToArray();
     private static async Task<string> Render<T>(Dictionary<string, object?> parameters) where T : IComponent
     {
-        await using var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoJs>().BuildServiceProvider();
+        using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoJs>()
+            .AddSingleton<Mulse.Ui.Services.IMulseApiClient>(new Mulse.Ui.Services.MulseApiClient(http)).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<T>(ParameterView.FromDictionary(parameters))).ToHtmlString());
     }

@@ -1,4 +1,5 @@
 @using Mulse.Ui.Models
+@implements IDisposable
 
 <details open="@(_pending > 0)">
     <summary>Custom functions (@Map.CustomFunctions.Count@(_pending > 0 ? $", {_pending} stub(s) to implement" : string.Empty))</summary>
@@ -21,7 +22,7 @@
                 <pre class="field-hint" aria-label="@($"Description of {function.Name}")">@function.Description</pre>
             }
             <label class="field-label">Parameters (comma separated names)</label>
-            <input class="mapping-input" aria-label="@($"Parameters of {function.Name}")" value="@string.Join(", ", function.Parameters.Select(parameter => parameter.Name))" @onchange="e => SetParametersAsync(function, e.Value?.ToString())" />
+            <input class="mapping-input" aria-label="@($"Parameters of {function.Name}")" value="@InputText(function, "parameters", string.Join(", ", function.Parameters.Select(parameter => parameter.Name)))" @oninput='e => UpdateInput(function, "parameters", e.Value?.ToString())' @onchange="e => SetParametersAsync(function, e.Value?.ToString())" />
             @if (function.Parameters.Any(parameter => !string.IsNullOrWhiteSpace(parameter.Description)))
             {
                 <ul>
@@ -46,23 +47,31 @@
                 </details>
             }
             <label class="field-label">Formula body</label>
-            <textarea class="mapping-input" rows="3" aria-label="@($"Formula body of {function.Name}")" value="@(function.Body is null ? string.Empty : XmlFormula.Format(function.Body))" @onchange="e => SetBodyAsync(function, e.Value?.ToString())"></textarea>
+            <textarea @key="(function, _bodyRevision)" class="mapping-input" rows="3" aria-label="@($"Formula body of {function.Name}")" value="@InputText(function, "body", function.Body is null ? string.Empty : XmlFormula.Format(function.Body))" @oninput='e => UpdateInput(function, "body", e.Value?.ToString())' @onchange="e => SetBodyAsync(function, e.Value?.ToString())"></textarea>
             <details>
                 <summary>Generate the formula with an AI assistant (copy and paste)</summary>
                 <p class="field-hint">1. Copy this prompt into Copilot, ChatGPT or any assistant. It contains only this function's documentation, no message data. 2. Paste the reply below and apply it. The formula is checked before it is accepted; review it against the original code and trusted expected output.</p>
                 <textarea class="sample-textarea" readonly rows="10" aria-label="@($"AI prompt for {function.Name}")" value="@XmlCustomFunctions.BuildPrompt(function, Map.CustomFunctions)"></textarea>
-                <textarea class="mapping-input" rows="3" aria-label="@($"AI reply for {function.Name}")" @bind="Reply(function).Text" @bind:event="oninput"></textarea>
+                <textarea class="mapping-input" rows="3" aria-label="@($"AI reply for {function.Name}")" value="@InputText(function, "reply", string.Empty)" @oninput='e => UpdateReply(function, e.Value?.ToString())'></textarea>
                 <button class="secondary-button" @onclick="() => ApplyReplyAsync(function)">Apply AI reply to @function.Name</button>
             </details>
             @if (!stub)
             {
-                <button class="secondary-button" @onclick="() => ClearBodyAsync(function)">Clear formula (make @function.Name a stub)</button>
+                <button class="secondary-button" @onclick='() => RequestChange(function, "Clearing this formula makes it a stub; maps that call it cannot run.", () => ClearBodyAsync(function))'>Clear formula (make @function.Name a stub)</button>
             }
-            <button class="secondary-button" @onclick="() => RemoveAsync(function)">Remove custom function @function.Name</button>
+            <button class="secondary-button" @onclick='() => RequestChange(function, "Remove this custom function and its original-source reference?", () => RemoveAsync(function))'>Remove custom function @function.Name</button>
+            @if (ReferenceEquals(_pendingFunction, function))
+            {
+                <div role="alert">
+                    <p>@_pendingDescription This changes the draft and can be undone in the map editor.</p>
+                    <button type="button" class="secondary-button" @onclick="ConfirmChangeAsync">Confirm function change</button>
+                    <button type="button" class="secondary-button" @onclick="CancelChange">Cancel function change</button>
+                </div>
+            }
         </fieldset>
     }
     <div class="inline-row">
-        <input class="mapping-input" aria-label="New custom function name" @bind="_newName" placeholder="FormatDate" />
+        <input class="mapping-input" aria-label="New custom function name" value="@(Inputs.Get(_newNameKey) ?? string.Empty)" @oninput="UpdateNewName" placeholder="FormatDate" />
         <button class="secondary-button" disabled="@(Map.CustomFunctions.Count >= XmlFormula.MaxCustomFunctions)" @onclick="AddAsync">Add custom function</button>
     </div>
 </details>
@@ -70,28 +79,79 @@
 @code {
     [Parameter, EditorRequired] public XmlMappingViewModel Map { get; set; } = new();
     [Parameter] public EventCallback Changed { get; set; }
-    private sealed class ReplyBox { public string Text { get; set; } = string.Empty; }
-    private readonly Dictionary<XmlCustomFunctionViewModel, ReplyBox> _replies = new();
-    private string? _error;
-    private string _newName = string.Empty;
+    [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
+    private readonly Dictionary<(XmlCustomFunctionViewModel Function, string Kind), object> _inputKeys = [];
+    private int _bodyRevision;
+    private object InputKey(XmlCustomFunctionViewModel function, string kind)
+    {
+        var key = (function, kind);
+        if (!_inputKeys.TryGetValue(key, out var token)) _inputKeys[key] = token = new object();
+        return token;
+    }
+    private string InputText(XmlCustomFunctionViewModel function, string kind, string value) => Inputs.Get(InputKey(function, kind)) ?? value;
+    private void UpdateInput(XmlCustomFunctionViewModel function, string kind, string? text) => Inputs.Set(InputKey(function, kind), $"{kind} of custom function {function.Name}", text ?? string.Empty);
+    private void ClearInput(XmlCustomFunctionViewModel function, string kind) => Inputs.Remove(InputKey(function, kind));
+    protected override void OnInitialized() => Inputs.Changed += InputsChanged;
+    private void InputsChanged() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Inputs.Changed -= InputsChanged;
+    private readonly object _newNameKey = new();
+    private void UpdateNewName(ChangeEventArgs args)
+    {
+        var name = args.Value?.ToString() ?? string.Empty;
+        if (name.Length == 0) Inputs.Remove(_newNameKey);
+        else Inputs.Set(_newNameKey, "New custom function name", name);
+    }
+    private void UpdateReply(XmlCustomFunctionViewModel function, string? text)
+    {
+        if (string.IsNullOrEmpty(text)) ClearInput(function, "reply");
+        else UpdateInput(function, "reply", text);
+    }
+    private string? _error, _pendingDescription;
+    private XmlCustomFunctionViewModel? _pendingFunction;
+    private Func<Task>? _pendingChange;
+    private long _pendingInputRevision;
     private int _pending => Map.CustomFunctions.Count(XmlCustomFunctions.IsStub);
 
-    private ReplyBox Reply(XmlCustomFunctionViewModel function)
-        => _replies.TryGetValue(function, out var box) ? box : _replies[function] = new();
+    private void RequestChange(XmlCustomFunctionViewModel function, string description, Func<Task> change)
+    {
+        _pendingFunction = function;
+        _pendingDescription = description;
+        _pendingChange = change;
+        _pendingInputRevision = Inputs.Revision;
+    }
+    private void CancelChange() { _pendingFunction = null; _pendingDescription = null; _pendingChange = null; }
+    private async Task ConfirmChangeAsync()
+    {
+        var change = _pendingChange;
+        var changed = _pendingInputRevision != Inputs.Revision;
+        CancelChange();
+        if (change is null) return;
+        if (changed) { _error = "Unapplied mapping input changed since this action was reviewed. Review the change again."; return; }
+        await change();
+    }
 
     private async Task CommitAsync()
     {
         _error = null;
+        CancelChange();
         Map.Version = 2;
         await Changed.InvokeAsync();
     }
 
     private async Task SetBodyAsync(XmlCustomFunctionViewModel function, string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) { await ClearBodyAsync(function); return; }
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _bodyRevision++;
+            ClearInput(function, "body");
+            if (function.Body is not null)
+                RequestChange(function, "Clearing this formula makes it a stub; maps that call it cannot run.", () => ClearBodyAsync(function));
+            return;
+        }
         if (!XmlFormula.TryParse(text, out var body, out var error, XmlCustomFunctions.ContextForBody(Map.CustomFunctions, function)))
         {
-            _error = $"{function.Name}: {error}";
+            UpdateInput(function, "body", text);
+            _error = $"{function.Name}: {error} The previous body remains in the map.";
             return;
         }
         var previous = function.Body;
@@ -99,18 +159,20 @@
         if (XmlCustomFunctions.Validate(Map.CustomFunctions) is { } invalid)
         {
             function.Body = previous;
+            UpdateInput(function, "body", text);
             _error = invalid;
             return;
         }
+        ClearInput(function, "body");
         await CommitAsync();
     }
 
     private async Task ApplyReplyAsync(XmlCustomFunctionViewModel function)
     {
-        var formula = XmlCustomFunctions.ExtractFormula(Reply(function).Text, out var error);
+        var formula = XmlCustomFunctions.ExtractFormula(InputText(function, "reply", string.Empty), out var error);
         if (formula is null) { _error = error; return; }
         await SetBodyAsync(function, formula);
-        if (_error is null) Reply(function).Text = string.Empty;
+        if (_error is null) ClearInput(function, "reply");
     }
 
     private async Task ClearBodyAsync(XmlCustomFunctionViewModel function)
@@ -134,15 +196,17 @@
         if (error is not null)
         {
             function.Parameters = previous;
+            UpdateInput(function, "parameters", text);
             _error = $"Parameters not changed: {error}";
             return;
         }
+        ClearInput(function, "parameters");
         await CommitAsync();
     }
 
     private async Task AddAsync()
     {
-        var name = _newName.Trim();
+        var name = (Inputs.Get(_newNameKey) ?? string.Empty).Trim();
         var added = new XmlCustomFunctionViewModel { Name = name };
         Map.CustomFunctions.Add(added);
         if (XmlCustomFunctions.Validate(Map.CustomFunctions) is { } error)
@@ -151,7 +215,7 @@
             _error = error;
             return;
         }
-        _newName = string.Empty;
+        Inputs.Remove(_newNameKey);
         await CommitAsync();
     }
 
@@ -163,7 +227,6 @@
             return;
         }
         Map.CustomFunctions.Remove(function);
-        _replies.Remove(function);
         await CommitAsync();
     }
 }

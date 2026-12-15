@@ -1,7 +1,8 @@
 @using System.Text.Json
+@using Mulse.Ui.Models
 
 <div class="mapping-value">
-    <select class="selector" aria-label="@($"{Label} type")" value="@_type" @onchange="TypeChangedAsync">
+    <select @key="_typeRevision" class="selector" aria-label="@($"{Label} type")" value="@_type" @onchange="TypeChangedAsync">
         <option value="Text">Text</option><option value="Number">Number</option><option value="Boolean">Boolean</option><option value="Null">Null</option><option value="Json">Advanced JSON</option>
     </select>
     @if (_type == "Boolean")
@@ -10,23 +11,38 @@
     }
     else if (_type != "Null")
     {
-        <input class="mapping-input" aria-label="@Label" inputmode="@(_type == "Number" ? "decimal" : null)" value="@_text" @onchange="ValueChangedAsync" />
+        <input class="mapping-input" aria-label="@Label" inputmode="@(_type == "Number" ? "decimal" : null)" value="@(Drafts.Get(_draftKey) ?? _savedText)" @oninput="InputChanged" @onchange="ValueChangedAsync" />
     }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_pendingType is not null)
+    {
+        <div role="alert">
+            <p>Replace this @_type value with a new @_pendingType value? The existing value will be removed; the map edit can be undone.</p>
+            <button type="button" class="secondary-button" @onclick="ConfirmTypeChangeAsync">Confirm type change</button>
+            <button type="button" class="secondary-button" @onclick="CancelTypeChange">Cancel type change</button>
+        </div>
+    }
 </div>
 
 @code {
     [Parameter] public string Value { get; set; } = "null";
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
     [Parameter] public string Label { get; set; } = "Constant value";
-    private string? _loaded, _error;
-    private string _type = "Null", _text = "";
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Drafts => SharedInputs ?? _localInputs;
+    private readonly object _draftKey = new();
+    private string? _loaded, _error, _pendingType, _pendingValue;
+    private long _pendingRevision;
+    private string _type = "Null", _text = "", _savedText = "";
+    private int _typeRevision;
 
     protected override void OnParametersSet()
     {
         if (_loaded == Value) return;
         _loaded = Value;
         _error = null;
+        CancelTypeChange();
         try
         {
             using var document = JsonDocument.Parse(Value);
@@ -36,18 +52,55 @@
                 JsonValueKind.String => "Text", JsonValueKind.Number => "Number",
                 JsonValueKind.True or JsonValueKind.False => "Boolean", JsonValueKind.Null => "Null", _ => "Json"
             };
-            _text = _type == "Text" ? value.GetString()! : Value;
+            _savedText = _text = _type == "Text" ? value.GetString()! : Value;
         }
-        catch (JsonException ex) { _type = "Json"; _text = Value; _error = $"Invalid constant: {ex.Message}"; }
+        catch (JsonException ex) { _type = "Json"; _savedText = _text = Value; _error = $"Invalid constant: {ex.Message}"; }
     }
 
     private async Task TypeChangedAsync(ChangeEventArgs args)
     {
-        _type = args.Value?.ToString() ?? "Null";
-        _text = _type switch { "Boolean" => "true", "Number" => "0", "Json" => "{}", _ => "" };
+        _typeRevision++;
+        CancelTypeChange();
+        var next = args.Value?.ToString() ?? "Null";
+        if (next is not ("Text" or "Number" or "Boolean" or "Null" or "Json")) { _error = "Select a supported value type."; return; }
+        if (Drafts.Get(_draftKey) is not null)
+        {
+            _error = "Apply or discard the unapplied value before changing its type.";
+            return;
+        }
+        if (next == _type) return;
+        if (_type != "Null")
+        {
+            _pendingType = next;
+            _pendingValue = _loaded;
+            _pendingRevision = Drafts.Revision;
+            return;
+        }
+        await ApplyTypeAsync(next);
+    }
+    private void CancelTypeChange() { _pendingType = _pendingValue = null; }
+    private async Task ConfirmTypeChangeAsync()
+    {
+        var next = _pendingType;
+        var valid = _pendingValue == _loaded && _pendingRevision == Drafts.Revision;
+        CancelTypeChange();
+        if (next is null) return;
+        if (!valid) { _error = "The value changed; review its type change again."; return; }
+        await ApplyTypeAsync(next);
+    }
+    private async Task ApplyTypeAsync(string type)
+    {
+        _type = type;
+        _text = type switch { "Boolean" => "true", "Number" => "0", "Json" => "{}", _ => "" };
         await SaveAsync();
     }
 
+    private void InputChanged(ChangeEventArgs args)
+    {
+        CancelTypeChange();
+        _text = args.Value?.ToString() ?? string.Empty;
+        Drafts.Set(_draftKey, Label + " (" + _type + ")", _text);
+    }
     private async Task ValueChangedAsync(ChangeEventArgs args)
     {
         _text = args.Value?.ToString() ?? "";
@@ -62,9 +115,16 @@
         {
             using var document = JsonDocument.Parse(json);
             if (_type == "Number" && document.RootElement.ValueKind != JsonValueKind.Number)
-            { _error = "Enter a valid JSON number."; json = ""; }
+                _error = "Enter a valid JSON number.";
         }
         catch (JsonException ex) { _error = $"Invalid constant: {ex.Message}"; }
+        if (_error is not null)
+        {
+            Drafts.Set(_draftKey, Label + " (" + _type + ")", _text);
+            return;
+        }
+        Drafts.Remove(_draftKey);
+        _savedText = _text;
         _loaded = json;
         await ValueChanged.InvokeAsync(json);
     }

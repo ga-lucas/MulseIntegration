@@ -3,13 +3,45 @@
 @using Mulse.Ui.Models
 @using Mulse.Ui.Services
 @inject IMulseApiClient ApiClient
+@implements IDisposable
 
 <section aria-label="XML mapping editor">
     <HelpTooltip Label="XML mapping">Saved with this render node when you save the flow. Scalar XML fields, constants, missing-source conditions/defaults, ordered string operations, repeating records (for-each scopes) and optional persisted XSD validation; no scripts. Unprefixed names mean no namespace.</HelpTooltip>
-    <XmlMappingSourceTools Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
+    <div class="inline-row" role="group" aria-label="XML map edit history">
+        <button type="button" class="secondary-button" disabled="@(_undo.Count == 0)" @onclick="UndoAsync">Undo map edit</button>
+        <button type="button" class="secondary-button" disabled="@(_redo.Count == 0)" @onclick="RedoAsync">Redo map edit</button>
+    </div>
+    <p class="field-hint" role="status">@(_loadedValue == _initialValue ? "Map matches the version opened in this editor." : "Map differs from the version opened in this editor.") Undo history is local to this editor and is not a save indicator. Save the flow to persist changes.</p>
+    <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
     @if (_error is not null)
     {
         <p class="status-banner error" role="alert">@_error</p>
+    }
+    @if (HasPendingInput)
+    {
+        <p class="status-banner error" role="status">Unapplied mapping text is kept in this session and is not part of the map. Apply it or explicitly discard it before saving the flow.</p>
+    }
+    @if (SharedInputs is null && Inputs.HasEntries)
+    {
+        <details open>
+            <summary>Unapplied mapping input</summary>
+            @foreach (var entry in Inputs.Entries.ToArray())
+            {
+                <div @key="entry.Key">
+                    <label class="field-label">@entry.Description</label>
+                    <textarea class="mapping-input" aria-label="@($"Unapplied {entry.Description}")" readonly>@entry.Text</textarea>
+                    <button type="button" @onclick="() => Inputs.Remove(entry.Key)">Discard this unapplied text</button>
+                </div>
+            }
+        </details>
+    }
+    @if (_pendingChange is not null)
+    {
+        <div role="alert">
+            <p>@_pendingDescription This changes only the draft; you can undo it.</p>
+            <button type="button" class="secondary-button" @onclick="ConfirmChangeAsync">Confirm change</button>
+            <button type="button" class="secondary-button" @onclick="CancelChange">Cancel change</button>
+        </div>
     }
     @if (string.IsNullOrWhiteSpace(Value))
     {
@@ -17,37 +49,37 @@
     }
     @if (_map is { } map)
     {
-        <XmlMappingVisualDesigner @key="map" Map="map" SourceTree="_sourceTree" TargetTree="_targetTree" SelectedField="_selectedField" Selected="SelectField" Connected="AddSchemaFieldAsync" AddOperation="AddOperationAsync" Removed="RemoveFieldAsync" />
+        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" SelectedField="_selectedField" Selected="SelectField" Connected="AddSchemaFieldAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" EditRepeats="ShowRepeats" EditRecordConditions="ShowRecordConditions" AddParentCondition="RequestParentCondition" />
         <details>
         <summary>Map settings - roots, namespaces and validation</summary>
         <p>Runtime XSD validation: @map.SourceSchemas.Count source / @map.TargetSchemas.Count target schema(s).</p>
         @if (map.SourceSchemas.Count > 0 || map.TargetSchemas.Count > 0)
         {
-            <button class="secondary-button" @onclick="async () => { map.SourceSchemas.Clear(); map.TargetSchemas.Clear(); await WriteAsync(); }">Remove runtime validation schemas from this mapping</button>
+            <button class="secondary-button" @onclick='() => RequestChange("Remove all source and target validation schemas?", async () => { map.SourceSchemas.Clear(); map.TargetSchemas.Clear(); await WriteAsync(); })'>Remove runtime validation schemas from this mapping</button>
         }
         <label class="field-label"><input type="checkbox" aria-label="Validate source against XSD" checked="@map.ValidateSource" @onchange="async e => { map.ValidateSource = e.Value is true; await WriteAsync(); }" /> Validate source messages against the source schemas at run time</label>
         <label class="field-label"><input type="checkbox" aria-label="Validate output against XSD" checked="@map.ValidateTarget" @onchange="async e => { map.ValidateTarget = e.Value is true; await WriteAsync(); }" /> Validate mapped output against the target schemas at run time</label>
         <p class="field-help">BizTalk maps do not XSD-validate messages, so imported maps start with both checks off. Turn them on to fail closed on schema-invalid data.</p>
         <label class="field-label">Required source root (optional QName, version 2)</label>
-        <input class="mapping-input" aria-label="XML source root" value="@map.SourceRoot" @onchange="async e => { var text = e.Value?.ToString(); map.SourceRoot = string.IsNullOrWhiteSpace(text) ? null : text; map.Version = 2; await WriteAsync(); }" />
+        <input class="mapping-input" aria-label="XML source root" value="@InputText(map, "source-root", map.SourceRoot ?? string.Empty)" @oninput='e => UpdateInput(map, "source-root", "XML source root", e.Value?.ToString())' @onchange='e => CommitTextAsync(map, "source-root", e.Value?.ToString(), text => { map.SourceRoot = string.IsNullOrWhiteSpace(text) ? null : text; map.Version = 2; })' />
         <label class="field-label">Target root (QName)</label>
-        <input class="mapping-input" aria-label="XML target root" value="@map.TargetRoot" @onchange="async e => { map.TargetRoot = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+        <input class="mapping-input" aria-label="XML target root" value="@InputText(map, "target-root", map.TargetRoot)" @oninput='e => UpdateInput(map, "target-root", "XML target root", e.Value?.ToString())' @onchange='e => CommitTextAsync(map, "target-root", e.Value?.ToString(), text => map.TargetRoot = text)' />
         <h4>Namespaces</h4>
         @foreach (var prefix in map.Namespaces.Keys.ToArray())
         {
             <div class="inline-row" @key="prefix">
                 <code>@prefix</code>
-                <input class="mapping-input" aria-label="@($"Namespace URI for {prefix}")" value="@map.Namespaces[prefix]" @onchange="async e => { map.Namespaces[prefix] = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
-                <button class="secondary-button" @onclick="async () => { map.Namespaces.Remove(prefix); await WriteAsync(); }">Remove namespace @prefix</button>
+                <input class="mapping-input" aria-label="@($"Namespace URI for {prefix}")" value='@InputText(map, "namespace:" + prefix, map.Namespaces[prefix])' @oninput='e => UpdateInput(map, "namespace:" + prefix, $"Namespace URI for {prefix}", e.Value?.ToString())' @onchange='e => CommitTextAsync(map, "namespace:" + prefix, e.Value?.ToString(), text => map.Namespaces[prefix] = text)' />
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove namespace {prefix}? Existing paths may become invalid.", async () => { map.Namespaces.Remove(prefix); await WriteAsync(); })'>Remove namespace @prefix</button>
             </div>
         }
         <div class="inline-row">
-            <input class="mapping-input" aria-label="New namespace prefix" @bind="_prefix" placeholder="s" />
-            <input class="mapping-input" aria-label="New namespace URI" @bind="_uri" placeholder="urn:source" />
+            <input class="mapping-input" aria-label="New namespace prefix" value='@InputText(map, "new-prefix", string.Empty)' @oninput='e => UpdateInput(map, "new-prefix", "New namespace prefix", e.Value?.ToString())' placeholder="s" />
+            <input class="mapping-input" aria-label="New namespace URI" value='@InputText(map, "new-uri", string.Empty)' @oninput='e => UpdateInput(map, "new-uri", "New namespace URI", e.Value?.ToString())' placeholder="urn:source" />
             <button class="secondary-button" @onclick="AddNamespaceAsync">Add namespace</button>
         </div>
         </details>
-        <details open="@_showFieldSettings">
+        <details @key='(map, "fields", _fieldEditorRevision)' open="@_showFieldSettings">
         <summary>Field settings@(_selectedField is null ? "" : " - " + _selectedField.TargetPath)</summary>
         <HelpTooltip Label="Field paths">Source: absolute named path, e.g. /s:Order/s:Id or /s:Order/@@id. Target: relative to the target root, e.g. t:Header/t:Id or @@id. Sources are scalar; absence follows the explicit missing-value policy and repeated/complex values fail.</HelpTooltip>
         @foreach (var field in map.Fields.Where(field => _selectedField is null || ReferenceEquals(field, _selectedField)))
@@ -55,7 +87,7 @@
             <fieldset @key="field">
                 <legend>Field mapping</legend>
                 <label class="field-label">Value kind</label>
-                <select class="selector" aria-label="XML mapping value kind" value="@(field.Expression is not null ? "Formula" : field.Constant is null ? "Field" : "Constant")" @onchange="e => SetKindAsync(field, e.Value?.ToString())">
+                <select @key='(field, "kind", _kindSelectRevision)' class="selector" aria-label="XML mapping value kind" value="@(field.Expression is not null ? "Formula" : field.Constant is null ? "Field" : "Constant")" @onchange="e => SetKindAsync(field, e.Value?.ToString())">
                     <option value="Field">Source field</option>
                     <option value="Constant">Text constant</option>
                     <option value="Formula">Formula (functions)</option>
@@ -63,25 +95,37 @@
                 @if (field.Expression is not null)
                 {
                     <label class="field-label">Formula</label>
-                    <textarea class="mapping-input" rows="3" aria-label="XML mapping formula" value="@XmlFormula.Format(field.Expression)" @onchange="e => SetFormulaAsync(field, e.Value?.ToString())"></textarea>
+                    <textarea class="mapping-input" rows="3" aria-label="XML mapping formula" value="@InputText(field, "formula", XmlFormula.Format(field.Expression))" @oninput='e => UpdateInput(field, "formula", $"Formula for {field.TargetPath}", e.Value?.ToString())' @onchange="e => SetFormulaAsync(field, e.Value?.ToString())"></textarea>
+                    <label class="field-label">Wrap current formula with a function</label>
+                    <select class="selector" aria-label="Formula wrapper function" @bind="_wrapFunction">
+                        @foreach (var function in WrapperFunctions) { <option value="@function">@function</option> }
+                    </select>
+                    <p class="field-hint">@XmlFormula.Summaries.GetValueOrDefault(_wrapFunction, "Select a supported function.")</p>
+                    <button type="button" class="secondary-button" @onclick="() => RequestWrapFormula(field)">Review wrapping formula</button>
+                    @if (XmlMappingGraph.CanAppendToField(map, field))
+                    {
+                        <label class="field-label">Append literal argument</label>
+                        <input class="mapping-input" aria-label="Literal formula argument" value='@InputText(field, "append-literal", string.Empty)' @oninput='e => UpdateInput(field, "append-literal", $"Literal argument for {field.TargetPath}", e.Value?.ToString())' />
+                        <button type="button" class="secondary-button" @onclick="() => RequestAppendLiteral(field)">Review appending literal argument</button>
+                    }
                     <label class="field-label">Write this target only when (optional condition)</label>
-                    <textarea class="mapping-input" rows="2" aria-label="XML mapping condition" value="@(field.Condition is null ? string.Empty : XmlFormula.Format(field.Condition))" @onchange="e => SetConditionAsync(field, e.Value?.ToString())"></textarea>
+                    <textarea @key='(field, "condition", _conditionRevision)' class="mapping-input" rows="2" aria-label="XML mapping condition" value="@InputText(field, "condition", field.Condition is null ? string.Empty : XmlFormula.Format(field.Condition))" @oninput='e => UpdateInput(field, "condition", $"Field condition for {field.TargetPath}", e.Value?.ToString())' @onchange="e => SetConditionAsync(field, e.Value?.ToString())"></textarea>
                     <HelpTooltip Label="Condition">Leave empty to always write the target. With a condition formula, the target is written only when the condition equals the text 'true' (for example LogicalEq(/s:Order/s:Type, 'A')); otherwise nothing is written for it. BizTalk Value Mapping functoids are imported this way: the condition is their first input, the formula is their second.</HelpTooltip>
                     <HelpTooltip Label="Formula">Functions: @string.Join(", ", XmlFormula.Functions.Select(function => function.Key)). Sources are absolute named paths such as /s:Order/s:Id; text constants are 'single quoted' (write '' for a quote) and bare numbers are constants. Example: StringConcat(/s:Order/s:Id, '-', StringUpperCase(/s:Order/s:Name)). A formula target is always written, like a BizTalk functoid output; a missing source reads as empty text. Comparisons are numeric when both sides are numbers, logical results are the text true/false, and current-date functions use the server's local time. Custom functions (below) can be called by name, e.g. FormatBirthDate(/s:Order/s:Dob). Use ordered string operations below for further changes.</HelpTooltip>
                 }
                 else if (field.Constant is null)
                 {
                     <label class="field-label">Source path</label>
-                    <input class="mapping-input" aria-label="XML source path" value="@field.SourcePath" @onchange="async e => { field.SourcePath = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+                    <input class="mapping-input" aria-label="XML source path" value='@InputText(field, "source", field.SourcePath)' @oninput='e => UpdateInput(field, "source", $"Source path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(field, "source", e.Value?.ToString(), text => field.SourcePath = text)' />
                     <label class="field-label">When source is missing</label>
-                    <select class="selector" aria-label="Missing XML source behavior" value="@field.MissingValueBehavior" @onchange="e => SetMissingBehaviorAsync(field, e.Value?.ToString())">
+                    <select @key='(field, "policy", _policySelectRevision)' class="selector" aria-label="Missing XML source behavior" value="@field.MissingValueBehavior" @onchange="e => SetMissingBehaviorAsync(field, e.Value?.ToString())">
                         <option value="Error">Fail explicitly</option>
                         <option value="Omit">Omit this target field</option>
                         <option value="Default">Use text default</option>
                     </select>
                     @if (field.MissingValueBehavior == "Default")
                     {
-                        <input class="mapping-input" aria-label="Missing XML source default" value="@field.DefaultValue" @onchange="async e => { field.DefaultValue = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+                        <input class="mapping-input" aria-label="Missing XML source default" value='@InputText(field, "default", field.DefaultValue ?? string.Empty)' @oninput='e => UpdateInput(field, "default", $"Missing-source default for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(field, "default", e.Value?.ToString(), text => field.DefaultValue = text)' />
                     }
                     <HelpTooltip Label="Missing source behavior">Omit/default upgrades this definition to version 2. Empty present values are not missing; repeating or complex values still fail.</HelpTooltip>
                     <label class="field-label"><input type="checkbox" aria-label="Use first occurrence of a repeating source" checked="@field.FirstOccurrence" @onchange="e => SetFirstOccurrenceAsync(field, e.Value is true)" /> Use the first occurrence when the source repeats</label>
@@ -90,35 +134,35 @@
                 else
                 {
                     <label class="field-label">Constant text (empty allowed)</label>
-                    <input class="mapping-input" aria-label="XML constant text" value="@field.Constant" @onchange="async e => { field.Constant = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+                    <input class="mapping-input" aria-label="XML constant text" value='@InputText(field, "constant", field.Constant ?? string.Empty)' @oninput='e => UpdateInput(field, "constant", $"Constant for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(field, "constant", e.Value?.ToString(), text => field.Constant = text)' />
                 }
                 <label class="field-label">Target path</label>
-                <input class="mapping-input" aria-label="XML target path" value="@field.TargetPath" @onchange="async e => { field.TargetPath = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+                <input class="mapping-input" aria-label="XML target path" value='@InputText(field, "target", field.TargetPath)' @oninput='e => UpdateInput(field, "target", $"Target path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(field, "target", e.Value?.ToString(), text => field.TargetPath = text)' />
                 <h5>Ordered string operations</h5>
                 <HelpTooltip Label="String operations">Applied top to bottom after selecting the source, constant or default. Omitted fields stay omitted. NormalizeWhitespace trims/collapses only XML spaces, tabs and line breaks. ASCII case conversion leaves non-ASCII letters unchanged. Prefix/Suffix arguments are literal text, not XPath. This does not translate BizTalk functoids automatically.</HelpTooltip>
                 @foreach (var operation in field.Operations)
                 {
                     var position = field.Operations.IndexOf(operation);
                     <div @key="operation">
-                        <select class="selector" aria-label="XML string operation" value="@operation.Kind" @onchange="e => SetOperationKindAsync(operation, e.Value?.ToString())">
+                        <select @key='(operation, "kind", _operationSelectRevision)' class="selector" aria-label="XML string operation" value="@operation.Kind" @onchange="e => SetOperationKindAsync(operation, e.Value?.ToString())">
                             @foreach (var kind in OperationKinds) { <option value="@kind">@kind</option> }
                         </select>
                         @if (operation.Kind is "Prefix" or "Suffix")
                         {
-                            <input class="mapping-input" aria-label="XML operation literal argument" maxlength="4096" value="@operation.Argument" @onchange="async e => { operation.Argument = e.Value?.ToString() ?? string.Empty; await WriteAsync(); }" />
+                            <input class="mapping-input" aria-label="XML operation literal argument" maxlength="4096" value='@InputText(operation, "argument", operation.Argument ?? string.Empty)' @oninput='e => UpdateInput(operation, "argument", $"{operation.Kind} argument for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(operation, "argument", e.Value?.ToString(), text => operation.Argument = text)' />
                         }
                         <button class="secondary-button" disabled="@(position == 0)" @onclick="() => MoveOperationAsync(field, operation, -1)">Move operation up</button>
                         <button class="secondary-button" disabled="@(position == field.Operations.Count - 1)" @onclick="() => MoveOperationAsync(field, operation, 1)">Move operation down</button>
-                        <button class="secondary-button" @onclick="async () => { field.Operations.Remove(operation); await WriteAsync(); }">Remove string operation</button>
+                        <button class="secondary-button" @onclick="() => RequestVisualOperationRemoval((field, operation))">Remove string operation</button>
                     </div>
                 }
                 <button class="secondary-button" disabled="@(field.Operations.Count >= 16)" @onclick="() => AddOperationAsync(field)">Add string operation</button>
-                <button class="secondary-button" @onclick="() => RemoveFieldAsync(field)">Remove field mapping</button>
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove mapping for {field.TargetPath}?", () => RemoveFieldAsync(field))'>Remove field mapping</button>
             </fieldset>
         }
         </details>
         <button class="secondary-button" @onclick="AddFieldAsync">Add XML field mapping</button>
-        <details open="@(map.Repeats.Count > 0)">
+        <details @key='(map, "repeats", _repeatEditorRevision)' open="@(_showRepeats || map.Repeats.Count > 0)">
         <summary>Repeating records (@map.Repeats.Count)</summary>
         <HelpTooltip Label="Repeating records">Each repeat runs once per source record (for-each) and creates one target record for it. Fields whose source is below a repeat's source must have a target below that repeat's target; a nested repeat's source must be below its enclosing repeat's source. Both paths are named paths like field paths: source absolute, target relative to the target root. Records marked xsi:nil fail explicitly.</HelpTooltip>
         @foreach (var repeat in map.Repeats)
@@ -126,15 +170,15 @@
             <fieldset @key="repeat">
                 <legend>Repeat</legend>
                 <label class="field-label">Source record path</label>
-                <input class="mapping-input" aria-label="XML repeat source path" value="@repeat.SourcePath" @onchange="async e => { repeat.SourcePath = e.Value?.ToString() ?? string.Empty; _map!.Version = 2; await WriteAsync(); }" />
+                <input class="mapping-input" aria-label="XML repeat source path" value='@InputText(repeat, "source", repeat.SourcePath)' @oninput='e => UpdateInput(repeat, "source", $"Repeat source for {repeat.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(repeat, "source", e.Value?.ToString(), text => { repeat.SourcePath = text; map.Version = 2; })' />
                 <label class="field-label">Target record path</label>
-                <input class="mapping-input" aria-label="XML repeat target path" value="@repeat.TargetPath" @onchange="async e => { repeat.TargetPath = e.Value?.ToString() ?? string.Empty; _map!.Version = 2; await WriteAsync(); }" />
-                <button class="secondary-button" @onclick="async () => { map.Repeats.Remove(repeat); await WriteAsync(); }">Remove repeat</button>
+                <input class="mapping-input" aria-label="XML repeat target path" value='@InputText(repeat, "target", repeat.TargetPath)' @oninput='e => UpdateInput(repeat, "target", $"Repeat target for {repeat.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(repeat, "target", e.Value?.ToString(), text => { repeat.TargetPath = text; map.Version = 2; })' />
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove repeat for {repeat.TargetPath}? Its mapped fields remain and may no longer be valid.", async () => { map.Repeats.Remove(repeat); await WriteAsync(); })'>Remove repeat</button>
             </fieldset>
         }
         <button class="secondary-button" disabled="@(map.Repeats.Count >= 256)" @onclick="AddRepeatAsync">Add repeating record</button>
         </details>
-        <details open="@(map.RecordConditions.Count > 0)">
+        <details @key='(map, "records", _recordEditorRevision)' open="@(_showRecordConditions || map.RecordConditions.Count > 0)">
         <summary>Conditional records (@map.RecordConditions.Count)</summary>
         <HelpTooltip Label="Conditional records">The target record, with everything below it, is written only when the condition formula equals the text 'true' (for example LogicalGt(/s:Order/s:Lines/s:Line/s:Qty, 0)). For a repeating record the condition runs once per source record, so it can read that record's fields. Imported BizTalk logical functoids that are linked to a record become conditional records. To switch a record on from a repeating list (for example a list of name/value settings), enter that list's source path in the optional 'ranging' box: the condition is tried against each entry and the record is written once when one matches; two or more matches stop the run. The target path is relative to the target root and the record needs at least one mapped field. If the record is required by the target schema, output may be invalid while the condition is false.</HelpTooltip>
         @foreach (var record in map.RecordConditions)
@@ -142,22 +186,24 @@
             <fieldset @key="record">
                 <legend>Conditional record</legend>
                 <label class="field-label">Target record path</label>
-                <input class="mapping-input" aria-label="XML conditional record target path" value="@record.TargetPath" @onchange="async e => { record.TargetPath = e.Value?.ToString() ?? string.Empty; _map!.Version = 2; await WriteAsync(); }" />
+                <input class="mapping-input" aria-label="XML conditional record target path" value='@InputText(record, "target", record.TargetPath)' @oninput='e => UpdateInput(record, "target", $"Conditional record target for {record.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(record, "target", e.Value?.ToString(), text => { record.TargetPath = text; map.Version = 2; })' />
                 <label class="field-label">Write this record only when</label>
-                <textarea class="mapping-input" rows="2" aria-label="XML conditional record condition" value="@(record.Condition is null ? string.Empty : XmlFormula.Format(record.Condition))" @onchange="e => SetRecordConditionAsync(record, e.Value?.ToString())"></textarea>
+                <textarea class="mapping-input" rows="2" aria-label="XML conditional record condition" value="@InputText(record, "record-condition", record.Condition is null ? string.Empty : XmlFormula.Format(record.Condition))" @oninput='e => UpdateInput(record, "record-condition", $"Record condition for {record.TargetPath}", e.Value?.ToString())' @onchange="e => SetRecordConditionAsync(record, e.Value?.ToString())"></textarea>
                 <label class="field-label">Repeating source record the condition ranges over (optional)</label>
-                <input class="mapping-input" aria-label="XML conditional record any-of source path" value="@record.AnySourcePath" @onchange="async e => { record.AnySourcePath = string.IsNullOrWhiteSpace(e.Value?.ToString()) ? null : e.Value!.ToString(); _map!.Version = 2; await WriteAsync(); }" />
-                <button class="secondary-button" @onclick="async () => { map.RecordConditions.Remove(record); await WriteAsync(); }">Remove conditional record</button>
+                <input class="mapping-input" aria-label="XML conditional record any-of source path" value='@InputText(record, "range", record.AnySourcePath ?? string.Empty)' @oninput='e => UpdateInput(record, "range", $"Conditional record range for {record.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(record, "range", e.Value?.ToString(), text => { record.AnySourcePath = string.IsNullOrWhiteSpace(text) ? null : text; map.Version = 2; })' />
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove the condition on {record.TargetPath}? Its mapped fields may now be emitted unconditionally.", async () => { map.RecordConditions.Remove(record); await WriteAsync(); })'>Remove conditional record</button>
             </fieldset>
         }
         <button class="secondary-button" disabled="@(map.RecordConditions.Count >= 256)" @onclick="AddRecordConditionAsync">Add conditional record</button>
         </details>
-        <XmlCustomFunctionsEditor Map="map" Changed="WriteAsync" />
+        <XmlCustomFunctionsEditor @key='(map, "functions")' Map="map" Changed="WriteAsync" Inputs="Inputs" />
     }
     <details>
         <summary>Mapping definition JSON</summary>
-        <textarea class="sample-textarea" aria-label="XML mapping definition JSON" value="@Value" @onchange="e => SetRawAsync(e.Value?.ToString() ?? string.Empty)"></textarea>
+        <textarea class="sample-textarea" aria-label="XML mapping definition JSON" value='@InputText(_rawInputOwner, "json", Value)' @oninput='e => UpdateInput(_rawInputOwner, "json", "XML mapping definition JSON", e.Value?.ToString())' @onchange='e => RequestRawChange(e.Value?.ToString() ?? string.Empty)'></textarea>
     </details>
+    @if (ShowPreview)
+    {
     <details>
     <summary>Test mapping</summary>
     <label class="field-label">Sample XML (not saved)</label>
@@ -171,41 +217,100 @@
         <details><summary>Generated XSLT</summary><pre>@preview.Xslt</pre></details>
     }
     </details>
+    }
 </section>
 
 @code {
     [Parameter] public string Value { get; set; } = string.Empty;
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public bool ShowPreview { get; set; } = true;
+    [Parameter] public object? Owner { get; set; }
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
+    private readonly Dictionary<(object Item, string Kind), object> _inputKeys = [];
+    private bool HasPendingInput => _inputKeys.Values.Any(key => Inputs.Get(key) is not null);
+    private object InputKey(object item, string kind)
+    {
+        var key = (item, kind);
+        if (!_inputKeys.TryGetValue(key, out var token)) _inputKeys[key] = token = new object();
+        return token;
+    }
+    private string InputText(object item, string kind, string value) => Inputs.Get(InputKey(item, kind)) ?? value;
+    private void UpdateInput(object item, string kind, string description, string? value)
+    {
+        CancelChange();
+        Inputs.Set(InputKey(item, kind), description, value ?? string.Empty);
+    }
+    private void ClearInput(object item, string kind) => Inputs.Remove(InputKey(item, kind));
+    private async Task CommitTextAsync(object item, string kind, string? value, Action<string> apply)
+    {
+        apply(value ?? string.Empty);
+        ClearInput(item, kind);
+        await WriteAsync();
+    }
+    private object _rawInputOwner = new();
+    private PendingMappingInputs? _subscribedInputs;
+    protected override void OnInitialized()
+    {
+        _subscribedInputs = Inputs;
+        _subscribedInputs.Changed += InputsChanged;
+    }
+    private void InputsChanged() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() { if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
+    private const int HistoryLimit = 32;
+    private readonly List<string> _undo = [];
+    private readonly List<string> _redo = [];
+    private object? _loadedOwner;
+    private bool _initialized, _restoring;
+    private string? _initialValue, _pendingDescription;
+    private Func<Task>? _pendingChange;
+    private long _pendingInputRevision;
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
     private XmlMappingViewModel? _map;
+    private XmlMappingVisualDesigner? _visual;
     private string? _loadedValue;
     private string? _error;
-    private string _prefix = string.Empty;
-    private string _uri = string.Empty;
     private string _sample = string.Empty;
     private XmlMappingPreviewViewModel? _preview;
     private bool _busy;
-    private int _revision;
+    private int _revision, _kindSelectRevision, _conditionRevision, _policySelectRevision, _operationSelectRevision, _fieldEditorRevision, _repeatEditorRevision, _recordEditorRevision;
     private XmlFieldMappingViewModel? _selectedField;
-    private bool _showFieldSettings;
+    private bool _showFieldSettings, _showRepeats, _showRecordConditions;
     private void SelectField(XmlFieldMappingViewModel? field)
     {
         _selectedField = field;
         _showFieldSettings = true;
+        _fieldEditorRevision++;
     }
+    private void ShowRepeats() { _showRepeats = true; _repeatEditorRevision++; }
+    private void ShowRecordConditions() { _showRecordConditions = true; _recordEditorRevision++; }
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
     private static readonly string[] OperationKinds = ["NormalizeWhitespace", "UppercaseAscii", "LowercaseAscii", "Prefix", "Suffix"];
+    private static readonly string[] WrapperFunctions = ["StringUpperCase", "StringLowerCase", "StringTrim", "StringTrimLeft", "StringTrimRight", "StringSize", "MathAbs", "MathInt", "LogicalNot"];
+    private string _wrapFunction = "StringUpperCase";
 
     protected override void OnParametersSet()
     {
-        if (_loadedValue == Value) return;
+        var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner);
+        if (!ownerChanged && _loadedValue == Value) return;
+        if (!_restoring)
+        {
+            _undo.Clear();
+            _redo.Clear();
+            _initialValue = Value;
+        }
+        _initialized = true;
+        _loadedOwner = Owner;
+        _rawInputOwner = new object();
+        CancelChange();
         _selectedField = null;
-        _showFieldSettings = false;
-        _sourceTree = _targetTree = null;
+        _showFieldSettings = _showRepeats = _showRecordConditions = false;
+        if (!_restoring || ownerChanged) _sourceTree = _targetTree = null;
         _loadedValue = Value;
         _preview = null;
         _error = null;
@@ -237,54 +342,142 @@
         }
     }
 
+    private static void PushHistory(List<string> history, string value)
+    {
+        if (history.Count == HistoryLimit) history.RemoveAt(0);
+        history.Add(value);
+    }
+
+    private void RecordChange(string value)
+    {
+        if (_loadedValue == value) return;
+        PushHistory(_undo, _loadedValue ?? string.Empty);
+        _redo.Clear();
+    }
+
     private async Task WriteAsync()
     {
         _error = null;
         _preview = null;
         _revision++;
-        Value = JsonSerializer.Serialize(_map, Options);
-        _loadedValue = Value;
+        CancelChange();
+        var value = JsonSerializer.Serialize(_map, Options);
+        RecordChange(value);
+        Value = _loadedValue = value;
         await ValueChanged.InvokeAsync(Value);
     }
 
     private async Task SetRawAsync(string value)
     {
+        if (value == _loadedValue) return;
+        RecordChange(value);
+        await RestoreAsync(value);
+    }
+
+    private void RequestRawChange(string value)
+    {
+        var owner = _rawInputOwner;
+        if (value == _loadedValue) { ClearInput(owner, "json"); return; }
+        UpdateInput(owner, "json", "XML mapping definition JSON", value);
+        RequestChange("Replace the complete XML mapping definition with the edited JSON?", async () =>
+        {
+            ClearInput(owner, "json");
+            await SetRawAsync(value);
+        });
+    }
+
+    private async Task RestoreAsync(string value)
+    {
         Value = value;
-        OnParametersSet();
+        _restoring = true;
+        try { OnParametersSet(); }
+        finally { _restoring = false; }
         await ValueChanged.InvokeAsync(value);
+    }
+
+    private async Task UndoAsync()
+    {
+        if (_undo.Count == 0) return;
+        var value = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        PushHistory(_redo, _loadedValue ?? string.Empty);
+        await RestoreAsync(value);
+    }
+
+    private async Task RedoAsync()
+    {
+        if (_redo.Count == 0) return;
+        var value = _redo[^1];
+        _redo.RemoveAt(_redo.Count - 1);
+        PushHistory(_undo, _loadedValue ?? string.Empty);
+        await RestoreAsync(value);
+    }
+
+    private void RequestChange(string description, Func<Task> change)
+    {
+        _pendingDescription = description;
+        _pendingChange = change;
+        _pendingInputRevision = Inputs.Revision;
+    }
+    private void RequestRemoveField(XmlFieldMappingViewModel field)
+        => RequestChange($"Remove mapping for {field.TargetPath}?", () => RemoveFieldAsync(field));
+    private void CancelChange() { _pendingDescription = null; _pendingChange = null; }
+    private async Task ConfirmChangeAsync()
+    {
+        var change = _pendingChange;
+        var inputChanged = _pendingInputRevision != Inputs.Revision;
+        CancelChange();
+        if (change is null) return;
+        if (inputChanged) { _error = "Unapplied mapping input changed since this action was reviewed. Review the change again."; return; }
+        await change();
     }
 
     private async Task AddNamespaceAsync()
     {
-        if (string.IsNullOrWhiteSpace(_prefix) || string.IsNullOrWhiteSpace(_uri) || _map!.Namespaces.ContainsKey(_prefix))
+        var map = _map!;
+        var prefix = InputText(map, "new-prefix", string.Empty);
+        var uri = InputText(map, "new-uri", string.Empty);
+        if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(uri) || map.Namespaces.ContainsKey(prefix))
         {
             _error = "Enter a unique nonempty prefix and namespace URI.";
             return;
         }
-        _map.Namespaces.Add(_prefix, _uri);
-        _prefix = _uri = string.Empty;
+        map.Namespaces.Add(prefix, uri);
+        ClearInput(map, "new-prefix");
+        ClearInput(map, "new-uri");
         await WriteAsync();
     }
 
-    private async Task SetKindAsync(XmlFieldMappingViewModel field, string? kind)
+    private Task SetKindAsync(XmlFieldMappingViewModel field, string? kind)
     {
-        field.Constant = kind == "Constant" ? string.Empty : null;
-        field.Expression = kind == "Formula" ? XmlFormula.Starter() : null;
-        field.Condition = null;
-        if (kind == "Formula") _map!.Version = 2;
-        field.SourcePath = string.Empty;
-        field.MissingValueBehavior = "Error";
-        field.DefaultValue = null;
-        await WriteAsync();
+        _kindSelectRevision++;
+        var previousKind = field.Expression is not null ? "Formula" : field.Constant is null ? "Field" : "Constant";
+        if (kind is not ("Field" or "Constant" or "Formula")) { _error = "Select a supported value kind."; return Task.CompletedTask; }
+        if (kind == previousKind) return Task.CompletedTask;
+        RequestChange($"Replace the {previousKind} value for {field.TargetPath} with {kind}? Its current source, constant, formula, condition and missing-value settings will be cleared.", async () =>
+        {
+            field.Constant = kind == "Constant" ? string.Empty : null;
+            field.Expression = kind == "Formula" ? XmlFormula.Starter() : null;
+            field.Condition = null;
+            if (kind == "Formula") _map!.Version = 2;
+            field.SourcePath = string.Empty;
+            field.MissingValueBehavior = "Error";
+            field.DefaultValue = null;
+            field.FirstOccurrence = false;
+            await WriteAsync();
+        });
+        return Task.CompletedTask;
     }
 
     private async Task SetFormulaAsync(XmlFieldMappingViewModel field, string? text)
     {
         if (!XmlFormula.TryParse(text, out var expression, out var error, XmlCustomFunctions.ContextFor(_map!.CustomFunctions)))
         {
-            _error = error;
+            UpdateInput(field, "formula", $"Formula for {field.TargetPath}", text);
+            _error = $"{error} The previous formula remains in the map; correct or discard the unapplied text.";
             return;
         }
+        ClearInput(field, "formula");
         field.Expression = expression;
         _map!.Version = 2;
         await WriteAsync();
@@ -294,30 +487,45 @@
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            field.Condition = null;
-            await WriteAsync();
+            _conditionRevision++;
+            ClearInput(field, "condition");
+            if (field.Condition is not null)
+                RequestChange($"Remove the condition for {field.TargetPath}? This target will always be written.", async () => { field.Condition = null; await WriteAsync(); });
             return;
         }
         if (!XmlFormula.TryParse(text, out var condition, out var error, XmlCustomFunctions.ContextFor(_map!.CustomFunctions)))
         {
-            _error = error;
+            UpdateInput(field, "condition", $"Field condition for {field.TargetPath}", text);
+            _error = $"{error} The previous condition remains in the map; correct or discard the unapplied text.";
             return;
         }
+        ClearInput(field, "condition");
         field.Condition = condition;
         await WriteAsync();
     }
 
-    private async Task SetMissingBehaviorAsync(XmlFieldMappingViewModel field, string? behavior)
+    private Task SetMissingBehaviorAsync(XmlFieldMappingViewModel field, string? behavior)
     {
+        _policySelectRevision++;
         if (behavior is not ("Error" or "Omit" or "Default"))
         {
             _error = "Select a supported missing-source behavior.";
-            return;
+            return Task.CompletedTask;
         }
-        field.MissingValueBehavior = behavior;
-        field.DefaultValue = behavior == "Default" ? field.DefaultValue ?? string.Empty : null;
-        if (behavior != "Error") _map!.Version = 2;
-        await WriteAsync();
+        if (field.MissingValueBehavior == behavior) return Task.CompletedTask;
+        async Task ApplyAsync()
+        {
+            field.MissingValueBehavior = behavior;
+            field.DefaultValue = behavior == "Default" ? field.DefaultValue ?? string.Empty : null;
+            if (behavior != "Error") _map!.Version = 2;
+            await WriteAsync();
+        }
+        if (behavior != "Default" && !string.IsNullOrEmpty(field.DefaultValue))
+        {
+            RequestChange($"Change missing-source behavior for {field.TargetPath} to {behavior} and remove its configured default?", ApplyAsync);
+            return Task.CompletedTask;
+        }
+        return ApplyAsync();
     }
 
     private async Task SetFirstOccurrenceAsync(XmlFieldMappingViewModel field, bool value)
@@ -352,13 +560,36 @@
         await WriteAsync();
     }
 
+    private void RequestParentCondition(XmlFieldMappingViewModel field)
+    {
+        if (_map is not { } map || !map.Fields.Contains(field)) { _error = "Select a field from the current map."; return; }
+        var separator = field.TargetPath.LastIndexOf('/');
+        if (separator <= 0) { _error = "The selected field has no target record below the root to condition."; return; }
+        var target = field.TargetPath[..separator];
+        var key = XmlMappingGraph.Key(target, map.Namespaces);
+        if (map.RecordConditions.Count >= 256 || map.RecordConditions.Any(record => XmlMappingGraph.Key(record.TargetPath, map.Namespaces) == key))
+        {
+            _error = "This record already has a condition or the map has reached its conditional-record limit.";
+            return;
+        }
+        RequestChange($"Add a condition to record {target}? It initially evaluates to true; edit the condition to control when this record and its fields are written.", async () =>
+        {
+            map.Version = 2;
+            map.RecordConditions.Add(new XmlRecordConditionViewModel { TargetPath = target, Condition = new() { Kind = "Constant", Constant = "true" } });
+            ShowRecordConditions();
+            await WriteAsync();
+        });
+    }
+
     private async Task SetRecordConditionAsync(XmlRecordConditionViewModel record, string? text)
     {
         if (!XmlFormula.TryParse(text, out var condition, out var error, XmlCustomFunctions.ContextFor(_map!.CustomFunctions)))
         {
-            _error = error;
+            UpdateInput(record, "record-condition", $"Record condition for {record.TargetPath}", text);
+            _error = $"{error} The previous condition remains in the map; correct or discard the unapplied text.";
             return;
         }
+        ClearInput(record, "record-condition");
         record.Condition = condition;
         _map!.Version = 2;
         await WriteAsync();
@@ -384,23 +615,48 @@
         await WriteAsync();
     }
 
-    private async Task SetOperationKindAsync(XmlStringOperationViewModel operation, string? kind)
+    private Task SetOperationKindAsync(XmlStringOperationViewModel operation, string? kind)
     {
+        _operationSelectRevision++;
         if (kind is null || !OperationKinds.Contains(kind, StringComparer.Ordinal))
         {
             _error = "Select a supported string operation.";
+            return Task.CompletedTask;
+        }
+        if (kind == operation.Kind) return Task.CompletedTask;
+        async Task ApplyAsync()
+        {
+            operation.Kind = kind;
+            operation.Argument = kind is "Prefix" or "Suffix" ? operation.Argument ?? string.Empty : null;
+            await WriteAsync();
+        }
+        if (kind is not ("Prefix" or "Suffix") && !string.IsNullOrEmpty(operation.Argument))
+        {
+            RequestChange($"Replace {operation.Kind} with {kind} and remove its literal argument?", ApplyAsync);
+            return Task.CompletedTask;
+        }
+        return ApplyAsync();
+    }
+
+    private Task MoveVisualOperationAsync((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, int Direction) request)
+        => MoveOperationAsync(request.Field, request.Operation, request.Direction);
+
+    private void RequestVisualOperationRemoval((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation) request)
+    {
+        var (field, operation) = request;
+        if (_map is null || !_map.Fields.Contains(field) || !field.Operations.Contains(operation))
+        {
+            _error = "The selected operation is no longer in this map.";
             return;
         }
-        operation.Kind = kind;
-        operation.Argument = kind is "Prefix" or "Suffix" ? operation.Argument ?? string.Empty : null;
-        await WriteAsync();
+        RequestChange($"Remove {operation.Kind} from {field.TargetPath}?", async () => { field.Operations.Remove(operation); await WriteAsync(); });
     }
 
     private async Task MoveOperationAsync(XmlFieldMappingViewModel field, XmlStringOperationViewModel operation, int direction)
     {
         var index = field.Operations.IndexOf(operation);
         var destination = index + direction;
-        if (index < 0 || direction is not (-1 or 1) || destination < 0 || destination >= field.Operations.Count)
+        if (_map is null || !_map.Fields.Contains(field) || index < 0 || direction is not (-1 or 1) || destination < 0 || destination >= field.Operations.Count)
         {
             _error = "The string operation cannot be moved in that direction.";
             return;
@@ -423,24 +679,10 @@
         await WriteAsync();
     }
 
-    private async Task AddSchemaFieldAsync(XmlSchemaFieldPairViewModel pair)
+    private static (Dictionary<string, string> Namespaces, bool Conflict, string SourceRoot, string TargetRoot, string SourcePath, string TargetPath) TranslatePair(XmlMappingViewModel map, XmlSchemaFieldPairViewModel pair)
     {
         var source = pair.Source;
         var target = pair.Target;
-        if (!source.Field.Scalar || source.Field.Repeating || source.Field.UnsupportedReason is not null
-            || !target.Field.Scalar || target.Field.Repeating || target.Field.UnsupportedReason is not null
-            || target.Field.Path == target.Root.Path)
-        {
-            _error = "Select a scalar source and a scalar target below its root. Records, repetitions, and unsupported schema shapes require explicit handling.";
-            return;
-        }
-        if (_map is null && !string.IsNullOrWhiteSpace(Value))
-        {
-            _error = "Correct the existing definition before adding fields; it has been preserved.";
-            return;
-        }
-        var map = _map ?? new XmlMappingViewModel();
-        if (map.Fields.Count >= 512) { _error = "Each mapping supports at most 512 fields."; return; }
         var namespaces = new Dictionary<string, string>(map.Namespaces, StringComparer.Ordinal);
         var conflict = false;
         string Translate(string path, IReadOnlyDictionary<string, string> schemaNamespaces, string side)
@@ -461,10 +703,240 @@
         var sourceRoot = Translate(source.Root.Path, source.Namespaces, "s");
         var sourcePath = Translate(source.Field.Path, source.Namespaces, "s");
         var targetPath = Translate(target.Field.Path[(target.Root.Path.Length + 1)..], target.Namespaces, "t");
+        return (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath);
+    }
+
+    private void RequestWrapFormula(XmlFieldMappingViewModel field)
+    {
+        if (_map is not { } map || !map.Fields.Contains(field) || field.Expression is not { } expression
+            || !WrapperFunctions.Contains(_wrapFunction, StringComparer.Ordinal))
+        {
+            _error = "Select a supported formula and wrapper function; the definition is preserved.";
+            return;
+        }
+        if (Inputs.Get(InputKey(field, "formula")) is not null)
+        {
+            _error = "Apply or discard the unapplied formula text before building on the saved formula.";
+            return;
+        }
+        var proposed = new XmlValueExpressionViewModel { Kind = "Function", Function = _wrapFunction, Arguments = [expression] };
+        if (XmlFormula.Validate(proposed, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is { } error)
+        {
+            _error = "Cannot wrap this formula: " + error;
+            return;
+        }
+        RequestChange($"Wrap formula for {field.TargetPath}? Before: {XmlFormula.Format(expression)}. After: {XmlFormula.Format(proposed)}. The condition and ordered operations are kept; this changes the formula's result.", async () =>
+        {
+            field.Expression = proposed;
+            SelectField(field);
+            await WriteAsync();
+        });
+    }
+
+    private void RequestAppendLiteral(XmlFieldMappingViewModel field)
+    {
+        if (_map is not { } map || !map.Fields.Contains(field) || !XmlMappingGraph.CanAppendToField(map, field))
+        {
+            _error = "This formula does not have an available argument for a simple append; the definition is preserved.";
+            return;
+        }
+        var expression = field.Expression!;
+        var literal = InputText(field, "append-literal", string.Empty);
+        var proposed = new XmlValueExpressionViewModel
+        {
+            Kind = expression.Kind, Function = expression.Function, Name = expression.Name, SourcePath = expression.SourcePath, Constant = expression.Constant,
+            Arguments = [.. expression.Arguments, new() { Kind = "Constant", Constant = literal }]
+        };
+        if (XmlFormula.Validate(proposed, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is { } error)
+        {
+            _error = "Cannot append this literal: " + error;
+            return;
+        }
+        RequestChange($"Append literal argument {proposed.Arguments.Count} for {field.TargetPath}? Before: {XmlFormula.Format(expression)}. After: {XmlFormula.Format(proposed)}. This changes the formula's result.", async () =>
+        {
+            field.Expression = proposed;
+            ClearInput(field, "append-literal");
+            SelectField(field);
+            await WriteAsync();
+        });
+    }
+
+    private void RequestSchemaRepeat(XmlSchemaFieldPairViewModel pair)
+    {
+        if (_map is not { } map || !XmlMappingGraph.CanCreateFirstRepeat(map, pair.Source, pair.Target))
+        {
+            _error = "Select supported first repeating records from compatible schemas in an otherwise empty map.";
+            return;
+        }
+        var (namespaces, conflict, _, _, sourcePath, targetPath) = TranslatePair(map, pair);
+        if (conflict || namespaces.Count > 32)
+        {
+            _error = "The selected schema namespaces conflict with this map or exceed 32 prefixes; the definition is preserved.";
+            return;
+        }
+        RequestChange($"Repeat source {sourcePath} into target {targetPath}? Add at least one field inside this repeat before preview or execution. Each source record creates one target record.", async () =>
+        {
+            map.Namespaces = namespaces;
+            map.Version = 2;
+            map.Repeats.Add(new XmlRepeatMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath });
+            await WriteAsync();
+        });
+    }
+
+    private Task AppendFormulaSourceAsync(XmlSchemaFieldPairViewModel pair)
+    {
+        if (_map is not { } map) { _error = "Correct or start the mapping before adding a formula source; the definition is preserved."; return Task.CompletedTask; }
+        var source = pair.Source;
+        var target = pair.Target;
+        if (!source.Field.Scalar || source.Field.Repeating || source.Field.UnsupportedReason is not null || source.Field.Path == source.Root.Path
+            || !target.Field.Scalar || target.Field.Repeating || target.Field.UnsupportedReason is not null || target.Field.Path == target.Root.Path)
+        {
+            _error = "Adding a formula source requires supported scalar fields below their roots; repetitions and unsupported shapes cannot be linked here.";
+            return Task.CompletedTask;
+        }
+        var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
+        if (conflict || namespaces.Count > 32 || XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces)
+            || (map.SourceRoot is not null && XmlMappingGraph.Key("/" + map.SourceRoot, namespaces) != XmlMappingGraph.Key(sourceRoot, namespaces)))
+        {
+            _error = "The selected schema root or namespace prefixes conflict with this map or exceed 32 prefixes; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var targetKey = XmlMappingGraph.Key(targetPath, namespaces);
+        var matches = map.Fields.Where(field => XmlMappingGraph.Key(field.TargetPath, namespaces) == targetKey).ToArray();
+        if (matches.Length != 1 || map.Fields.Any(field => !matches.Contains(field) && XmlMappingGraph.Key(field.TargetPath, namespaces) is var other
+            && (other.StartsWith(targetKey + "/", StringComparison.Ordinal) || targetKey.StartsWith(other + "/", StringComparison.Ordinal))))
+        {
+            _error = "Select exactly one formula target without duplicate or overlapping connections; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var field = matches[0];
+        if (!XmlMappingGraph.CanAppendToField(map, field))
+        {
+            _error = "This formula does not have a valid binding and available argument for a simple append. Edit its formula explicitly instead; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var expression = field.Expression!;
+        var sourceKey = XmlMappingGraph.Key(sourcePath, namespaces);
+        var alreadyUsed = XmlFormula.SourcePaths(expression).Any(path => XmlMappingGraph.Key(path, namespaces) == sourceKey);
+        if (!XmlMappingGraph.SourceFitsTargetRepeatScope(map, sourcePath, field.TargetPath, namespaces))
+        {
+            _error = "The selected source is in a repeating-record scope that does not contain this target, or uses different prefixes from that repeat. Reconcile repeat paths first; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var proposed = new XmlValueExpressionViewModel
+        {
+            Kind = expression.Kind, Function = expression.Function, Name = expression.Name, SourcePath = expression.SourcePath, Constant = expression.Constant,
+            Arguments = [.. expression.Arguments, new() { Kind = "Source", SourcePath = sourcePath }]
+        };
+        if (XmlFormula.Validate(proposed, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is { } error)
+        {
+            _error = "Cannot append this source: " + error;
+            return Task.CompletedTask;
+        }
+        var duplicateNotice = alreadyUsed ? " This source is already used by the formula and will be read again." : string.Empty;
+        RequestChange($"Append source {sourcePath} as argument {proposed.Arguments.Count} to {expression.Function} for target {field.TargetPath}? Before: {XmlFormula.Format(expression)}. After: {XmlFormula.Format(proposed)}. Existing arguments, condition, operations and policies are kept; this changes the formula's result.{duplicateNotice} A missing formula source reads as empty text.", async () =>
+        {
+            map.Namespaces = namespaces;
+            field.Expression = proposed;
+            SelectField(field);
+            await WriteAsync();
+            _visual?.AcceptManualPair(pair);
+        });
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Reviews, then replaces only the source binding of the one plain-field mapping occupying the selected target. The change goes through the confirmation and undo history paths.</summary>
+    private Task ReplaceSchemaSourceAsync(XmlSchemaFieldPairViewModel pair)
+    {
+        var source = pair.Source;
+        var target = pair.Target;
+        if (_map is null) { _error = "Correct or start the mapping before replacing a source; the definition is preserved."; return Task.CompletedTask; }
+        var map = _map;
+        if (!source.Field.Scalar || source.Field.Repeating || source.Field.UnsupportedReason is not null
+            || !target.Field.Scalar || target.Field.Repeating || target.Field.UnsupportedReason is not null
+            || target.Field.Path == target.Root.Path || source.Field.Path == source.Root.Path)
+        {
+            _error = "Replacement needs a supported scalar source and an occupied scalar target below its root. Records, repetitions and unsupported schema shapes are not replaced here.";
+            return Task.CompletedTask;
+        }
+        var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
+        if (conflict || namespaces.Count > 32 || XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces)
+            || (map.SourceRoot is not null && XmlMappingGraph.Key("/" + map.SourceRoot, namespaces) != XmlMappingGraph.Key(sourceRoot, namespaces)))
+        {
+            _error = "The selected schema root or namespace prefixes conflict with this map or exceed 32 prefixes; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var targetKey = XmlMappingGraph.Key(targetPath, namespaces);
+        var exact = map.Fields.Where(field => XmlMappingGraph.Key(field.TargetPath, namespaces) == targetKey).ToArray();
+        if (exact.Length != 1
+            || map.Fields.Any(field => !ReferenceEquals(field, exact[0]) && XmlMappingGraph.Key(field.TargetPath, namespaces) is var other
+                && (other.StartsWith(targetKey + "/", StringComparison.Ordinal) || targetKey.StartsWith(other + "/", StringComparison.Ordinal))))
+        {
+            _error = exact.Length == 0 ? "The selected target has no existing connection to replace; use Connect fields instead."
+                : "The selected target has duplicate or overlapping connections; resolve them before replacing a source.";
+            return Task.CompletedTask;
+        }
+        var field = exact[0];
+        if (field.Expression is not null || field.Constant is not null || field.Condition is not null)
+        {
+            _error = "Only plain source-field connections can be replaced here. Formula and constant bindings keep their conditions and semantics; edit them in field settings.";
+            return Task.CompletedTask;
+        }
+        var newKey = XmlMappingGraph.Key(sourcePath, namespaces);
+        if (XmlMappingGraph.Key(field.SourcePath, namespaces) == newKey)
+        {
+            _error = "That target already reads from the selected source; nothing to replace.";
+            return Task.CompletedTask;
+        }
+        bool Within(string path, string scope) => path == scope || path.StartsWith(scope + "/", StringComparison.Ordinal);
+        var oldKey = XmlMappingGraph.Key(field.SourcePath, namespaces);
+        if (map.Repeats.Any(repeat => Within(oldKey, XmlMappingGraph.Key(repeat.SourcePath, namespaces)) != Within(newKey, XmlMappingGraph.Key(repeat.SourcePath, namespaces))))
+        {
+            _error = "The new source is in a different repeating-record scope than the current one, which would change which records feed this target. Edit the repeat scopes first; the definition is preserved.";
+            return Task.CompletedTask;
+        }
+        var kept = $"Keeps target {field.TargetPath}, {field.Operations.Count} string operation(s), missing-source behavior {field.MissingValueBehavior}{(field.FirstOccurrence ? ", first-occurrence" : string.Empty)}.";
+        var warning = !source.Field.Required && field.MissingValueBehavior == "Error" ? " The new source is optional but this target still fails when it is missing; review the policy afterwards." : string.Empty;
+        RequestChange($"Replace source {field.SourcePath} with {sourcePath} for target {field.TargetPath}? {kept}{warning}", async () =>
+        {
+            map.Namespaces = namespaces;
+            field.SourcePath = sourcePath;
+            SelectField(field);
+            await WriteAsync();
+            _visual?.AcceptManualPair(pair);
+        });
+        return Task.CompletedTask;
+    }
+
+    private async Task AddSchemaFieldAsync(XmlSchemaFieldPairViewModel pair)
+    {
+        var source = pair.Source;
+        var target = pair.Target;
+        var scoped = _map is not null && XmlMappingGraph.CanConnectWithinRepeats(_map, source, target);
+        if (!source.Field.Scalar || source.Field.Repeating && !scoped || source.Field.UnsupportedReason is not null
+            || !target.Field.Scalar || target.Field.Repeating && !scoped || target.Field.UnsupportedReason is not null
+            || target.Field.Path == target.Root.Path)
+        {
+            _error = "Select scalar fields outside repeats or within matching configured repeat scopes. Independently repeating records and unsupported schema shapes require explicit handling.";
+            return;
+        }
+        if (_map is null && !string.IsNullOrWhiteSpace(Value))
+        {
+            _error = "Correct the existing definition before adding fields; it has been preserved.";
+            return;
+        }
+        var map = _map ?? new XmlMappingViewModel();
+        if (map.Fields.Count >= 512) { _error = "Each mapping supports at most 512 fields."; return; }
+        var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
         if (conflict || namespaces.Count > 32 || (map.Fields.Count > 0 && XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces))
             || (map.SourceRoot is not null && XmlMappingGraph.Key("/" + map.SourceRoot, namespaces) != XmlMappingGraph.Key(sourceRoot, namespaces)))
         {
             _error = "The selected schema root or namespace prefixes conflict with this map or exceed 32 prefixes. Use a new mapping node or reconcile the existing names first; the definition is preserved.";
+            return;
+        }
+        if (scoped && !XmlMappingGraph.SourceFitsTargetRepeatScope(map, sourcePath, targetPath, namespaces))
+        {
+            _error = "The selected source uses a different repeat scope or prefix from its configured repeat; reconcile the paths first.";
             return;
         }
         var targetKey = XmlMappingGraph.Key(targetPath, namespaces);
@@ -485,6 +957,7 @@
         map.Fields.Add(added);
         SelectField(added);
         await WriteAsync();
+        _visual?.AcceptManualPair(pair);
     }
 
     private async Task PreviewAsync()

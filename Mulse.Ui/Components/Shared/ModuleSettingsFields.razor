@@ -1,12 +1,19 @@
 @if (Descriptor is not null)
 {
     <p class="field-hint">@Descriptor.Description</p>
-    @foreach (var setting in Descriptor.Settings.Where(setting => !ExcludedKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase)))
+    var unifiedMap = (Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) || Descriptor.Id.Equals("xslt-render", StringComparison.OrdinalIgnoreCase))
+        && !ExcludedKeys.Any(key => XmlMapEditor.OwnsSetting(Descriptor.Id, key));
+    @if (unifiedMap)
+    {
+        <XmlMapEditor Module="@Descriptor.Id" Settings="Settings" References="References" Changed="Changed" />
+    }
+    @foreach (var setting in Descriptor.Settings.Where(setting => !ExcludedKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase)
+        && !(unifiedMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))))
     {
         <label class="field-label">@setting.Label @(setting.IsRequired ? "*" : "")</label>
         @if (Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) && setting.Key == "mappingJson")
         {
-            <XmlMappingEditor Value="@Settings.GetValueOrDefault(setting.Key, setting.DefaultValue ?? "")" ValueChanged="value => Set(setting.Key, value)" />
+            <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault(setting.Key, setting.DefaultValue ?? "")" ValueChanged="value => Set(setting.Key, value)" />
         }
         else if (Descriptor.Id.Equals("xml-rules-augment", StringComparison.OrdinalIgnoreCase) && setting.Key == "policyJson")
         {

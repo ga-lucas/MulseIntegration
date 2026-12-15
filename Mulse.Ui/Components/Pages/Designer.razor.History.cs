@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.JSInterop;
 using Mulse.Ui.Models;
 using Mulse.Ui.Services;
@@ -22,6 +23,10 @@ public partial class Designer : IHandleEvent
     private EditHistory<DraftSnapshot>? _history;
     private bool _observerOnly;
     private bool _confirmReload;
+    private string? _pendingNavigation, _allowedNavigation, _navigationAfterCreate;
+    private DraftSnapshot? _allowedNavigationDraft;
+    private readonly PendingMappingInputs _pendingMappingInputs = new();
+    private long _allowedInputRevision;
     private FlowChangeSummary? _saveSummary;
     private object? _migrationJsonSource;
     private string? _migrationJson;
@@ -31,6 +36,7 @@ public partial class Designer : IHandleEvent
     private bool CanRedoEdit => _history is { CanRedo: true } && !_isSaving && !_isLoading;
 
     private bool HasUnsavedChanges => _history?.IsDirty == true;
+    private bool HasUnsavedWork => HasUnsavedChanges || _pendingMappingInputs.HasEntries;
 
     private string UndoTitle => _history is { CanUndo: true } history ? $"Undo the last change ({history.UndoCount} available). Ctrl+Z" : "Nothing to undo";
 
@@ -169,7 +175,7 @@ public partial class Designer : IHandleEvent
     {
         if (!IsExistingFlow || _isSaving || _isLoading) return;
         RecordChange();
-        if (HasUnsavedChanges)
+        if (HasUnsavedWork)
         {
             _confirmReload = true;
             return;
@@ -179,6 +185,38 @@ public partial class Designer : IHandleEvent
     }
 
     private void CancelReload() => _confirmReload = false;
+
+    private Task BeforeInternalNavigationAsync(LocationChangingContext context)
+    {
+        var createdFlowRedirect = _navigationAfterCreate == context.TargetLocation;
+        _navigationAfterCreate = null;
+        if (createdFlowRedirect) return Task.CompletedTask;
+        RecordChange();
+        var approved = _allowedNavigation == context.TargetLocation && ReferenceEquals(_allowedNavigationDraft, _history?.Current)
+            && _allowedInputRevision == _pendingMappingInputs.Revision;
+        _allowedNavigation = null;
+        _allowedNavigationDraft = null;
+        if (!approved && HasUnsavedWork)
+        {
+            context.PreventNavigation();
+            _pendingNavigation = context.TargetLocation;
+        }
+        return Task.CompletedTask;
+    }
+
+    private void CancelLeave() => _pendingNavigation = null;
+
+    private void ConfirmLeave()
+    {
+        var target = _pendingNavigation;
+        _pendingNavigation = null;
+        if (target is null) return;
+        RecordChange();
+        _allowedNavigation = target;
+        _allowedNavigationDraft = _history?.Current;
+        _allowedInputRevision = _pendingMappingInputs.Revision;
+        Navigation.NavigateTo(target);
+    }
 
     /// <summary>Discards the draft and its history and loads the flow as it is saved on the server. A failed load keeps the draft.</summary>
     private async Task ReloadSavedAsync()
@@ -190,6 +228,7 @@ public partial class Designer : IHandleEvent
         {
             var flow = await ApiClient.GetFlowAsync(FlowId!, CancellationToken.None);
             BuildFromFlow(flow);
+            _pendingMappingInputs.Clear();
             _seedSource = SeedSource.ExistingFlow;
             UpdateUnresolvedConfigCount();
             ResetHistory();

@@ -1,0 +1,18 @@
+<OdxMappingInventory ProgramJson='@(Settings.GetValueOrDefault("programJson", ""))' OpenChoiceRequested="OpenChoice" />
+@if (_navigationMessage is not null) { <p role="status">@_navigationMessage</p> }
+<RenderDispatchEditor @ref="_choices" Settings="Settings" Modules="Modules" References="References" OdxMode="true" />
+<OdxSendEditor Settings="Settings" Modules="Modules" References="References" MappingOnly="true" />
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    private RenderDispatchEditor? _choices;
+    private string? _navigationMessage;
+    private void OpenChoice(string identity)
+    {
+        _navigationMessage = _choices?.TryOpenChoice(identity) == true
+            ? $"Opened the configured choice for {identity}. This does not validate or enable the source transform."
+            : $"No unique exact choice for {identity}. Check the configured choices and repair invalid or duplicate entries; source and settings are unchanged.";
+    }
+}

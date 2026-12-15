@@ -59,6 +59,15 @@ public interface IMulseApiClient
 
     Task<XmlMappingPreviewViewModel> PreviewXmlMappingAsync(XmlMappingPreviewRequestViewModel request, CancellationToken cancellationToken);
 
+    Task<XmlMapWorkspaceResponseViewModel> PreviewXmlMapWorkspaceAsync(XmlMapWorkspaceRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support unified mapping preview.");
+
+    Task<XmlMappingCompiledViewModel> CompileXmlMappingAsync(XmlMappingCompileRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support XML mapping compilation.");
+
+    Task<XsltVisualProposalResponseViewModel> AnalyzeXsltVisualProposalAsync(XsltVisualProposalRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support XSLT visual proposals.");
+
     Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support condition preview.");
 

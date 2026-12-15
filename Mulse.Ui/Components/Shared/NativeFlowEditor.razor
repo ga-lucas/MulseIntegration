@@ -2,11 +2,60 @@
 @using System.Text.Json.Serialization
 
 <fieldset class="@(ShowGraph ? "native-visual-editor" : null)">
-    <legend>Native control flow</legend>
-    <p>Build native sequences, branches, loops and named-message operations. Enable durable execution for persisted waits, correlated receives and journaled effects. No ODX source is needed. Transactions are not emulated; ambiguous effects remain held for review, not blindly replayed.</p>
+    <legend>@(MappingOnly ? "Embedded native maps" : "Native control flow")</legend>
+    @if (!MappingOnly)
+    {
+        <p>Build native sequences, branches, loops and named-message operations. Enable durable execution for persisted waits, correlated receives and journaled effects. No ODX source is needed. Transactions are not emulated; ambiguous effects remain held for review, not blindly replayed.</p>
+    }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (!_loadFailed)
     {
+        @if (MappingOnly)
+        {
+            <p class="field-hint">These are the saved native statements, including nested branches. Edit their maps here; change message bindings, selection expressions and control flow in Augment. Only Save flow persists edits. Preview is synthetic single-payload content transformation, not named-input composition or execution approval.</p>
+            @if (_model.RenderChoicesJson is not null)
+            {
+                <h4>Shared native map choices</h4>
+                <p>Selection statements with no local settings use this table. Identity is exact and case-sensitive.</p>
+                <RenderDispatchEditor Settings="_sharedChoices" Modules="Modules" References="References" NativeSelectionMode="true" Changed="SharedChoicesChanged" />
+            }
+            @if (MappingStatements.Count == 0) { <p>No embedded renderer or scalar-transform statements in this native definition.</p> }
+            @foreach (var statement in MappingStatements)
+            {
+                var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && module.Id.Equals(statement.Module, StringComparison.OrdinalIgnoreCase));
+                <fieldset @key="statement.Id">
+                    <legend>@(string.IsNullOrWhiteSpace(statement.Name) ? statement.Kind : statement.Name) (@statement.Id)</legend>
+                    <p>Module: @statement.Module. Ordered named inputs: @(statement.InputMessages is null ? "working batch" : string.Join(", ", statement.InputMessages)). Output message: @(string.IsNullOrEmpty(statement.MessageName) ? "working batch" : statement.MessageName).</p>
+                    @if (OpenStepRequested.HasDelegate)
+                    {
+                        <button type="button" class="secondary-button" @onclick="() => OpenStepRequested.InvokeAsync(statement.Id)">Edit this native statement in Augment</button>
+                    }
+                    @if (statement.Kind == "InvokeTransform")
+                    {
+                        <p>This is a pure scalar UDF, not an XML map. Its arguments and result variable remain in Augment; no arbitrary transform is invoked here.</p>
+                    }
+                    else if (statement.SelectionExpression is not null && statement.Settings.Count == 0)
+                    {
+                        <p>This statement selects from shared native map choices above. The selection expression is not evaluated here.</p>
+                    }
+                    else if (statement.Module is "render-dispatch" or "map-dispatch-augment")
+                    {
+                        <RenderDispatchEditor Settings="statement.Settings" Modules="Modules" References="References" NativeSelectionMode="@(statement.SelectionExpression is not null)" SettingsModule="@statement.Module" Changed="Persist" />
+                    }
+                    else if (statement.Module == "render-pipeline")
+                    {
+                        <RenderPipelineEditor Owner="statement.Settings" Value='@(statement.Settings.GetValueOrDefault("stagesJson", "[]"))' ValueChanged='value => SetMapSetting(statement, "stagesJson", value)' Modules="Modules" References="References" />
+                    }
+                    else
+                    {
+                        @if (descriptor is null) { <p role="alert">This renderer is not loaded. Its settings are preserved; return to Augment to configure it.</p> }
+                        <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" References="References" Changed="Persist" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
+                    }
+                </fieldset>
+            }
+        }
+        else
+        {
         <details class="native-execution-options" open="@(!ShowGraph)">
         <summary>Execution and message settings</summary>
         <label class="field-label"><input type="checkbox" @bind="_model.Durable" @bind:after="Persist" /> Durable execution</label>
@@ -86,6 +135,7 @@
         }
         <NativeFlowExplainPanel Value="@Value" />
         <NativeFlowTestEditor Value="@Value" Nodes="_model.Nodes" />
+        }
     }
     <details><summary>Advanced native definition JSON</summary>
         <textarea class="mapping-input" aria-label="Native control-flow JSON" value="@Value" @onchange="ReplaceJson"></textarea>
@@ -98,6 +148,12 @@
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool ShowGraph { get; set; }
+    [Parameter] public bool MappingOnly { get; set; }
+    [Parameter] public string? FocusedNodeId { get; set; }
+    [Parameter] public EventCallback<string> OpenStepRequested { get; set; }
+    private string? _focusedNodeId;
+    private List<NativeFlowNodeViewModel> MappingStatements => AllNodes(_model.Nodes).Where(node => node.Kind is "Render" or "InvokeTransform" || node.Kind == "Augment" && node.Module == "map-dispatch-augment").ToList();
+    private async Task SetMapSetting(NativeFlowNodeViewModel node, string key, string value) { node.Settings[key] = value; await Persist(); }
     private string? _selectedNodeId;
     private string? _removeNodeId;
     private NodeLocation? SelectedLocation => FindNodeLocation(_model.Nodes, _selectedNodeId);
@@ -180,6 +236,11 @@
     }
     protected override void OnParametersSet()
     {
+        if (_focusedNodeId != FocusedNodeId)
+        {
+            _focusedNodeId = FocusedNodeId;
+            if (FocusedNodeId is not null) SelectGraphNode(FocusedNodeId);
+        }
         if (_loaded == Value) return;
         _loaded = Value; _error = null; _loadFailed = false;
         try

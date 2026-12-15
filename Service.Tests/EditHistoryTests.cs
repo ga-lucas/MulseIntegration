@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.Web.HtmlRendering;
 using Microsoft.Extensions.DependencyInjection;
@@ -576,6 +577,105 @@ public sealed class DesignerEditHistoryTests
         });
     }
 
+    [Fact]
+    public async Task Navigation_WithUnsavedChanges_CanBeCancelledWithoutLosingDraft()
+    {
+        await RenderDesigner(async (designer, rendered, _) =>
+        {
+            await Raise(designer, () => Set(designer, "_flowName", "Draft"));
+            var context = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", context)!);
+            Assert.True(NavigationPrevented(context));
+            Assert.Contains("Discard and leave", rendered.ToHtmlString());
+            await Raise(designer, () => Invoke(designer, "CancelLeave"));
+            Assert.DoesNotContain("Discard and leave", rendered.ToHtmlString());
+            Assert.Equal("Draft", Get(designer, "_flowName"));
+        });
+    }
+
+    [Fact]
+    public async Task PendingMappingInput_BlocksSaveAndNavigationUntilExplicitlyDiscarded()
+    {
+        await RenderDesigner(async (designer, rendered, handler) =>
+        {
+            var inputs = (PendingMappingInputs)Get(designer, "_pendingMappingInputs")!;
+            var key = new object();
+            inputs.Set(key, "Formula for Amount", "StringConcat(");
+            await Raise(designer, () => (Task)Invoke(designer, "SaveAsync")!);
+            Assert.Equal(0, handler.Mutations);
+            Assert.Contains("unapplied mapping text", (string)Get(designer, "_errorMessage")!, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("StringConcat(", rendered.ToHtmlString());
+            var context = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", context)!);
+            Assert.True(NavigationPrevented(context));
+            await Raise(designer, () => Invoke(designer, "CancelLeave"));
+            inputs.Remove(key);
+            var afterDiscard = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", afterDiscard)!);
+            Assert.False(NavigationPrevented(afterDiscard));
+        });
+    }
+
+    [Fact]
+    public async Task Reload_WithPendingInput_ConfirmsAndFailedReloadKeepsRecoveryText()
+    {
+        await RenderDesigner(async (designer, rendered, handler) =>
+        {
+            var inputs = (PendingMappingInputs)Get(designer, "_pendingMappingInputs")!;
+            inputs.Set(new object(), "Formula for Amount", "StringConcat(");
+            await Raise(designer, () => (Task)Invoke(designer, "RequestReloadAsync")!);
+            Assert.Contains("Discard and reload", rendered.ToHtmlString());
+            handler.FailFlowReads = true;
+            await Raise(designer, () => (Task)Invoke(designer, "ReloadSavedAsync")!);
+            Assert.Equal("StringConcat(", Assert.Single(inputs.Entries).Text);
+            Assert.Contains("Your draft was kept", (string)Get(designer, "_errorMessage")!);
+            handler.FailFlowReads = false;
+            await Raise(designer, () => (Task)Invoke(designer, "RequestReloadAsync")!);
+            await Raise(designer, () => (Task)Invoke(designer, "ReloadSavedAsync")!);
+            Assert.False(inputs.HasEntries);
+        });
+    }
+
+    [Fact]
+    public async Task Navigation_ApprovalIsScopedToReviewedDraftAndDestination()
+    {
+        await RenderDesigner(async (designer, _, _) =>
+        {
+            await Raise(designer, () => Set(designer, "_flowName", "Draft"));
+            var first = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", first)!);
+            await Raise(designer, () => Invoke(designer, "ConfirmLeave"));
+            var approved = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", approved)!);
+            Assert.False(NavigationPrevented(approved));
+
+            var again = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", again)!);
+            Assert.True(NavigationPrevented(again));
+            await Raise(designer, () => Invoke(designer, "ConfirmLeave"));
+            await Raise(designer, () => Set(designer, "_flowName", "Newer draft"));
+            var stale = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", stale)!);
+            Assert.True(NavigationPrevented(stale));
+            await Raise(designer, () => Invoke(designer, "ConfirmLeave"));
+            var inputs = (PendingMappingInputs)Get(designer, "_pendingMappingInputs")!;
+            inputs.Set(new object(), "Formula", "StringConcat(");
+            var newerInput = LocationChange("http://localhost/flows");
+            await Raise(designer, () => (Task)Invoke(designer, "BeforeInternalNavigationAsync", newerInput)!);
+            Assert.True(NavigationPrevented(newerInput));
+        });
+    }
+
+    private static LocationChangingContext LocationChange(string target)
+    {
+        var context = (LocationChangingContext)System.Activator.CreateInstance(typeof(LocationChangingContext), nonPublic: true)!;
+        typeof(LocationChangingContext).GetProperty(nameof(LocationChangingContext.TargetLocation))!.SetValue(context, target);
+        return context;
+    }
+
+    private static bool NavigationPrevented(LocationChangingContext context)
+        => (bool)typeof(LocationChangingContext).GetProperty("DidPreventNavigation", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(context)!;
+
     private static Task Raise(Designer designer, Action change, object? argument = null)
         => new EventCallback(designer, change).InvokeAsync(argument);
 
@@ -634,6 +734,8 @@ public sealed class DesignerEditHistoryTests
     private sealed class TestNavigationManager : NavigationManager
     {
         public TestNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+        protected override void NavigateToCore(string uri, bool forceLoad) { }
     }
 
     private sealed class StaticRenderJsRuntime : Microsoft.JSInterop.IJSRuntime

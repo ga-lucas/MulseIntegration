@@ -1,0 +1,265 @@
+@using System.Text.Json
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<details class="xslt-visual-proposal" aria-busy="@(_busy ? "true" : "false")">
+    <summary>Analyze XSLT / visual edit proposal</summary>
+    <p class="field-hint">Limited round-trip: a source-backed output/control outline with editable fields in context, not a native mapping graph. Supports one template matching / or /QName, literal elements/attributes/text, simple value paths, for-each and simple if/choose conditions. Unsupported logic makes the entire outline read-only; nothing is dropped.</p>
+    <p class="field-hint">Inline XSLT stays authoritative. This does not read paths/references, convert to native mapping JSON, add/remove/reorder nodes, or change renderer identity. Review the original/proposed source and compare synthetic output before applying. Serialization may normalize quotes, entities or declaration formatting. No-op proposals preserve source exactly.</p>
+    <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeAsync">Analyze inline XSLT</button>
+    @if (_busy) { <p role="status">Working on this synthetic proposal; the saved map is unchanged.</p> }
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_status is not null) { <p role="status">@_status</p> }
+    @if (Inputs.HasEntries && SharedInputs is null)
+    {
+        <details open>
+            <summary>Unapplied XSLT visual input</summary>
+            @foreach (var entry in Inputs.Entries.ToArray())
+            {
+                <div @key="entry.Key">
+                    <label class="field-label">@entry.Description</label>
+                    <textarea class="mapping-input" aria-label="@($"Unapplied {entry.Description}")" readonly>@entry.Text</textarea>
+                    <button type="button" @onclick="() => Inputs.Remove(entry.Key)">Discard this unapplied text</button>
+                </div>
+            }
+        </details>
+    }
+    @if (_analysis is { } analysis)
+    {
+        <p role="status">Visual subset: @analysis.Classification</p>
+        @foreach (var diagnostic in analysis.Diagnostics) { <p>@diagnostic</p> }
+        <details open>
+            <summary>Source-backed output / control outline</summary>
+            <ul class="xslt-outline" aria-label="XSLT visual outline">
+                @for (var index = 0; index < analysis.Outline.Count; index++)
+                {
+                    var node = analysis.Outline[index];
+                    var nodeIndex = index;
+                    <li class="xslt-outline-node" style="--outline-depth: @Math.Min(node.Depth, 8)">
+                        <span>Level @node.Depth, line @node.Line: <strong>@node.Label</strong></span>
+                        @if (analysis.Classification == "FullySupported")
+                        {
+                            @foreach (var field in _fieldsByNode.GetValueOrDefault(nodeIndex) ?? [])
+                            {
+                                <label class="field-label" @key="field.Id">Line @field.Line: @field.Label
+                                    <textarea class="mapping-input" rows="2" spellcheck="false" aria-label="@($"XSLT visual field {field.Id}: {field.Label}")" value="@_values.GetValueOrDefault(field.Id, field.Value)" @oninput="e => Edit(field.Id, e.Value?.ToString() ?? string.Empty)"></textarea>
+                                </label>
+                            }
+                        }
+                    </li>
+                }
+            </ul>
+            @if (analysis.Classification == "FullySupported" && analysis.Fields.Any(field => field.NodeIndex < 0 || field.NodeIndex >= analysis.Outline.Count))
+            {
+                <p>These fields could not be associated with an outline node by the server; they remain editable below.</p>
+                @foreach (var field in analysis.Fields.Where(field => field.NodeIndex < 0 || field.NodeIndex >= analysis.Outline.Count))
+                {
+                    <label class="field-label" @key="field.Id">Line @field.Line: @field.Label
+                        <textarea class="mapping-input" rows="2" spellcheck="false" aria-label="@($"XSLT visual field {field.Id}: {field.Label}")" value="@_values.GetValueOrDefault(field.Id, field.Value)" @oninput="e => Edit(field.Id, e.Value?.ToString() ?? string.Empty)"></textarea>
+                    </label>
+                }
+            }
+        </details>
+        @if (analysis.Classification == "FullySupported")
+        {
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildProposalAsync">Build proposed XSLT</button>
+        }
+    }
+    @if (_proposed is not null)
+    {
+        <h4>Review source changes</h4>
+        <p>Changed visual fields: @_changedFields. Full source comparison below includes any serialization changes.</p>
+        @if (_proposed == _original) { <p role="status">No source changes proposed. The original source is preserved exactly; nothing needs applying.</p> }
+        <ul aria-label="Changed XSLT fields">
+            @foreach (var field in (_analysis?.Fields ?? []).Where(field => _values[field.Id] != field.Value))
+            {
+                <li>Line @field.Line: @field.Label. Before: <code>@field.Value</code> After: <code>@_values[field.Id]</code></li>
+            }
+        </ul>
+        <details><summary>Original XSLT</summary><pre tabindex="0" role="region" aria-label="Original XSLT source">@_original</pre></details>
+        <details open><summary>Proposed XSLT (not applied)</summary><pre tabindex="0" role="region" aria-label="Proposed XSLT source">@_proposed</pre></details>
+        <label class="field-label">Shared synthetic XML input (not saved)
+            <textarea class="sample-textarea" spellcheck="false" aria-label="XSLT proposal comparison input" value="@_sample" @oninput="e => { _sample = e.Value?.ToString() ?? string.Empty; ClearComparison(); }"></textarea>
+        </label>
+        <button type="button" class="secondary-button" disabled="@_busy" @onclick="CompareAsync">Compare original and proposed output</button>
+        @if (_before is not null && _after is not null)
+        {
+            <p role="status">@(_before == _after ? "Outputs match exactly for this sample." : "Outputs differ for this sample. Review the intentional behavior change before applying.") Matching fixtures are evidence, not proof of equivalence.</p>
+            <details><summary>Original sample output</summary><pre tabindex="0" role="region" aria-label="Original sample output">@_before</pre></details>
+            <details open><summary>Proposed sample output</summary><pre tabindex="0" role="region" aria-label="Proposed sample output">@_after</pre></details>
+            <label class="field-label"><input type="checkbox" @bind="_approved" /> I reviewed the source changes and synthetic output, including any behavior differences.</label>
+            <button type="button" class="run-button" disabled="@(_busy || !_approved || _proposed == _original)" @onclick="ApplyAsync">Apply proposed XSLT to this map</button>
+        }
+    }
+    @if (_undo is not null)
+    {
+        <button type="button" class="secondary-button" disabled="@_busy" @onclick="UndoAsync">Undo last visual XSLT apply</button>
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
+    private PendingMappingInputs? _subscribedInputs;
+    private readonly CancellationTokenSource _lifetime = new();
+    private XsltVisualProposalResponseViewModel? _analysis;
+    private readonly Dictionary<string, string> _values = [];
+    private readonly Dictionary<int, List<XsltVisualFieldViewModel>> _fieldsByNode = [];
+    private readonly Dictionary<string, object> _inputKeys = [];
+    private Dictionary<string, string>? _ownerSettings;
+    private string _snapshot = "", _original = "", _sample = "";
+    private string? _proposed, _before, _after, _error, _status, _undo, _undoSnapshot;
+    private int _revision, _changedFields;
+    private bool _busy, _approved;
+    private string Snapshot() => JsonSerializer.Serialize(Settings);
+    protected override void OnInitialized()
+    {
+        _subscribedInputs = Inputs;
+        _subscribedInputs.Changed += InputsChanged;
+    }
+    private void InputsChanged()
+    {
+        if (_analysis is not null)
+        {
+            foreach (var field in _analysis.Fields)
+                if (_inputKeys.TryGetValue(field.Id, out var key) && Inputs.Get(key) is null && _values.GetValueOrDefault(field.Id) != field.Value)
+                {
+                    _values[field.Id] = field.Value;
+                    _proposed = null;
+                    ClearComparison();
+                }
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_ownerSettings, Settings) && _snapshot == Snapshot()) return;
+        _ownerSettings = Settings;
+        _snapshot = Snapshot();
+        Reset();
+        _undo = _undoSnapshot = null;
+        _status = null;
+    }
+    private void Reset()
+    {
+        _analysis = null;
+        _values.Clear();
+        _fieldsByNode.Clear();
+        _inputKeys.Clear();
+        _proposed = null;
+        ClearComparison();
+    }
+    private void ClearComparison() { _before = _after = _error = null; _approved = false; _revision++; }
+    private void Edit(string id, string value)
+    {
+        var field = _analysis?.Fields.FirstOrDefault(field => field.Id == id);
+        if (field is null) return;
+        if (!_inputKeys.TryGetValue(id, out var key)) _inputKeys[id] = key = new object();
+        _values[id] = value;
+        _proposed = null;
+        ClearComparison();
+        if (value == field.Value) Inputs.Remove(key);
+        else Inputs.Set(key, $"XSLT visual field at line {field.Line}: {field.Label}", value);
+    }
+    private bool Current(int revision, string snapshot) => revision == _revision && ReferenceEquals(_ownerSettings, Settings) && snapshot == Snapshot();
+    private async Task AnalyzeAsync()
+    {
+        Reset();
+        _status = null;
+        _original = Settings.GetValueOrDefault("xsltText", "");
+        var snapshot = Snapshot();
+        var revision = _revision;
+        _busy = true;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
+                throw new InvalidOperationException("Visual proposals do not read Service paths. Use a separate inline map copy; the saved path is unchanged.");
+            var result = await ApiClient.AnalyzeXsltVisualProposalAsync(new(_original), _lifetime.Token);
+            if (Current(revision, snapshot))
+            {
+                _analysis = result;
+                foreach (var field in result.Fields)
+                {
+                    _values[field.Id] = field.Value;
+                    if (!_fieldsByNode.TryGetValue(field.NodeIndex, out var fields)) _fieldsByNode[field.NodeIndex] = fields = [];
+                    fields.Add(field);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to analyze XSLT: " + exception.Message; }
+        finally { _busy = false; }
+    }
+    private async Task BuildProposalAsync()
+    {
+        _proposed = null;
+        ClearComparison();
+        var snapshot = Snapshot();
+        var revision = _revision;
+        _busy = true;
+        try
+        {
+            if (_analysis?.Classification != "FullySupported" || Settings.GetValueOrDefault("xsltText", "") != _original)
+                throw new InvalidOperationException("Analyze the current supported stylesheet before proposing edits.");
+            var edits = _analysis.Fields.Where(field => _values[field.Id] != field.Value).Select(field => new XsltVisualEditViewModel(field.Id, _values[field.Id])).ToArray();
+            var result = await ApiClient.AnalyzeXsltVisualProposalAsync(new(_original, edits), _lifetime.Token);
+            if (Current(revision, snapshot)) { _proposed = result.ProposedXslt; _changedFields = edits.Length; }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to build proposal; saved XSLT is unchanged: " + exception.Message; }
+        finally { _busy = false; }
+    }
+    private async Task CompareAsync()
+    {
+        ClearComparison();
+        var revision = _revision;
+        var snapshot = Snapshot();
+        _busy = true;
+        try
+        {
+            if (_proposed is null) throw new InvalidOperationException("Build a proposal first.");
+            var beforeSettings = new Dictionary<string, string>(Settings) { ["xsltText"] = _original };
+            var afterSettings = new Dictionary<string, string>(Settings) { ["xsltText"] = _proposed };
+            var sample = _sample;
+            var before = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", beforeSettings, sample), _lifetime.Token);
+            if (!Current(revision, snapshot)) return;
+            var after = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", afterSettings, sample), _lifetime.Token);
+            if (Current(revision, snapshot)) { _before = before.OutputXml; _after = after.OutputXml; }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to compare; proposal cannot be applied: " + exception.Message; }
+        finally { _busy = false; }
+    }
+    private async Task ApplyAsync()
+    {
+        if (_busy || !_approved || _before is null || _after is null || _proposed is null || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
+        { _error = "The map or review changed. Analyze, compare and confirm the current proposal before applying."; return; }
+        _undo = _original;
+        Settings["xsltText"] = _proposed;
+        foreach (var key in _inputKeys.Values) Inputs.Remove(key);
+        _snapshot = _undoSnapshot = Snapshot();
+        Reset();
+        _status = "Applied to this editor draft only; save the flow to persist. Renderer, parameters and other settings are unchanged.";
+        await Changed.InvokeAsync();
+    }
+    private async Task UndoAsync()
+    {
+        if (_busy || _undo is null || !ReferenceEquals(_ownerSettings, Settings) || _undoSnapshot != Snapshot()) { _error = "The map changed after apply; undo is blocked to protect newer edits."; return; }
+        Settings["xsltText"] = _undo;
+        _snapshot = Snapshot();
+        _undo = _undoSnapshot = null;
+        Reset();
+        _status = "Restored the original stylesheet in this draft; save the flow to persist.";
+        await Changed.InvokeAsync();
+    }
+    public void Dispose()
+    {
+        if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged;
+        _revision++;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

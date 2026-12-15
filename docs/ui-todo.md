@@ -105,9 +105,17 @@ Design decisions:
 
 ## Unified mapping and map selection
 
-Provide one coherent mapping experience where a user can specify XSLT or visually create and edit the same map, including maps used as choices in dynamic map selection. Avoid requiring users to discover separate, disconnected editors for those workflows.
+**Status:** The Mapping workspace supports native visual maps, XSLT, selections, pipelines and embedded maps. Schema browsing, synthetic previews, draft recovery and scoped undo/redo are available for supported workflows.
 
-- [ ] Design a unified Mapping workspace that exposes standalone maps and map-selection choices, with navigation between a choice and its map.
-- [ ] Define how the XSLT and visual representations stay synchronized and persist as the same map. Determine the supported XSLT subset and whether conversion or round-tripping is feasible; do not imply arbitrary XSLT can be represented visually without verification.
-- [ ] Preserve the original XSLT and surface unsupported constructs or conversion errors explicitly. Never silently discard logic or overwrite a map when switching editing modes.
-- [ ] Preview and test both representations against the same synthetic inputs and expected outputs, including selection behavior, existing flows, save/reload, and unsupported XSLT. Make clear that a matching preview does not establish production equivalence.
+Native mapping JSON remains authoritative; handwritten XSLT remains source-authoritative. Limited XSLT visual edits require source review, synthetic comparison and explicit application; unsupported stylesheets remain read-only. Fixture matches do not prove equivalence, and preview limits are cooperative rather than a sandbox. See [Feature reference](feature-reference.md) for details.
+
+### Potential work
+
+- [ ] Continue editing safeguards for remaining inputs and destructive actions. XML and parsed-data drafts, typed values and custom-function creation text have session recovery; raw JSON replacement and configured value removal require review.
+- [ ] Expand direct visual editing of repeat and condition structure, policies and transformation chains. An initial schema-based repeat and a selected field's parent condition can be added after review; scalar links work within matching repeats, operation nodes support reorder/removal, and formulas support reviewed appends and unary wrappers.
+- [ ] Incrementally expand source-backed XSLT editing, including structure and richer expressions, only where source preservation can be demonstrated and tested. Keep unsupported constructs read-only.
+- [ ] Improve synthetic preview diagnostics, fixture comparison and navigation between mappings and results. Evaluate isolated named-message multi-input preview without inventing runtime parity.
+- [ ] Coordinate stronger preview containment with `flow-isolation-clean`; evaluate include/import assets and newer XSLT engines separately.
+- [ ] Improve accessibility, responsive layout and large-map performance; verify in a real browser with keyboard, screen reader and narrow screens.
+- [ ] Walk through the actual SpaceTrax Billing demo with local-only destinations before enabling real destinations. An isolated synthetic browser check is not a substitute.
+- [ ] Consider runtime/model expansion only after identifying concrete gaps and specifying semantics and preview parity.

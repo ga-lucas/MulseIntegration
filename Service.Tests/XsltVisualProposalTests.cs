@@ -1,0 +1,274 @@
+using System.Xml.Linq;
+using Service.Mapping;
+using Service.Models;
+
+namespace Service.Tests;
+
+public sealed class XsltVisualProposalTests
+{
+    internal const string Billing = """
+        <?xml version='1.0'?>
+        <xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:b='urn:billing' exclude-result-prefixes='b'>
+          <xsl:output method='xml' omit-xml-declaration='yes' indent='no'/>
+          <!-- keep the original mapping context -->
+          <xsl:template match='/b:Billing'><Summary category='demo'><Case><xsl:value-of select='b:Details/b:CaseId'/></Case><Note>A &amp; B</Note></Summary></xsl:template>
+        </xsl:stylesheet>
+        """;
+    internal static XsltVisualProposalResponse Analyze(string source, params XsltVisualEdit[] edits)
+        => XsltVisualProposal.Analyze(new(source, edits), TestContext.Current.CancellationToken);
+    internal static string Preview(string source, string sample)
+        => XmlMapWorkspacePreview.Evaluate(new("xslt-render", new() { ["xsltText"] = source }, sample), TestContext.Current.CancellationToken).OutputXml;
+
+    [Fact]
+    public void NoOp_PreservesExactLexicalSourceAndReturnsLineAwareFields()
+    {
+        var result = Analyze(Billing);
+        Assert.Equal("FullySupported", result.Classification);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(Billing, result.ProposedXslt);
+        Assert.All(result.Outline, node => Assert.True(node.Line > 0));
+        Assert.Contains(result.Outline, node => node.Label == "Output Summary" && node.Depth == 2);
+        Assert.Contains(result.Fields, field => field.Value == "b:Details/b:CaseId");
+        Assert.Equal(Billing, Analyze(Billing, result.Fields.Select(field => new XsltVisualEdit(field.Id, field.Value)).ToArray()).ProposedXslt);
+    }
+
+    [Fact]
+    public void OutlineAssociatesFieldsWithExactNodesEvenWhenAllShareOneLine()
+    {
+        var source = Wrap("<Result category='old'><A><xsl:value-of select='/Input/A'/></A><B><xsl:value-of select='/Input/B'/></B><Note>text</Note></Result>");
+        var result = Analyze(source);
+        var attribute = Assert.Single(result.Fields, field => field.Value == "old");
+        var first = Assert.Single(result.Fields, field => field.Value == "/Input/A");
+        var second = Assert.Single(result.Fields, field => field.Value == "/Input/B");
+        var text = Assert.Single(result.Fields, field => field.Value == "text");
+        Assert.Equal("Output Result", result.Outline[attribute.NodeIndex].Label);
+        Assert.Equal("xsl:value-of", result.Outline[first.NodeIndex].Label);
+        Assert.Equal("xsl:value-of", result.Outline[second.NodeIndex].Label);
+        Assert.NotEqual(first.NodeIndex, second.NodeIndex);
+        Assert.Equal("Output Note", result.Outline[text.NodeIndex].Label);
+        Assert.All(result.Fields, field => Assert.InRange(field.NodeIndex, 0, result.Outline.Count - 1));
+        var proposed = Analyze(source, new XsltVisualEdit(second.Id, "/Input/C")).ProposedXslt!;
+        Assert.Equal("<Result category=\"old\"><A>first</A><B>third</B><Note>text</Note></Result>", Preview(proposed, "<Input><A>first</A><B>second</B><C>third</C></Input>"));
+    }
+
+    [Fact]
+    public void NodeEdits_PreserveNamespacesCommentsWhitespaceAndUnselectedContent()
+    {
+        var result = Analyze(Billing);
+        var field = Assert.Single(result.Fields, field => field.Value == "A & B");
+        var proposed = Analyze(Billing, new XsltVisualEdit(field.Id, "Changed & <literal>")).ProposedXslt!;
+        Assert.Contains("keep the original mapping context", proposed);
+        var expected = XDocument.Parse(Billing, LoadOptions.PreserveWhitespace);
+        expected.Descendants("Note").Single().Value = "Changed & <literal>";
+        var actual = XDocument.Parse(proposed, LoadOptions.PreserveWhitespace);
+        Assert.True(XNode.DeepEquals(expected, actual));
+        Assert.Equal(expected.Declaration!.Version, actual.Declaration!.Version);
+        Assert.Equal(expected.Declaration.Encoding, actual.Declaration.Encoding);
+        Assert.Contains("<Note>Changed &amp; &lt;literal&gt;</Note>", Preview(proposed, "<b:Billing xmlns:b='urn:billing'><b:Details><b:CaseId>42</b:CaseId></b:Details></b:Billing>"));
+    }
+
+    [Theory]
+    [InlineData("<b:Billing xmlns:b='urn:billing'/>", "")]
+    [InlineData("<b:Billing xmlns:b='urn:billing'><b:Details><b:CaseId>first</b:CaseId><b:CaseId>second</b:CaseId></b:Details></b:Billing>", "first")]
+    public void Proposal_UsesOriginalXsltMissingAndRepeatedValueSemantics(string sample, string value)
+    {
+        var fields = Analyze(Billing).Fields;
+        var category = Assert.Single(fields, field => field.Value == "demo");
+        var proposed = Analyze(Billing, new XsltVisualEdit(category.Id, "reviewed")).ProposedXslt!;
+        var originalOutput = XDocument.Parse(Preview(Billing, sample));
+        var proposedOutput = XDocument.Parse(Preview(proposed, sample));
+        Assert.Equal(value, proposedOutput.Root!.Element("Case")!.Value);
+        originalOutput.Root!.SetAttributeValue("category", "reviewed");
+        Assert.True(XNode.DeepEquals(originalOutput, proposedOutput));
+    }
+
+    [Fact]
+    public void SupportedControlFlow_PreservesChooseRepeatsWhitespaceAndOutputDirectives()
+    {
+        var source = Wrap("<Result><xsl:for-each select='/Input/Item'><xsl:if test=\"@enabled = 'yes'\"><xsl:choose><xsl:when test='Value &gt; 2'><xsl:text> high </xsl:text></xsl:when><xsl:otherwise><xsl:value-of select='Value'/></xsl:otherwise></xsl:choose></xsl:if></xsl:for-each></Result>");
+        var result = Analyze(source);
+        Assert.Equal("FullySupported", result.Classification);
+        Assert.Contains(result.Fields, field => field.Label == "Repeat source path");
+        var constant = Assert.Single(result.Fields, field => field.Value == " high ");
+        var proposal = Analyze(source, new XsltVisualEdit(constant.Id, " large ")).ProposedXslt!;
+        Assert.Equal("<Result> large 2</Result>", Preview(proposal, "<Input><Item enabled='yes'><Value>3</Value></Item><Item enabled='yes'><Value>2</Value></Item><Item enabled='no'><Value>7</Value></Item></Input>"));
+    }
+
+    [Theory]
+    [InlineData("<xsl:value-of select='concat(/Input/A, /Input/B)'/>")]
+    [InlineData("<xsl:value-of select='/Input/Item[1]'/>")]
+    [InlineData("<xsl:value-of select='//Item'/>")]
+    [InlineData("<xsl:apply-templates/>")]
+    [InlineData("<xsl:call-template name='other'/>")]
+    [InlineData("<Output attr='{/Input/Value}'/>")]
+    [InlineData("<xsl:copy-of select='.'/>")]
+    public void UnsupportedConstructs_AreReadOnlyNotPartiallyRewritten(string fragment)
+    {
+        var source = Wrap("<Result>keep</Result>" + fragment);
+        var result = Analyze(source);
+        Assert.NotEqual("FullySupported", result.Classification);
+        Assert.NotEmpty(result.Diagnostics);
+        Assert.NotEmpty(result.Outline);
+        Assert.Empty(result.Fields);
+        Assert.Null(result.ProposedXslt);
+        Assert.Contains("read-only", Assert.Throws<ArgumentException>(() => Analyze(source, new XsltVisualEdit("0", "changed"))).Message);
+    }
+
+    [Theory]
+    [InlineData("<xsl:include href='file:///not-read.xslt'/>")]
+    [InlineData("<xsl:import href='https://invalid.example/not-read.xslt'/>")]
+    [InlineData("<xsl:param name='p'/>")]
+    [InlineData("<xsl:template name='other'>other</xsl:template>")]
+    public void ExternalAndMultiTemplateFeatures_LeaveWholeStylesheetSourceOnly(string declaration)
+    {
+        var source = Wrap("<Result>keep</Result>").Replace("<xsl:template", declaration + "<xsl:template", StringComparison.Ordinal);
+        Assert.Null(Analyze(source).ProposedXslt);
+    }
+
+    [Fact]
+    public void Edits_RejectInvalidIdsDuplicatesInvalidXPathAndNewUnsupportedSyntax()
+    {
+        var field = Assert.Single(Analyze(Billing).Fields, field => field.Label == "Source value path");
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit("missing", "value")));
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(field.Id, "b:A"), new XsltVisualEdit(field.Id, "b:B")));
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(field.Id, "bad:Unbound")));
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(field.Id, "document('file.xml')")));
+        var category = Assert.Single(Analyze(Billing).Fields, field => field.Value == "demo");
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(category.Id, "{/Input}")));
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(category.Id, new string('a', 65_537))));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("<broken>")]
+    [InlineData("<!DOCTYPE x [<!ENTITY x SYSTEM 'file:///not-read'>]><x>&x;</x>")]
+    [InlineData("{{secret:unresolved}}")]
+    public void MalformedAndExternalInput_FailsExplicitly(string source) => Assert.Throws<ArgumentException>(() => Analyze(source));
+
+    [Fact]
+    public void LimitsAndCancellation_AreEnforced()
+    {
+        Assert.Throws<ArgumentException>(() => Analyze(new string(' ', 1_000_001)));
+        Assert.Throws<ArgumentException>(() => Analyze(Wrap(string.Concat(Enumerable.Repeat("<A/>", 2048)))));
+        Assert.Throws<ArgumentException>(() => Analyze(Wrap(string.Concat(Enumerable.Repeat("<A>", 64)) + string.Concat(Enumerable.Repeat("</A>", 64)))));
+        Assert.Throws<ArgumentException>(() => Analyze(Wrap(string.Concat(Enumerable.Repeat("<A>text</A>", 513)))));
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, Enumerable.Range(0, 513).Select(i => new XsltVisualEdit(i.ToString(), "x")).ToArray()));
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => XsltVisualProposal.Analyze(new(Billing), cancelled.Token));
+    }
+
+    [Fact]
+    public void AdjacentTextAndAttributeEdits_PreserveUntouchedContentAndExactValues()
+    {
+        var source = Wrap("<Result category='old'><Text>first<![CDATA[middle]]>last</Text><xsl:text> </xsl:text></Result>");
+        var fields = Analyze(source).Fields;
+        var category = Assert.Single(fields, field => field.Value == "old");
+        var middle = Assert.Single(fields, field => field.Value == "middle");
+        var space = Assert.Single(fields, field => field.Value == " ");
+        var proposed = Analyze(source, new XsltVisualEdit(category.Id, "tab\tcr\rline\n"), new XsltVisualEdit(middle.Id, "<new & ]]>\r"), new XsltVisualEdit(space.Id, "")).ProposedXslt!;
+        var document = XDocument.Parse(proposed, LoadOptions.PreserveWhitespace);
+        var result = document.Descendants("Result").Single();
+        Assert.Equal("tab\tcr\rline\n", result.Attribute("category")!.Value);
+        Assert.Equal("first<new & ]]>\rlast", result.Element("Text")!.Value);
+        Assert.Equal("", result.Elements().Single(element => element.Name.LocalName == "text").Value);
+        Assert.Equal("FullySupported", Analyze(proposed).Classification);
+    }
+
+    [Theory]
+    [InlineData(0x0001)]
+    [InlineData(0xD800)]
+    public void InvalidXmlCharactersInEdit_FailWithoutProposal(int codeUnit)
+    {
+        var field = Assert.Single(Analyze(Billing).Fields, field => field.Value == "demo");
+        var value = new string((char)codeUnit, 1);
+        Assert.Throws<ArgumentException>(() => Analyze(Billing, new XsltVisualEdit(field.Id, value)));
+        Assert.Equal(Billing, Analyze(Billing).ProposedXslt);
+    }
+
+    [Fact]
+    public void LongNearMatchXPath_IsExplicitlyReadOnly()
+    {
+        var invalidPath = string.Concat(Enumerable.Repeat("a/", 1000)) + "!";
+        var result = Analyze(Wrap("<Result><xsl:value-of select='" + invalidPath + "'/></Result>"));
+        Assert.NotEqual("FullySupported", result.Classification);
+        Assert.Null(result.ProposedXslt);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Contains("simple namespace-aware path", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("<Text>A&#xD;B</Text>")]
+    [InlineData("<Text><xsl:text>A&#xD;B&#xA;C</xsl:text></Text>")]
+    [InlineData("<Text xml:space='preserve'>  spaced\ntext  </Text>")]
+    [InlineData("<Text data='A&#xD;B&#x9;C&#xA;D'/>")]
+    [InlineData("<Text><![CDATA[raw < & >]]></Text>")]
+    [InlineData("<!-- comment --><?kept context?><p:Text xmlns:p='urn:out'>kept</p:Text>")]
+    public void UnrelatedEdit_PreservesSignificantXmlContent(string body)
+    {
+        var source = Wrap("<Result category='demo'>" + body + "</Result>");
+        var category = Analyze(source).Fields.Single(field => field.Value == "demo");
+        var proposed = Analyze(source, new XsltVisualEdit(category.Id, "reviewed")).ProposedXslt!;
+        var expectedSource = XDocument.Parse(source, LoadOptions.PreserveWhitespace);
+        expectedSource.Descendants("Result").Single().SetAttributeValue("category", "reviewed");
+        Assert.True(XNode.DeepEquals(expectedSource, XDocument.Parse(proposed, LoadOptions.PreserveWhitespace)), proposed);
+        Assert.Equal(Preview(source, "<Input/>").Replace("category=\"demo\"", "category=\"reviewed\"", StringComparison.Ordinal), Preview(proposed, "<Input/>"));
+    }
+
+    [Theory]
+    [InlineData("method='text'", "kept\ntext")]
+    [InlineData("method='html'", "<Result category=\"reviewed\">kept\ntext</Result>")]
+    [InlineData("method='xml' cdata-section-elements='Result'", "<Result category=\"reviewed\"><![CDATA[kept\ntext]]></Result>")]
+    public void UnrelatedEdit_PreservesOutputDirectives(string directive, string expected)
+    {
+        var source = Wrap("<Result category='demo'>kept&#xA;text</Result>").Replace("omit-xml-declaration='yes'", "omit-xml-declaration='yes' " + directive, StringComparison.Ordinal);
+        var category = Analyze(source).Fields.Single(field => field.Value == "demo");
+        var proposed = Analyze(source, new XsltVisualEdit(category.Id, "reviewed")).ProposedXslt!;
+        Assert.Equal(expected.Replace("\n", Environment.NewLine, StringComparison.Ordinal), Preview(proposed, "<Input/>"));
+    }
+
+    [Theory]
+    [InlineData("A\rB")]
+    [InlineData("A]]>B")]
+    public void EditedCdata_RetainsExactRequestedValueAfterReparse(string value)
+    {
+        var source = Wrap("<Result><![CDATA[original]]></Result>");
+        var field = Assert.Single(Analyze(source).Fields);
+        var proposed = Analyze(source, new XsltVisualEdit(field.Id, value)).ProposedXslt!;
+        Assert.Equal(value, XDocument.Parse(proposed).Descendants("Result").Single().Value);
+    }
+
+    [Fact]
+    public void SpaceTraxBillingDemoShape_SupportsRelativeUnqualifiedChildPathsWithoutNativeConversion()
+    {
+        const string source = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:b="http://Shs.SpaceTrax2.Interfaces.Core.Schemas.Services.Billing.CommonBilling" exclude-result-prefixes="b">
+              <xsl:output method="xml" indent="yes" omit-xml-declaration="yes" />
+              <xsl:template match="/b:Billing">
+                <DemoBillingSummary>
+                  <CaseId><xsl:value-of select="Details/CaseId" /></CaseId>
+                  <Group><xsl:value-of select="ConfigurationInfo/GroupID" /></Group>
+                  <RequestedTransport><xsl:value-of select="ConfigurationInfo/TransportType" /></RequestedTransport>
+                  <RequestedTarget><xsl:value-of select="ConfigurationInfo/TargetLocation" /></RequestedTarget>
+                  <Note>Demo only: delivered to a local folder, not this requested target.</Note>
+                </DemoBillingSummary>
+              </xsl:template>
+            </xsl:stylesheet>
+            """;
+        const string sample = "<b:Billing xmlns:b='http://Shs.SpaceTrax2.Interfaces.Core.Schemas.Services.Billing.CommonBilling'><Details><CaseId>synthetic</CaseId></Details><ConfigurationInfo><GroupID>north</GroupID><AlternativeGroup>south</AlternativeGroup><TransportType>synthetic</TransportType><TargetLocation>never-deliver</TargetLocation></ConfigurationInfo></b:Billing>";
+        var result = Analyze(source);
+        Assert.Equal("FullySupported", result.Classification);
+        Assert.Equal(source, result.ProposedXslt);
+        var field = result.Fields.Single(field => field.Value == "ConfigurationInfo/GroupID");
+        var proposed = Analyze(source, new XsltVisualEdit(field.Id, "ConfigurationInfo/AlternativeGroup")).ProposedXslt!;
+        var originalOutput = XDocument.Parse(Preview(source, sample));
+        var proposedOutput = XDocument.Parse(Preview(proposed, sample));
+        Assert.Equal("north", originalOutput.Root!.Element("Group")!.Value);
+        Assert.Equal("south", proposedOutput.Root!.Element("Group")!.Value);
+        originalOutput.Root.Element("Group")!.Value = "south";
+        Assert.True(XNode.DeepEquals(originalOutput, proposedOutput));
+        Assert.Equal("never-deliver", proposedOutput.Root.Element("RequestedTarget")!.Value);
+    }
+
+    private static string Wrap(string body) => "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'>" + body + "</xsl:template></xsl:stylesheet>";
+}
