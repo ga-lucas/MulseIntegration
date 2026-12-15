@@ -1,0 +1,63 @@
+<details class="custom-code-starter">
+    <summary>Add C# code to this step / phase</summary>
+    <p>Custom C# runs as a compiled module, not inline in the designer. This starter is deliberately unimplemented and throws until you add the behavior and tests. Opening it does not change this flow. To add code as a separate step, first add a step of the appropriate phase instead of replacing an existing module.</p>
+    <ol>
+        <li>Create a plugin project referencing the <code>Mulse.Modules</code> SDK from the same Mulse release. Copy this starter into the project, give the module a unique ID, and implement and test it.</li>
+        <li>Build and deploy the complete plugin package and its dependencies to the Service. In <a href="/module-packages" target="_blank" rel="noopener noreferrer">Module Packages</a>, explicitly load the trusted package.</li>
+        <li>Return to the designer, choose <strong>Refresh modules</strong>, and select your module for this @PhaseLabel step. Save the flow separately. Selecting it replaces this step's module; review its settings and conditions.</li>
+    </ol>
+    <p class="field-hint">Plugins run as trusted server code, not in a sandbox. Keep secrets out of code. See <code>Module-Developer-Guide.md</code> and <code>Mulse.SamplePlugin</code> in the Mulse repository for project setup, deployment and working examples.</p>
+    <pre tabindex="0" aria-label="C sharp module starter"><code>@Starter</code></pre>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public string Phase { get; set; } = "";
+
+    private (string Interface, string Kind, string Method, string ReturnType, string Input, string Register, string Label) Spec => Phase switch
+    {
+        "Fetch" => ("IFetchModule", "Fetch", "FetchAsync", "Task<IntegrationBatch>", "IntegrationBatch input", "AddFetch", "fetch"),
+        "Parse" => ("IParseModule", "Parse", "ParseAsync", "Task<IntegrationBatch>", "IntegrationBatch batch", "AddParse", "parse"),
+        "Augment" => ("IOrchestrationAugmentModule", "OrchestrationAugment", "AugmentAsync", "Task<IntegrationBatch>", "IntegrationBatch batch", "AddOrchestrationAugment", "augment"),
+        "Render" => ("IRenderModule", "Render", "RenderAsync", "Task<IntegrationBatch>", "IntegrationBatch batch", "AddRender", "render"),
+        "Deliver" => ("IDeliverModule", "Deliver", "DeliverAsync", "Task", "IntegrationBatch batch", "AddDeliver", "delivery"),
+        "Transform" => ("ITransformModule", "Transform", "InvokeAsync", "Task<JsonNode?>", "IReadOnlyList<JsonNode?> inputs", "AddTransform", "scalar transform"),
+        _ => throw new ArgumentOutOfRangeException(nameof(Phase), Phase, "Unsupported custom module phase.")
+    };
+    private string PhaseLabel => Spec.Label;
+    private string Starter => $$"""
+using System;
+using System.Collections.Generic;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Mulse.Modules.Abstractions;
+using Mulse.Modules.Execution;
+using Mulse.Modules.Payloads;
+using Mulse.Modules.Pipeline;
+
+namespace MyMulsePlugin;
+
+public sealed class MyModule : {{Spec.Interface}}
+{
+    public ModuleDescriptor Descriptor { get; } = new(
+        "my-unique-module-id", "My module", ModuleKind.{{Spec.Kind}},
+        "Describe the behavior and required settings.");
+
+    public {{Spec.ReturnType}} {{Spec.Method}}(
+        FlowExecutionContext context, {{Spec.Input}},
+        ModuleStepDefinition step, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new NotImplementedException("Implement and test this module before use.");
+    }
+}
+
+public sealed class MyPluginInstaller : IModuleInstaller
+{
+    public void Install(IModuleRegistryBuilder builder)
+    {
+        builder.{{Spec.Register}}<MyModule>();
+    }
+}
+""";
+}

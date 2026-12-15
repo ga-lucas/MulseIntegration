@@ -111,6 +111,7 @@
                     @if (node.Module.Length > 0 && (descriptor is null || Excluded(node.Module))) { <option value="@node.Module">@node.Module (unavailable or unsupported)</option> }
                 </select>
             </label>
+            <CustomCodeStarter Phase="@(node.Kind == "InvokeTransform" ? "Transform" : node.Kind)" />
             @if (node.Module == "render-pipeline")
             {
                 <RenderPipelineEditor Owner="node.Settings" Value='@(node.Settings.GetValueOrDefault("stagesJson", "[]"))' ValueChanged='value => SetSetting(node, "stagesJson", value)' Modules="Modules" References="References" />
@@ -202,6 +203,7 @@
         }
         @if (node.Kind is "If" or "While")
         {
+            <p class="field-hint">This predicate selects a branch or controls repetition; it does not itself transform data. Add a module-backed step inside the branch or body to run custom processing.</p>
             <label class="field-label">Predicate mode <select class="selector" value="@(node.Expression is null ? "Conditions" : "Expression")" @onchange="args => ChangePredicate(node, args.Value?.ToString())"><option>Conditions</option><option>Expression</option></select></label>
             <p class="field-hint">Typed expressions use exact case-sensitive strings, Int32 arithmetic and short-circuit Boolean logic. Existing payload conditions retain case-insensitive comparisons.</p>
         }

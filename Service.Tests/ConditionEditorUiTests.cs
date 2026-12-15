@@ -237,6 +237,9 @@ public sealed class ConditionEditorUiTests
             await designer.SetParametersAsync(ParameterView.Empty);
             Assert.False((bool)Field(designer, "_showRouteDecision")!);
             Assert.Equal(FileCondition, activator.Created.OfType<ConditionEditor>().Last().Value);
+            Assert.Contains("When this step runs (conditions)", rendered.ToHtmlString());
+            Assert.Contains("Add C# code to this step / phase", rendered.ToHtmlString());
+            Assert.Contains("IRenderModule", rendered.ToHtmlString());
             Assert.Contains("Advanced conditions JSON", rendered.ToHtmlString());
             await Call(designer, "SaveAsync");
             Assert.Equal(5, ((IEnumerable)Field(designer, "_nodes")!).Cast<object>().Count());

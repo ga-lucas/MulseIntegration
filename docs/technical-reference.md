@@ -1147,7 +1147,11 @@ characters and 256 versions per export; 2 million policy JSON characters; 512 ru
 
 ### Mapping parsed data (Excel, JSON, flat files, HL7, XML and plugin output)
 
-Add **Map parsed data** from the Toolbox or **Add parsed-data map** in the Mapping workspace.
+Add **Map parsed data** from the Toolbox or **Add tree map (parsed data)** in the Mapping workspace.
+The default **Graphical** tab shows source and target paths as trees with selectable connections. Select both paths and choose **Connect selected fields**; select a connection and choose **Edit selected connection** for its properties. **Add object** and **Add repeat** create nested mapping templates, and **Open selected child scope** edits their children. Use **Tree and connection settings** to add paths or discover a target sample; use **Test** to discover source paths and preview. Lines display current-scope direct fields and transform inputs only; card summaries and connection settings expose other scopes, conditions and transform chains. Trees are limited to 1,024 displayed paths each, with an explicit notice when truncated; the underlying map is not truncated.
+
+**Mapping JSON** exposes this runtime's authoritative mapping document for copying, pasting or loading a UTF-8 JSON file (maximum 262,144 characters). It is not XSLT or a general-purpose JSON transformation language. A replacement requires review and confirmation and can be undone; unapplied JSON must be applied or explicitly discarded before loading a file. Invalid definitions disable the graphical editor but remain available in the JSON tab for correction. Save the flow to persist a confirmed replacement. Other map types retain their existing representations and execution semantics.
+
 This standalone `parsed-data-map-augment` runs after parsing, in augment order, before rendering;
 it needs no join or second source. Choose a parse-node source or the current working batch.
 Unselected sources pass through unchanged, so review route conditions when several sources exist.
@@ -1158,7 +1162,7 @@ whether the flow was saved; source and format settings are not included. Removin
 condition, transform input or transform-chain step requires confirmation and can be undone while history remains
 available. Sample state is cleared when the owner changes; late discovery and preview results are discarded after relevant changes.
 
-1. Enter input fields manually with **Add input**, or open **Sample / parsed data and preview**.
+1. Enter input fields manually with **Add input**, or open the **Test** tab.
    Paste/upload already parsed JSON/XML (choose Text for plain parsed text), or select **Raw sample through
    source parser**, choose the source parser, and supply a sample file. Excel samples use the selected
    parser's sheet/header settings; headerless worksheets expose numeric cell paths such as `/0`.
@@ -1452,11 +1456,9 @@ walkthroughs remain separate verification work.
 
 ### Native XML Mapping Designer
 
-The product direction is a graphical mapping canvas with source/target trees and selectable transformation,
-condition and repeat nodes, reusable inside the flow designer or a separate designer. Limited XSLT round-tripping
-must use the same consistent interaction model. Supported XSLT now has its own source-backed canvas and reviewed
-field round-trip; native and XSLT structural editing are not yet unified. Adding/removing/reordering XSLT structure
-and schema-assisted XSLT connections remain future work; the advanced outline is not the primary visual editor.
+The product direction is one graphical tree-to-tree mapping experience for all maps, reusable inside the flow designer or separately. Users should primarily work with source and target trees, connections, transformations, conditions and repeats; XML, JSON and other tree-shaped data should share that interaction. JSON, XSLT or another backing format is a secondary implementation detail. Existing maps should open in the same experience without silently discarding or changing unsupported logic; safe representation and execution boundaries still need design.
+
+This is a goal, not the current implementation. Today native XML mapping and supported XSLT have separate canvases; parsed-data mapping has its own source/target tree canvas backed by the existing JSON-output runtime. Source-backed XSLT supports reviewed field edits only for a conservative subset. Adding/removing/reordering its structure and schema-assisted XSLT connections remain future work. The advanced XSLT outline is not the primary visual editor or a universal mapper.
 
 In **Flow Designer > Mapping**, choose **Add XML mapping render**. The builder has **Flow / Mapping**
 workspace tabs: Mapping uses the full work area instead of floating over the flow canvas. Choose the mapping
@@ -2191,6 +2193,10 @@ Config or Secret, and click a token to insert it at the last text selection (or 
 `{{...` reference). The picker never retrieves stored values. Boolean/select settings retain their
 literal controls and offer **Use config/secret reference**. The existing typed autocomplete still works.
 **Advanced: add a module setting** is for a documented custom module key, not for creating mapper fields.
+
+An augment is an ordered processing step after parsing. **When this step runs (conditions)** filters which messages reach a step; it does not add an augment. An **If** inside a control-flow augment selects a branch within that augment. Render-node conditions also participate in delivery routing, whose default and match policies are configured separately.
+
+For custom behavior, select a flow step and open **Add C# code to this step / phase**. Module-backed native control-flow steps provide the same entry point, including scalar transforms. Copy the phase-specific starter into a separate plugin project, implement its deliberately throwing method, and test it. Build and deploy the complete trusted package, explicitly load it under **Module Packages**, refresh the Designer's module catalog, then select the module and save the flow. To add rather than replace behavior, first add a separate appropriate step. C# is not edited, compiled, installed or executed by this UI; plugins run as trusted server code, not in a sandbox. See the [module developer guide](../Module-Developer-Guide.md) for SDK versions, project setup and deployment.
 
 On delivery nodes, **Delivery compensation** selects an installed deliver module and its descriptor-driven
 settings. Choosing None removes it. Configure a named atomic scope on the route for it to be used.

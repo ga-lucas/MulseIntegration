@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -57,7 +58,52 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("Connect fields", html);
             Assert.Contains("Discover input fields", html);
             Assert.Contains("Raw sample through source parser", html);
+            Assert.Contains("aria-label=\"Map representation\"", html);
+            Assert.Contains("aria-label=\"Mapping JSON source view\"", html);
+            Assert.Contains("aria-label=\"Test mapping view\"", html);
+            Assert.Contains("aria-label=\"Load mapping JSON file\"", html);
         });
+    }
+
+    [Fact]
+    public async Task MappingJsonFile_RequiresReviewPreservesDraftAndSupportsUndo()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var editor = Editor(settings, new MulseApiClient(http));
+        const string json = "{\"fields\":[{\"sourcePath\":\"/id\",\"targetPath\":\"/number\"}]}";
+        await (Task)Invoke(editor, "ReadMappingFileAsync", FileArgs(System.Text.Encoding.UTF8.GetBytes(json)))!;
+        Assert.Equal("{}", settings["mappingJson"]);
+        var inputs = (PendingMappingInputs)Field(editor, "_localInputs").GetValue(editor)!;
+        Assert.Equal(json, Assert.Single(inputs.Entries).Text);
+        await (Task)Invoke(editor, "ReadMappingFileAsync", FileArgs(System.Text.Encoding.UTF8.GetBytes("{}")))!;
+        Assert.Equal(json, Assert.Single(inputs.Entries).Text);
+        Assert.Contains("Apply or discard", (string)Field(editor, "_error").GetValue(editor)!);
+        Invoke(editor, "ReviewRawJson");
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal(json, settings["mappingJson"]);
+        Assert.False(inputs.HasEntries);
+        Assert.Equal("/number", Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields).TargetPath);
+        Invoke(editor, "Undo");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Invoke(editor, "Redo");
+        Assert.Equal(json, settings["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task MappingJsonFile_RejectsInvalidEncodingAndOversizedInputWithoutChangingMap()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var editor = Editor(settings, new MulseApiClient(http));
+        await (Task)Invoke(editor, "ReadMappingFileAsync", FileArgs([0xff]))!;
+        Assert.Contains("Unable to load mapping JSON", (string)Field(editor, "_error").GetValue(editor)!);
+        await (Task)Invoke(editor, "ReadMappingFileAsync", FileArgs(new byte[1_048_577]))!;
+        Assert.Contains("Unable to load mapping JSON", (string)Field(editor, "_error").GetValue(editor)!);
+        await (Task)Invoke(editor, "ReadMappingFileAsync", FileArgs(System.Text.Encoding.UTF8.GetBytes(new string(' ', 262_145))))!;
+        Assert.Contains("262144", (string)Field(editor, "_error").GetValue(editor)!);
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.False(((PendingMappingInputs)Field(editor, "_localInputs").GetValue(editor)!).HasEntries);
     }
 
     [Fact]
@@ -598,6 +644,19 @@ public sealed class ParsedDataMappingUiTests
     private static FieldInfo Field(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static PropertyInfo Property(object target, string name) => target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
+    private static InputFileChangeEventArgs FileArgs(byte[] bytes) => new([new MappingFile(bytes)]);
+    private sealed class MappingFile(byte[] bytes) : IBrowserFile
+    {
+        public string Name => "map.json";
+        public DateTimeOffset LastModified => DateTimeOffset.UnixEpoch;
+        public long Size => bytes.Length;
+        public string ContentType => "application/json";
+        public Stream OpenReadStream(long maxAllowedSize = 512000, CancellationToken cancellationToken = default)
+        {
+            if (Size > maxAllowedSize) throw new IOException("File exceeds the allowed size.");
+            return new MemoryStream(bytes, writable: false);
+        }
+    }
     private sealed class TestNavigation : NavigationManager
     {
         public TestNavigation() => Initialize("http://localhost/", "http://localhost/designer");

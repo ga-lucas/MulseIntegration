@@ -2,7 +2,7 @@
 @using System.Text.Json.Serialization
 
 <fieldset class="condition-editor">
-    <legend>Conditions</legend>
+    <legend>@Title</legend>
     @if (!string.IsNullOrWhiteSpace(Description)) { <p class="field-hint">@Description</p> }
     <p class="field-hint">All conditions must match (AND). @(RequireCondition ? "At least one condition is required." : "No conditions means always.") Text comparisons ignore case. Missing or blank values do not match, including NotEquals. Payload fields use JSON paths, not XML XPath.</p>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
@@ -61,6 +61,7 @@
 @code {
     [Parameter] public string Value { get; set; } = "[]";
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public string Title { get; set; } = "Conditions";
     [Parameter] public string Description { get; set; } = "";
     [Parameter] public bool AllowRegex { get; set; } = true;
     [Parameter] public bool ShowAdvanced { get; set; } = true;

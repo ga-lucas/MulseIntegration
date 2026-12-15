@@ -387,7 +387,7 @@
             <button class="toolbox-item" data-node-type="parse" data-node-label="Parser" @onclick="AddParseNode" title="Adds a parser without another fetch. Select a fetch first, or drop onto it, to link its output. With no selection, a sole unparsed fetch is linked automatically.">
                 <span class="toolbox-icon">◇</span> Parser
             </button>
-            <button class="toolbox-item" data-node-type="augment" data-node-label="Augment" @onclick="AddAugmentNode">
+            <button class="toolbox-item" data-node-type="augment" data-node-label="Augment" @onclick="AddAugmentNode" title="Adds an ordered processing step after parsing. Conditions decide when a step runs; they are not themselves augment steps.">
                 <span class="toolbox-icon">◇</span> Augment
             </button>
             <button class="toolbox-item" data-node-type="control-flow" data-node-label="Control flow" @onclick="AddNativeAugment" title="Adds a native augment with visually editable sequences, branches, loops and message operations.">
@@ -822,6 +822,7 @@
             {
                 <HelpTooltip Label="Module description">@catalogModule.Description</HelpTooltip>
             }
+            <CustomCodeStarter Phase="@node.Stage.ToString()" />
 
             @if (node.ModuleId is "native-control-flow-augment" or "odx-program-augment" or "durable-batch-augment")
             {
@@ -829,7 +830,7 @@
             }
             @if (node.ModuleId is not ("native-control-flow-augment" or "odx-program-augment" or "durable-batch-augment") || node.Settings.ContainsKey("conditionJson"))
             {
-                <ConditionEditor @key='(node.Id, "conditions")' Value='@node.Settings.GetValueOrDefault("conditionJson", "[]")'
+                <ConditionEditor @key='(node.Id, "conditions")' Title="When this step runs (conditions)" Value='@node.Settings.GetValueOrDefault("conditionJson", "[]")'
                                  ValueChanged="value => SetNodeConditions(node, value)" Description="@ConditionGuidance(node)" />
             }
 
@@ -1384,7 +1385,7 @@
                             }
                         </select>
                     }
-                    <button class="secondary-button" @onclick="AddParsedDataMapping">Add parsed-data map</button>
+                    <button class="secondary-button" @onclick="AddParsedDataMapping" title="Adds a tree map after parsing. It accepts JSON/XML/text and produces JSON for a downstream renderer.">Add tree map (parsed data)</button>
                     <button class="secondary-button" @onclick="AddXmlMappingRender">Add XML mapping render</button>
                     <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
                 </div>
@@ -1394,7 +1395,7 @@
                 }
                 @if (MappingNodes.Count == 0)
                 {
-                    <p>Add a parsed-data map for any parser, or an XML mapping render for XML-to-XML mappings.</p>
+                    <p>Add a tree map after any parser to connect structured input to JSON output, or add an XML mapping render for XML-to-XML mappings.</p>
                 }
                 @foreach (var mapNode in MappingNodes)
                 {
@@ -1458,6 +1459,7 @@
                 {
                     <p class="status-banner error compact">@FlowMigrationReportViewModel.ExecutionBlockReason</p>
                 }
+                <p class="field-hint">Augments are ordered processing steps after parsing. Conditions on a Flow step decide when it runs; an If inside a control-flow augment chooses a branch within that augment. Neither is itself a C# module.</p>
                 @if (NativeAugmentNodes.Count == 0)
                 {
                     <p>Add a control-flow augment to build visual sequences, branches, loops and message operations. Other augment modules remain selectable nodes on the Flow canvas.</p>

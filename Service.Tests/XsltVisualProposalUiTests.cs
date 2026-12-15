@@ -416,7 +416,11 @@ public sealed class XsltVisualProposalUiTests
             var parameters = new Dictionary<string, object?> { ["Settings"] = top, ["Modules"] = modules, ["NativeSelectionMode"] = owner == "native", ["OdxMode"] = owner == "odx", ["SettingsModule"] = owner,
                 ["Changed"] = EventCallback.Factory.Create(new object(), () => notifications++) };
             await renderer.RenderComponentAsync<RenderDispatchEditor>(ParameterView.FromDictionary(parameters));
+            Assert.All(activator.Editors, item => Assert.False(item.Active));
+            Assert.True(activator.Dispatch.TryOpenChoice("North"));
             var editor = activator.Target(pipeline);
+            Assert.True(editor.Active);
+            Assert.False(activator.TargetChoice("South").Active);
             var original = top["casesJson"];
             await Prepare(editor);
             await Call(editor, "CompareAsync");
@@ -1059,6 +1063,13 @@ public sealed class XsltVisualProposalUiTests
         public List<XsltVisualProposalEditor> Editors { get; } = [];
         private RenderPipelineEditor? _pipeline;
         private RenderDispatchEditor? _dispatch;
+        public RenderDispatchEditor Dispatch => _dispatch!;
+        public XsltVisualProposalEditor TargetChoice(string value)
+        {
+            var choice = ((System.Collections.IEnumerable)Field(_dispatch!, "_choices").GetValue(_dispatch!)!).Cast<object>()
+                .Single(item => (string)Property(item, "Value").GetValue(item)! == value);
+            return Editors.Single(editor => ReferenceEquals(Settings(editor), Settings(choice)));
+        }
         public XsltVisualProposalEditor Target(bool pipeline)
         {
             object owner = pipeline ? _pipeline! : _dispatch!;

@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.JSInterop;
 using Mulse.Ui.Models;
 
 namespace Mulse.Ui.Components.Pages;
@@ -15,6 +17,12 @@ public partial class Flows
     private string _moduleFilter = string.Empty;
     private bool _unresolvedOnly;
     private bool _descending;
+    private const string FilterStorageKey = "mulse.flow-list.filters.v1";
+    private readonly SemaphoreSlim _filterStorageLock = new(1, 1);
+    private long _filterStorageRevision;
+    private bool _filterStorageReady;
+    private string? _filterStorageError;
+    private sealed record StoredFilters(string? Search, string? Category, string? Status, string? Trigger, string? Module, bool UnresolvedOnly, bool Descending);
     private FlowViewModel? _managedFlow;
     private string _flowAction = string.Empty;
     private string _newFlowId = string.Empty;
@@ -37,14 +45,68 @@ public partial class Flows
         _categoryFilter.StartsWith("category:", StringComparison.Ordinal) ? _categoryFilter[9..] : null,
         _categoryFilter == "none", _unresolvedOnly, _descending).Apply(_flows, _configUsages);
 
-    private void ClearFilters()
+    private async Task RestoreFiltersAsync()
+    {
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("localStorage.getItem", FilterStorageKey);
+            if (!string.IsNullOrEmpty(json))
+            {
+                var saved = JsonSerializer.Deserialize<StoredFilters>(json) ?? throw new JsonException("Expected filter settings.");
+                if (saved.Category is not null && saved.Category != "" && saved.Category != "none" && !saved.Category.StartsWith("category:", StringComparison.Ordinal)
+                    || saved.Status is not null && saved.Status is not ("" or "enabled" or "disabled"))
+                    throw new JsonException("Invalid filter settings.");
+                _search = saved.Search ?? string.Empty;
+                _categoryFilter = saved.Category ?? string.Empty;
+                _statusFilter = saved.Status ?? string.Empty;
+                _triggerFilter = saved.Trigger ?? string.Empty;
+                _moduleFilter = saved.Module ?? string.Empty;
+                _unresolvedOnly = saved.UnresolvedOnly;
+                _descending = saved.Descending;
+            }
+        }
+        catch (Exception exception) when (exception is JSException or JSDisconnectedException or JsonException)
+        {
+            _filterStorageError = "Unable to restore saved flow filters. Current filters still work; change or clear them to replace the saved selection.";
+        }
+        finally { _filterStorageReady = true; }
+    }
+
+    private Task SaveFiltersAsync() => WriteFiltersAsync(JsonSerializer.Serialize(new StoredFilters(
+        _search, _categoryFilter, _statusFilter, _triggerFilter, _moduleFilter, _unresolvedOnly, _descending)));
+
+    private Task ClearFiltersAsync()
     {
         _search = _categoryFilter = _statusFilter = _triggerFilter = _moduleFilter = string.Empty;
         _unresolvedOnly = _descending = false;
+        return WriteFiltersAsync(null);
+    }
+
+    private async Task WriteFiltersAsync(string? json)
+    {
+        var revision = ++_filterStorageRevision;
+        await _filterStorageLock.WaitAsync();
+        try
+        {
+            if (revision != _filterStorageRevision) return;
+            if (json is null) await JS.InvokeVoidAsync("localStorage.removeItem", FilterStorageKey);
+            else await JS.InvokeVoidAsync("localStorage.setItem", FilterStorageKey, json);
+            if (revision == _filterStorageRevision) _filterStorageError = null;
+        }
+        catch (Exception exception) when (exception is JSException or JSDisconnectedException)
+        {
+            if (revision == _filterStorageRevision) _filterStorageError = "Unable to save flow filters in this browser. The current selection still applies until you leave this page.";
+        }
+        finally { _filterStorageLock.Release(); }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            await RestoreFiltersAsync();
+            StateHasChanged();
+        }
         if (_focusAction)
         {
             _focusAction = false;

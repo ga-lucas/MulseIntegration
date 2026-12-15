@@ -36,7 +36,14 @@
         <button type="button" class="secondary-button" disabled="@(_busy || _redo.Count == 0)" @onclick="Redo">Redo map edit</button>
     </div>
     <p class="field-hint">Undo history covers the mapping definition in this editor session; it is not a flow-save indicator. Save the flow to persist changes.</p>
+    <div class="map-tabs" role="group" aria-label="Map representation">
+        <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == MapView.Json ? "true" : "false")" @onclick="() => _view = MapView.Json">Mapping JSON</button>
+        <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
+    </div>
+    @if (_loadFailed) { <p role="status">The graphical editor is unavailable for this definition. Open Mapping JSON to inspect or replace it; the original is preserved until a replacement is confirmed.</p> }
     <fieldset disabled="@(_busy || _loadFailed)">
+        <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
         <div class="map-options">
             <label>Input source
                 <select class="selector" value="@Settings.GetValueOrDefault("sourceId", "")" @onchange="SourceChanged">
@@ -59,6 +66,13 @@
             @if (_scopes.Count > 0) { <button class="secondary-button" @onclick="LeaveScope">Back to parent mappings</button> }
             <p>Input paths and output paths below are relative to this template. Use the source scope selectors to read a parent or root record.</p>
         </nav>
+        <TreeMappingCanvas InputPaths="CurrentInputFields" OutputPaths="CurrentOutputFields" Fields="CurrentFields"
+                           SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" Disabled="@(_busy || _loadFailed)"
+                           InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
+                           Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" OpenChildren="OpenCanvasChildren" />
+        <p class="field-hint">Use the tree and connection settings to add paths or discover a target sample. Use the Test tab to discover source paths and test this map. This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
+        <details open="@_showDetails">
+        <summary>Tree and connection settings</summary>
         <div class="map-board">
             <section aria-label="Input fields">
                 <h4>Input fields</h4>
@@ -76,6 +90,10 @@
             <section aria-label="Field connections" @ondragover:preventDefault @ondrop="DropOnConnections" @ondrop:stopPropagation>
                 <h4>Connections</h4>
                 <p class="connection-selection">@(_selectedInput is null ? "Select an input" : Display(_selectedInput)) &#8594; @(_selectedOutput ?? "Select an output")</p>
+                @if (_selectedMapping is not null)
+                {
+                    <p>Showing the selected connection. <button type="button" class="secondary-button" @onclick="() => _selectedMapping = null">Show all connection settings</button></p>
+                }
                 <div class="action-row">
                     <button class="secondary-button" @onclick="Connect" disabled="@(_selectedInput is null || _selectedOutput is null)">Connect fields</button>
                     <button class="secondary-button" @onclick="AddMapping">Add mapping</button>
@@ -83,7 +101,7 @@
                 </div>
                 @foreach (var field in CurrentFields)
                 {
-                    <div class="connection" @key="field" @ondragover:preventDefault @ondrop="() => DropOnMapping(field)" @ondrop:stopPropagation>
+                    <div class="connection" @key="field" hidden="@(_selectedMapping is not null && _selectedMapping != field)" @ondragover:preventDefault @ondrop="() => DropOnMapping(field)" @ondrop:stopPropagation>
                         <button class="field-node" draggable="true" aria-pressed="@(_selectedMapping == field)" @onclick="() => SelectMapping(field)" @ondragstart="() => BeginMappingDrag(field)" @ondragend="ClearDrag">Select mapping: @Display(field.SourcePath) &#8594; @field.TargetPath</button>
                         <label>Reads from <select class="selector" @bind="field.Kind" @bind:after="() => KindChanged(field)"><option value="Field">Input field</option><option value="Constant">Constant</option><option value="Transform">Transform</option><option value="Object">Object template</option><option value="Array">Repeating array</option></select></label>
                         @if (field.Kind == "Constant")
@@ -164,8 +182,10 @@
                 </details>
             </section>
         </div>
-        <details>
-            <summary>Sample / parsed data and preview</summary>
+        </details>
+        </div>
+        <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
+            <h4>Sample / parsed data and preview</h4>
             <div class="map-options">
                 <label>Sample content
                     <select class="selector" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option></select>
@@ -197,10 +217,17 @@
                 <HelpTooltip Label="Transform preview execution">Preview invokes the selected installed transforms with supplied sample values. Transforms are trusted plugin code and may access resources required by their settings. No fetch, renderer or delivery runs. Config/secret references are not resolved in preview. Use non-sensitive test data.</HelpTooltip>
             }
             @if (_preview is not null) { <pre aria-label="Mapped preview">@_preview</pre> }
-        </details>
-            </fieldset>
-            <details><summary>Mapping JSON</summary><textarea class="mapping-input" aria-label="Parsed-data mapping JSON" rows="10" disabled="@_busy" value='@InputText(_rawOwner, "json", Settings.GetValueOrDefault("mappingJson", ""))' @oninput='e => UpdateInput(_rawOwner, "json", "Parsed-data mapping JSON", e.Value?.ToString())' @onchange="RequestJsonChange"></textarea></details>
-        </section>
+        </div>
+    </fieldset>
+    <div hidden="@(_view != MapView.Json)" aria-label="Mapping JSON source view">
+        <p class="field-hint">This parsed-data mapping JSON is the authoritative definition for this map, not XSLT or a general-purpose JSON transform. Paste or load a UTF-8 document, then review and confirm replacement. Save the flow to persist it. Other map types retain their own representations.</p>
+        <InputFile OnChange="ReadMappingFileAsync" aria-label="Load mapping JSON file" disabled="@(_busy || HasRawDraft)" accept=".json,application/json" />
+        @if (HasRawDraft) { <p role="status">Unapplied JSON is retained. Apply it or discard it before loading a file.</p> }
+        <textarea class="mapping-input" aria-label="Parsed-data mapping JSON" rows="15" disabled="@_busy" value='@InputText(_rawOwner, "json", Settings.GetValueOrDefault("mappingJson", ""))' @oninput='e => UpdateInput(_rawOwner, "json", "Parsed-data mapping JSON", e.Value?.ToString())' @onchange="RequestJsonChange"></textarea>
+        <button type="button" class="secondary-button" disabled="@(_busy || !HasRawDraft)" @onclick="ReviewRawJson">Review JSON replacement</button>
+        <button type="button" class="secondary-button" disabled="@(_busy || !HasRawDraft)" @onclick="DiscardRawJson">Discard unapplied JSON</button>
+    </div>
+</section>
 </CascadingValue>
 
 @code {
@@ -245,6 +272,9 @@
     private Dictionary<string, string>? _loadedOwner;
     private MappingSnapshot _currentSnapshot;
     private bool _restoring;
+    private enum MapView { Graphical, Json, Test }
+    private MapView _view;
+    private bool HasRawDraft => Inputs.Get(InputKey(_rawOwner, "json")) is not null;
     private Action? _pendingChange;
     private long _pendingInputRevision;
     private string? _pendingDescription;
@@ -252,7 +282,7 @@
     private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "";
     private IReadOnlyList<string> _samples = [];
     private int _sampleIndex, _revision;
-    private bool _busy, _loadFailed;
+    private bool _busy, _loadFailed, _showDetails;
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
@@ -473,6 +503,24 @@
     {
         _selectedMapping = field; _selectedInput = field.SourcePath; _selectedOutput = field.TargetPath;
     }
+    private void SelectCanvasInput(string path) { _selectedMapping = null; _selectedInput = path; _error = null; }
+    private void SelectCanvasOutput(string path) { _selectedMapping = null; _selectedOutput = path; _error = null; }
+    private void AddCanvasConstant() => AddCanvasTemplate("Constant");
+    private void AddCanvasTemplate(string kind)
+    {
+        if (kind is not ("Constant" or "Object" or "Array")) { _error = "Choose a constant, object or repeating array."; return; }
+        if (!CanAddMapping()) return;
+        var defaultTarget = kind switch { "Constant" => "/constant", "Object" => "/object", _ => "/items" };
+        var target = _selectedOutput ?? AvailableTarget(defaultTarget);
+        if (TargetInUse(target)) { _error = "That output is already mapped or overlaps an existing mapping. Edit or remove its connection first."; return; }
+        var field = new ParsedDataFieldViewModel { Kind = kind, SourcePath = kind == "Constant" ? "" : _selectedInput ?? "", TargetPath = target };
+        CurrentFields.Add(field); SelectMapping(field); _error = null; _showDetails = true; Persist();
+    }
+    private void OpenCanvasDetails() => _showDetails = true;
+    private void OpenCanvasChildren()
+    {
+        if (_selectedMapping is { } field) OpenChildren(field);
+    }
     private void AssignOutput(string path)
     {
         if (_selectedMapping is null) { _selectedOutput = path; _error = "Select a mapping or click an input field first."; return; }
@@ -579,6 +627,35 @@
         if (next == _currentSnapshot) return;
         RecordChange(next);
         Restore(next);
+    }
+    private void ReviewRawJson() => RequestJsonChange(new ChangeEventArgs { Value = InputText(_rawOwner, "json", _currentSnapshot.Value ?? "") });
+    private void DiscardRawJson()
+    {
+        var owner = _rawOwner;
+        RequestChange("Discard the unapplied mapping JSON?", () => Inputs.Remove(InputKey(owner, "json")));
+    }
+    private async Task ReadMappingFileAsync(InputFileChangeEventArgs args)
+    {
+        if (HasRawDraft) { _error = "Apply or discard the unapplied mapping JSON before loading a file."; return; }
+        _busy = true; _error = null;
+        var revision = _revision;
+        var inputRevision = Inputs.Revision;
+        var owner = _rawOwner;
+        var snapshot = Snapshot();
+        try
+        {
+            await using var stream = args.File.OpenReadStream(1_048_576);
+            using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), false);
+            var text = (await reader.ReadToEndAsync()).TrimStart('\uFEFF');
+            if (revision != _revision || inputRevision != Inputs.Revision || !ReferenceEquals(owner, _rawOwner) || snapshot != Snapshot())
+            { _notice = "The map or unapplied inputs changed while the file was loading. The file was not applied; load it again."; return; }
+            if (text.Length > 262_144) throw new InvalidOperationException("Mapping JSON must be at most 262144 characters.");
+            RequestJsonChange(new ChangeEventArgs { Value = text });
+            _view = MapView.Json;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Text.DecoderFallbackException)
+        { if (revision == _revision && ReferenceEquals(owner, _rawOwner)) _error = $"Unable to load mapping JSON: {ex.Message}"; }
+        finally { _busy = false; }
     }
 
     private async Task ReadFileAsync(InputFileChangeEventArgs args)

@@ -1,5 +1,6 @@
 ﻿@page "/flows"
 @inject IMulseApiClient ApiClient
+@inject Microsoft.JSInterop.IJSRuntime JS
 
 <PageTitle>Flows | Mulse</PageTitle>
 
@@ -35,14 +36,16 @@
                     <a class="run-button" href="/designer">New flow</a>
                 </HeaderActions>
                 <ChildContent>
-                <div class="flow-filters">
+                <fieldset class="flow-filters" disabled="@(!_filterStorageReady)">
                     <label>Search flows
-                        <input type="search" @bind="_search" @bind:event="oninput" placeholder="Flow name, ID, category, module, or source" />
+                        <input type="search" @bind="_search" @bind:event="oninput" @bind:after="SaveFiltersAsync" placeholder="Flow name, ID, category, module, or source" />
                     </label>
                     <label>Category
-                        <select @bind="_categoryFilter">
+                        <select @bind="_categoryFilter" @bind:after="SaveFiltersAsync">
                             <option value="">All categories</option>
                             <option value="none">Uncategorized</option>
+                            @if (_categoryFilter.StartsWith("category:", StringComparison.Ordinal) && !Categories.Contains(_categoryFilter[9..], StringComparer.Ordinal))
+                            { <option value="@_categoryFilter">@_categoryFilter[9..] (not available)</option> }
                             @foreach (var category in Categories)
                             {
                                 <option value="@($"category:{category}")">@category</option>
@@ -50,13 +53,15 @@
                         </select>
                     </label>
                     <label>Status
-                        <select @bind="_statusFilter">
+                        <select @bind="_statusFilter" @bind:after="SaveFiltersAsync">
                             <option value="">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option>
                         </select>
                     </label>
                     <label>Trigger
-                        <select @bind="_triggerFilter">
+                        <select @bind="_triggerFilter" @bind:after="SaveFiltersAsync">
                             <option value="">All triggers</option>
+                            @if (_triggerFilter.Length > 0 && !_flows.Any(flow => flow.TriggerMode == _triggerFilter))
+                            { <option value="@_triggerFilter">@_triggerFilter (not available)</option> }
                             @foreach (var trigger in _flows.Select(flow => flow.TriggerMode).Distinct().Order())
                             {
                                 <option value="@trigger">@trigger</option>
@@ -64,8 +69,10 @@
                         </select>
                     </label>
                     <label>Module
-                        <select @bind="_moduleFilter">
+                        <select @bind="_moduleFilter" @bind:after="SaveFiltersAsync">
                             <option value="">All modules</option>
+                            @if (_moduleFilter.Length > 0 && !_flows.SelectMany(FlowListFilter.Modules).Contains(_moduleFilter, StringComparer.Ordinal))
+                            { <option value="@_moduleFilter">@_moduleFilter (not available)</option> }
                             @foreach (var module in _flows.SelectMany(FlowListFilter.Modules).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
                             {
                                 <option value="@module">@module</option>
@@ -73,11 +80,12 @@
                         </select>
                     </label>
                     <label>Sort by flow ID
-                        <select @bind="_descending"><option value="false">A to Z</option><option value="true">Z to A</option></select>
+                        <select @bind="_descending" @bind:after="SaveFiltersAsync"><option value="false">A to Z</option><option value="true">Z to A</option></select>
                     </label>
-                    <label class="checkbox-label"><input type="checkbox" @bind="_unresolvedOnly" /> Unresolved configuration only</label>
-                    <button class="secondary-button" @onclick="ClearFilters">Clear filters</button>
-                </div>
+                    <label class="checkbox-label"><input type="checkbox" @bind="_unresolvedOnly" @bind:after="SaveFiltersAsync" /> Unresolved configuration only</label>
+                    <button type="button" class="secondary-button" @onclick="ClearFiltersAsync">Clear filters</button>
+                </fieldset>
+                @if (_filterStorageError is not null) { <p class="status-banner error" role="status">@_filterStorageError</p> }
                 <p role="status">@FilteredFlows.Count of @_flows.Count flow(s) match</p>
 
                 @if (_managedFlow is { } managed)

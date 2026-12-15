@@ -1,0 +1,139 @@
+@using Mulse.Ui.Models
+
+<section class="tree-map" aria-label="Graphical tree mapping">
+    <h4>Source to target</h4>
+    <p class="field-hint">Select a source and target, then connect them. Select a connection to edit its properties. Trees show paths in the current template; a repeat or object has its own child scope. Lines show direct current-scope inputs only; conditions, other scopes and transform arguments are described on each connection and in its settings.</p>
+    <div class="tree-toolbar" role="group" aria-label="Tree mapping actions">
+        <span role="status">Source: @(SelectedInput is null ? "none" : Label(SelectedInput)) / Target: @(SelectedOutput is null ? "none" : Label(SelectedOutput))</span>
+        <button type="button" class="secondary-button" disabled="@(Disabled || SelectedInput is null || SelectedOutput is null)" @onclick="Connect">Connect selected fields</button>
+        <button type="button" class="secondary-button" disabled="@Disabled" @onclick="AddConstant">Add constant</button>
+        <button type="button" class="secondary-button" disabled="@Disabled" @onclick='() => AddTemplate.InvokeAsync("Object")'>Add object</button>
+        <button type="button" class="secondary-button" disabled="@Disabled" @onclick='() => AddTemplate.InvokeAsync("Array")'>Add repeat</button>
+        @if (SelectedMapping is not null)
+        {
+            <button type="button" class="secondary-button" disabled="@Disabled" @onclick="EditSelected">Edit selected connection</button>
+            @if (SelectedMapping.Kind is "Object" or "Array")
+            {
+                <button type="button" class="secondary-button" disabled="@Disabled" @onclick="OpenChildren">Open selected child scope</button>
+            }
+        }
+    </div>
+    @{
+        var sourceTree = BuildTree(Fields.SelectMany(SourcePaths).Concat(InputPaths).Append(""));
+        var targetTree = BuildTree(Fields.Select(field => field.TargetPath).Concat(OutputPaths).Where(path => path.Length > 0));
+        var sources = sourceTree.Paths;
+        var targets = targetTree.Paths;
+        var sourceRows = sources.Select((path, index) => (path, index)).ToDictionary(item => item.path, item => item.index, StringComparer.Ordinal);
+        var targetRows = targets.Select((path, index) => (path, index)).ToDictionary(item => item.path, item => item.index, StringComparer.Ordinal);
+        var height = Math.Max(130, Math.Max(Math.Max(sources.Count, targets.Count) * RowHeight, Fields.Count * CardHeight) + 52);
+    }
+    @if (sourceTree.Truncated || targetTree.Truncated)
+    {
+        <p role="status">The canvas shows at most 1,024 paths per tree. Some paths or ancestor nodes are not shown; the full map and its settings remain unchanged.</p>
+    }
+    <div class="tree-scroll" role="region" tabindex="0" aria-label="Scrollable tree mapping canvas">
+        <div class="tree-canvas" style="height: @(height)px">
+            <h5 class="source-heading">Source tree</h5><h5 class="connection-heading">Connections</h5><h5 class="target-heading">Target tree</h5>
+            <svg class="tree-links" width="1080" height="@height" aria-hidden="true">
+                @for (var index = 0; index < Fields.Count; index++)
+                {
+                    var field = Fields[index];
+                    var y = 52 + index * CardHeight + 27;
+                    @foreach (var path in SourcePaths(field).Distinct(StringComparer.Ordinal))
+                    {
+                        if (sourceRows.TryGetValue(path, out var sourceRow))
+                        {
+                            var sourceY = 52 + sourceRow * RowHeight + 16;
+                            <path d="@($"M 305 {sourceY} C 345 {sourceY}, 345 {y}, 385 {y}")" />
+                        }
+                    }
+                    @if (targetRows.TryGetValue(field.TargetPath, out var targetRow))
+                    {
+                        var targetY = 52 + targetRow * RowHeight + 16;
+                        <path d="@($"M 695 {y} C 735 {y}, 735 {targetY}, 775 {targetY}")" />
+                    }
+                }
+            </svg>
+            @for (var index = 0; index < sources.Count; index++)
+            {
+                var path = sources[index];
+                <button type="button" class="tree-node source-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@Label(path)" aria-label="@($"Select source {Label(path)}")" aria-pressed="@(SelectedInput == path ? "true" : "false")" disabled="@Disabled" @onclick="() => InputSelected.InvokeAsync(path)">@Label(path)</button>
+            }
+            @for (var index = 0; index < Fields.Count; index++)
+            {
+                var field = Fields[index];
+                <button type="button" class="connection-node" style="top: @(52 + index * CardHeight)px" aria-label="@($"Select connection to {Label(field.TargetPath)}")" aria-pressed="@(ReferenceEquals(SelectedMapping, field) ? "true" : "false")" disabled="@Disabled" @onclick="() => MappingSelected.InvokeAsync(field)">
+                    <strong>@field.Kind: @Label(field.TargetPath)</strong>
+                    <span>@Description(field)</span>
+                </button>
+            }
+            @for (var index = 0; index < targets.Count; index++)
+            {
+                var path = targets[index];
+                <button type="button" class="tree-node target-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@Label(path)" aria-label="@($"Select target {Label(path)}")" aria-pressed="@(SelectedOutput == path ? "true" : "false")" disabled="@Disabled" @onclick="() => OutputSelected.InvokeAsync(path)">@Label(path)</button>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyList<string> InputPaths { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> OutputPaths { get; set; } = [];
+    [Parameter] public IReadOnlyList<ParsedDataFieldViewModel> Fields { get; set; } = [];
+    [Parameter] public string? SelectedInput { get; set; }
+    [Parameter] public string? SelectedOutput { get; set; }
+    [Parameter] public ParsedDataFieldViewModel? SelectedMapping { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<string> InputSelected { get; set; }
+    [Parameter] public EventCallback<string> OutputSelected { get; set; }
+    [Parameter] public EventCallback<ParsedDataFieldViewModel> MappingSelected { get; set; }
+    [Parameter] public EventCallback Connect { get; set; }
+    [Parameter] public EventCallback AddConstant { get; set; }
+    [Parameter] public EventCallback<string> AddTemplate { get; set; }
+    [Parameter] public EventCallback EditSelected { get; set; }
+    [Parameter] public EventCallback OpenChildren { get; set; }
+    private const int RowHeight = 38;
+    private const int CardHeight = 70;
+    private static string Label(string path) => path.Length == 0 ? "(whole record)" : path;
+    private static int Depth(string path) => path.Count(character => character == '/');
+    private static (IReadOnlyList<string> Paths, bool Truncated) BuildTree(IEnumerable<string> paths)
+    {
+        const int limit = 1024;
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        var truncated = false;
+        foreach (var path in paths)
+        {
+            if (result.Contains(path)) continue;
+            if (result.Count == limit) { truncated = true; break; }
+            result.Add(path);
+        }
+        foreach (var path in result.ToArray())
+        {
+            if (!path.StartsWith('/')) continue;
+            for (var index = path.IndexOf('/', 1); index >= 0; index = path.IndexOf('/', index + 1))
+            {
+                var parent = path[..index];
+                if (result.Contains(parent)) continue;
+                if (result.Count == limit) { truncated = true; break; }
+                result.Add(parent);
+            }
+        }
+        return (result.Order(StringComparer.Ordinal).ToArray(), truncated);
+    }
+    private static IEnumerable<string> SourcePaths(ParsedDataFieldViewModel field)
+    {
+        if (field.Kind == "Transform")
+            return field.TransformInputs.Where(input => input.Kind == "Field" && input.SourceScope == "Current").Select(input => input.SourcePath);
+        return field.Kind != "Constant" && field.SourceScope == "Current" ? [field.SourcePath] : [];
+    }
+    private static string Description(ParsedDataFieldViewModel field)
+    {
+        var source = field.Kind switch
+        {
+            "Constant" => "Constant",
+            "Transform" => $"Transform: {field.TransformModule} ({field.TransformInputs.Count} inputs)",
+            _ => $"{field.SourceScope}: {Label(field.SourcePath)}"
+        };
+        return $"{source}; {field.Conditions.Count} condition(s); {field.TransformChain.Count} chained transform(s)";
+    }
+}
