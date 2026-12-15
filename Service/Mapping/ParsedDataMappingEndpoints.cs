@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mulse.Modules;
 using Mulse.Modules.Mapping;
 using Service.Modules;
@@ -7,8 +9,8 @@ namespace Service.Mapping;
 public sealed record ParsedDataSampleRequest(
     string Text, string Format = "Auto", string RecordPath = "", string? ParserModule = null,
     Dictionary<string, string>? ParserSettings = null, string? BinaryContent = null, string? FileName = null, string? ContentType = null);
-public sealed record ParsedDataPreviewRequest(string MappingJson, string ParsedData, string Format = "Auto");
-public sealed record ParsedDataPreviewResponse(string OutputJson);
+public sealed record ParsedDataPreviewRequest(string MappingJson, string ParsedData, string Format = "Auto", string? ExpectedJson = null);
+public sealed record ParsedDataPreviewResponse(string OutputJson, bool? MatchesExpected);
 
 public static class ParsedDataMappingEndpoints
 {
@@ -18,8 +20,28 @@ public static class ParsedDataMappingEndpoints
             .WithTags("Designer").WithSummary("Discover fields from supplied parsed data or an explicitly selected sample parser")
             .Produces<ParsedDataInspection>().ProducesProblem(StatusCodes.Status400BadRequest);
         app.MapPost("/api/flow-designer/parsed-mapping/preview", async (ParsedDataPreviewRequest request, IServiceProvider services, CancellationToken ct) =>
-            TypedResults.Ok(new ParsedDataPreviewResponse(await ParsedDataMapping.MapAsync(request.MappingJson, request.ParsedData, request.Format, ct,
-                services.GetService<IModuleInvoker>(), new("mapping-preview", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow)))))
+            {
+                var output = await ParsedDataMapping.MapAsync(request.MappingJson, request.ParsedData, request.Format, ct,
+                    services.GetService<IModuleInvoker>(), new("mapping-preview", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow));
+                bool? matches = null;
+                if (!string.IsNullOrWhiteSpace(request.ExpectedJson))
+                {
+                    JsonNode? actual;
+                    JsonNode? expected;
+                    try
+                    {
+                        actual = JsonNode.Parse(output);
+                        expected = JsonNode.Parse(request.ExpectedJson);
+                        if (expected is null) throw new JsonException("Expected JSON cannot be null as the root fixture.");
+                    }
+                    catch (JsonException ex)
+                    {
+                        throw new ArgumentException("Expected output must be valid JSON, and the actual preview must remain valid JSON.", ex);
+                    }
+                    matches = JsonNode.DeepEquals(actual, expected);
+                }
+                return TypedResults.Ok(new ParsedDataPreviewResponse(output, matches));
+            })
             .WithTags("Designer").WithSummary("Preview a parsed-data map without fetching or delivering")
             .ProducesProblem(StatusCodes.Status400BadRequest);
     }

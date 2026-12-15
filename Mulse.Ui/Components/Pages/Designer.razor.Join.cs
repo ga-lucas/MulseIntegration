@@ -87,6 +87,16 @@ public partial class Designer
     private static string NormalizeLeftSourceValue(string? value)
         => string.IsNullOrWhiteSpace(value) ? WorkingDocumentSelector : value;
 
+    private static string JoinSourceJson(FlowNode node)
+    {
+        var source = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var key in new[] { LeftSourceKey, RightSourceKey, JoinKindKey, CardinalityKey, NestedPathKey, JoinKeysKey, MappingsKey })
+        {
+            if (node.Settings.TryGetValue(key, out var value)) source[key] = value;
+        }
+        return JsonSerializer.Serialize(source, JsonOptions);
+    }
+
     private static string CardinalityLabel(string cardinality) => cardinality switch
     {
         "Nested" => "Nested (one record per left row)",

@@ -55,6 +55,9 @@ public partial class Designer : IAsyncDisposable
     private readonly List<FlowNode> _nodes = [];
     private readonly Dictionary<string, JoinEditorState> _joinEditors = new(StringComparer.Ordinal);
 
+    private enum JoinMappingView { Graphical, Source, Test }
+    private JoinMappingView _joinView;
+
     private IReadOnlyList<ModuleViewModel> _modules = [];
     private IReadOnlyList<string> _configReferences = [];
     private IReadOnlyList<ConfigReferenceUsageViewModel> _configUsages = [];

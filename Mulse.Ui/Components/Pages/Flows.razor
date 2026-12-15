@@ -36,7 +36,7 @@
                     <a class="run-button" href="/designer">New flow</a>
                 </HeaderActions>
                 <ChildContent>
-                <fieldset class="flow-filters" disabled="@(!_filterStorageReady)">
+                <fieldset class="flow-filters" aria-label="Flow search and filters" disabled="@(!_filterStorageReady)">
                     <label>Search flows
                         <input type="search" @bind="_search" @bind:event="oninput" @bind:after="SaveFiltersAsync" placeholder="Flow name, ID, category, module, or source" />
                     </label>

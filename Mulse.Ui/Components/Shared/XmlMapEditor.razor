@@ -5,22 +5,23 @@
     @if (Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase))
     {
         <div class="map-tabs" role="group" aria-label="Map representation">
-            <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
-            <button type="button" aria-pressed="@(_view == MapView.Xslt ? "true" : "false")" disabled="@_busy" @onclick="ShowXsltAsync">XSLT</button>
-            <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Graphical ? "true" : "false")" @onclick="() => _view = XmlMapView.Graphical">Graphical</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Source ? "true" : "false")" @onclick="() => _view = XmlMapView.Source">Source</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Test ? "true" : "false")" @onclick="() => _view = XmlMapView.Test">Test</button>
         </div>
-        <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
-            <p class="field-hint">The native mapping definition is authoritative.</p>
-            <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" />
-        </div>
-        <div hidden="@(_view != MapView.Xslt)" aria-label="XSLT source view">
-            <p class="field-hint">Generated XSLT is read-only, may require Mulse extension functions, and is not guaranteed to run in another host.</p>
+        <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" ExternalView="true" View="_view" />
+        <div hidden="@(_view != XmlMapView.Source)" aria-label="XSLT source view">
+            <details>
+            <summary>Generated XSLT (read-only)</summary>
+            <p class="field-hint">Generated XSLT is read-only, may require Mulse extension functions, and is not guaranteed to run in another host. Mapping JSON above is authoritative.</p>
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="ShowXsltAsync">Generate XSLT</button>
             @if (_busy) { <p role="status">Generating XSLT...</p> }
             @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
             @if (_xslt is not null) { <pre aria-label="Generated map XSLT">@_xslt</pre> }
-            else if (!_busy && _error is null) { <p role="status">The map changed. Choose XSLT again to regenerate.</p> }
+            else if (!_busy && _error is null) { <p role="status">Generate XSLT from the current mapping.</p> }
+            </details>
         </div>
-        <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
+        <div hidden="@(_view != XmlMapView.Test)" aria-label="Test mapping view">
             <XmlMapPreview Module="@Module" Settings="Settings" Expanded="true" />
         </div>
     }
@@ -36,8 +37,7 @@
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
     [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
-    private enum MapView { Graphical, Xslt, Test }
-    private MapView _view;
+    private XmlMapView _view;
     private readonly CancellationTokenSource _lifetime = new();
     private string? _xslt, _error, _mappingJson, _module;
     private Dictionary<string, string>? _ownerSettings;
@@ -55,7 +55,7 @@
     }
     private async Task ShowXsltAsync()
     {
-        _view = MapView.Xslt;
+        _view = XmlMapView.Source;
         _busy = true;
         _xslt = _error = null;
         var json = Settings.GetValueOrDefault("mappingJson", "");

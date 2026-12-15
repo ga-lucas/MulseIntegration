@@ -467,7 +467,11 @@ public sealed class XsltVisualProposalUiTests
             var root = await renderer.MountAsync(settings);
             await renderer.ButtonAsync(root, "Analyze inline XSLT");
             var field = Analysis(renderer.Editor).Fields.Single(field => field.Value == "A & B");
-            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            Assert.Contains("Tree navigation", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", "Find target paths", "oninput", new ChangeEventArgs { Value = "no-match" });
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT connection {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            Assert.Equal("", renderer.Value(root, "Find target paths") ?? "");
             var input = $"Canvas XSLT field {field.Id}: {field.Label}";
             await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Graphical review" });
             Assert.Equal("Graphical review", renderer.Value(root, input));
@@ -495,6 +499,73 @@ public sealed class XsltVisualProposalUiTests
             Assert.Equal("{\"unused\":\"retained\"}", settings["parametersJson"]);
             await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
             Assert.Equal(original, JsonSerializer.Serialize(settings));
+        });
+    }
+
+    [Fact]
+    public async Task SharedTree_DuplicateOutputsEditExactFieldAndRepeatDraftUpdatesSourcePaths()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:s='urn:source'><xsl:template match='/s:In'><Out><xsl:for-each select='s:Item'><xsl:choose><xsl:when test='s:Enabled'><Value><xsl:value-of select='s:A'/></Value></xsl:when><xsl:otherwise><Value><xsl:value-of select='s:B'/></Value></xsl:otherwise></xsl:choose></xsl:for-each></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var analysis = Analysis(renderer.Editor);
+            var first = analysis.Fields.Single(item => item.Value == "s:A");
+            var second = analysis.Fields.Single(item => item.Value == "s:B");
+            var repeat = analysis.Fields.Single(item => item.Label == "Repeat source path");
+            string Connection(XsltVisualFieldViewModel item) => $"Select XSLT connection {item.Id}: {item.Label}";
+            string Input(XsltVisualFieldViewModel item) => $"Canvas XSLT field {item.Id}: {item.Label}";
+            await renderer.EventAsync(root, "aria-label", Connection(second), "onclick", new MouseEventArgs());
+            Assert.Equal("s:B", renderer.Value(root, Input(second)));
+            Assert.DoesNotContain(Input(first), renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", Input(second), "oninput", new ChangeEventArgs { Value = "s:Other" });
+            Assert.Contains("Select source /{urn:source}In/{urn:source}Item/{urn:source}Other", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", Connection(first), "onclick", new MouseEventArgs());
+            Assert.Equal("s:A", renderer.Value(root, Input(first)));
+            await renderer.EventAsync(root, "aria-label", Connection(repeat), "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", Input(repeat), "oninput", new ChangeEventArgs { Value = "s:Replacement" });
+            Assert.Contains("Select source /{urn:source}In/{urn:source}Replacement/{urn:source}A", renderer.AriaLabels(root));
+            Assert.DoesNotContain("Select source /{urn:source}In/{urn:source}Item/{urn:source}A", renderer.AriaLabels(root));
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.Contains("Select source /{urn:source}In/{urn:source}Item/{urn:source}A", renderer.AriaLabels(root));
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
+            Assert.Contains("select=\"s:A\"", proposed);
+            Assert.Contains("select=\"s:Other\"", proposed);
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task SharedTree_LargeXsltOutputSearchOpensExactSourceBackedField()
+    {
+        var outputs = string.Concat(Enumerable.Range(0, 1100).Select(index => $"<F{index:D4}/>"));
+        var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Out>"
+            + outputs + "<ZValue><xsl:value-of select='/In/Id'/></ZValue></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(item => item.Value == "/In/Id");
+            Assert.DoesNotContain("Select target /Out/ZValue", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", "Find target paths", "oninput", new ChangeEventArgs { Value = "ZValue" });
+            Assert.Contains("Select target /Out/ZValue", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT connection {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            Assert.Contains("Select target /Out/ZValue", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = "/In/Other" });
+            Assert.Equal(source, settings["xsltText"]);
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            Assert.Contains("select=\"/In/Other\"", (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!);
+            Assert.Equal(source, settings["xsltText"]);
         });
     }
 

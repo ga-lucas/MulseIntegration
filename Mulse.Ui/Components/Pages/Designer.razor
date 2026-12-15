@@ -922,6 +922,12 @@
                     var rightValue = node.Settings.GetValueOrDefault(RightSourceKey) ?? string.Empty;
                     var joinKind = string.IsNullOrWhiteSpace(node.Settings.GetValueOrDefault(JoinKindKey)) ? "Left" : node.Settings[JoinKindKey];
                     var cardinality = string.IsNullOrWhiteSpace(node.Settings.GetValueOrDefault(CardinalityKey)) ? "FanOut" : node.Settings[CardinalityKey];
+                    <div class="map-tabs" role="group" aria-label="Join mapping views">
+                        <button type="button" aria-pressed="@(_joinView == JoinMappingView.Graphical ? "true" : "false")" @onclick="() => _joinView = JoinMappingView.Graphical">Graphical</button>
+                        <button type="button" aria-pressed="@(_joinView == JoinMappingView.Source ? "true" : "false")" @onclick="() => _joinView = JoinMappingView.Source">Source</button>
+                        <button type="button" aria-pressed="@(_joinView == JoinMappingView.Test ? "true" : "false")" @onclick="() => _joinView = JoinMappingView.Test">Test</button>
+                    </div>
+                    <div hidden="@(_joinView != JoinMappingView.Graphical)" aria-label="Graphical join mapping view">
 
                     <h3>Join inputs</h3>
                     <label class="field-label">Left source</label>
@@ -1113,6 +1119,17 @@
                     <HelpTooltip Label="Literal JSON">Literal values are raw JSON, so text literals need quotes: <code>"enriched"</code>.</HelpTooltip>
                     <div class="action-row">
                         <button class="secondary-button" @onclick="@(() => AddJoinMapping(node))">Add mapping</button>
+                    </div>
+                    </div>
+                    <div hidden="@(_joinView != JoinMappingView.Source)" aria-label="Join mapping source view">
+                        <details open>
+                            <summary>Join mapping settings JSON</summary>
+                            <p class="field-hint">The saved join keys and field mappings remain authoritative; graphical controls update these settings and normal flow save persists them.</p>
+                            <pre aria-label="Join mapping source">@JoinSourceJson(node)</pre>
+                        </details>
+                    </div>
+                    <div hidden="@(_joinView != JoinMappingView.Test)" aria-label="Join mapping test view">
+                        <p class="field-hint">Synthetic join preview is deferred until named left/right runtime semantics and local-only fixtures are defined. The join configuration is not executed or delivered from this view.</p>
                     </div>
                 }
                 else if (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render")
@@ -1389,6 +1406,28 @@
                     <button class="secondary-button" @onclick="AddXmlMappingRender">Add XML mapping render</button>
                     <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
                 </div>
+                <details open>
+                    <summary>Mapping entry-point inventory</summary>
+                    <p class="field-hint">This inventory identifies every mapping owner in the designer. Unsupported entries remain read-only or disabled with a reason; selecting an entry does not rewrite or convert it.</p>
+                    <ul aria-label="Mapping entry-point inventory">
+                        @foreach (var mapNode in MappingNodes)
+                        {
+                            <li>@NodeHeading(mapNode): @(IsParsedMappingNode(mapNode) ? "graphical parsed-data editor" : mapNode.ModuleId == "xml-mapping-render" ? "graphical native XML editor" : mapNode.ModuleId == "xslt-render" ? "source-authoritative XSLT with supported visual proposal review" : "unsupported mapping module; read-only")</li>
+                        }
+                        @foreach (var join in AugmentNodes.Where(IsJoinNode))
+                        {
+                            <li>@NodeHeading(join): graphical join editor in Flow Properties; joining remains distinct from render mapping.</li>
+                        }
+                        @foreach (var node in AugmentNodes.Where(IsNativeAugment))
+                        {
+                            <li>@NodeHeading(node): native control-flow mapping owner; edit statements in Augment, not by automatic map conversion.</li>
+                        }
+                        @foreach (var node in MappingNodes.Where(node => node.ModuleId == "odx-program-augment"))
+                        {
+                            <li>@NodeHeading(node): ODX source inventory is read-only; exact native choices require review.</li>
+                        }
+                    </ul>
+                </details>
                 @if (_migration is not null)
                 {
                     <p class="status-banner error compact">@FlowMigrationReportViewModel.ExecutionBlockReason</p>

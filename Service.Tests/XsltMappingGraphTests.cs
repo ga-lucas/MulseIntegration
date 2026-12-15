@@ -102,9 +102,80 @@ public sealed class XsltMappingGraphTests
         Assert.Throws<ArgumentOutOfRangeException>(() => XsltMappingGraph.Focus(nodes, index));
     }
 
-    private static XsltVisualProposalResponseViewModel Analyze(string body)
+    [Fact]
+    public void SharedTrees_ResolveTemplateAndNestedRepeatContextsWithoutDrawingControlInputs()
     {
-        var result = XsltVisualProposalTests.Analyze("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:s='urn:source'><xsl:template match='/'>" + body + "</xsl:template></xsl:stylesheet>");
+        var analysis = Analyze("<Out><xsl:for-each select='s:Item'><xsl:if test='s:Enabled'><Row><xsl:for-each select='s:Detail'><Value><xsl:value-of select='s:Value'/></Value></xsl:for-each><Id><xsl:value-of select='@id'/></Id></Row></xsl:if></xsl:for-each></Out>", "/s:In");
+        var original = System.Text.Json.JsonSerializer.Serialize(analysis);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var value = Assert.Single(tree.Connections.Where(connection => connection.TargetPath == "/Out/Row/Value"));
+        Assert.Equal(["/{urn:source}In/{urn:source}Item/{urn:source}Detail/{urn:source}Value"], value.SourcePaths);
+        Assert.Contains("for-each s:Item", value.Description);
+        Assert.Contains("if s:Enabled", value.Description);
+        Assert.Contains("for-each s:Detail", value.Description);
+        Assert.Equal(["/{urn:source}In/{urn:source}Item/@id"], Assert.Single(tree.Connections.Where(connection => connection.TargetPath == "/Out/Row/Id")).SourcePaths);
+        Assert.All(tree.Connections.Where(connection => connection.Kind is "Condition" or "Repeat context"), connection =>
+        {
+            Assert.Empty(connection.SourcePaths);
+            Assert.Contains("control only", connection.Description);
+        });
+        Assert.Equal(analysis.Fields.Select(field => field.Id), tree.Fields.Select(field => field.Id));
+        Assert.Equal(original, System.Text.Json.JsonSerializer.Serialize(analysis));
+    }
+
+    [Fact]
+    public void SharedTrees_KeepDuplicateBranchFieldsDistinctAndEscapeNamespaceNames()
+    {
+        var analysis = Analyze("<o:Out xmlns:o='https://example.test/out~v1' xmlns:a='https://example.test/attr' a:code='fixed'><xsl:choose><xsl:when test='s:Enabled'><o:Value><xsl:value-of select='/s:In/s:A'/></o:Value></xsl:when><xsl:otherwise><o:Value><xsl:value-of select='/s:In/s:B'/></o:Value></xsl:otherwise></xsl:choose><o:Empty/></o:Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        const string root = "/{https:~1~1example.test~1out~0v1}Out";
+        var branches = tree.Connections.Where(connection => connection.TargetPath == root + "/{https:~1~1example.test~1out~0v1}Value").ToArray();
+        Assert.Equal(2, branches.Length);
+        Assert.NotEqual(branches[0].AccessibleLabel, branches[1].AccessibleLabel);
+        Assert.Equal(["/{urn:source}In/{urn:source}A"], branches[0].SourcePaths);
+        Assert.Equal(["/{urn:source}In/{urn:source}B"], branches[1].SourcePaths);
+        Assert.Contains("when s:Enabled", branches[0].Description);
+        Assert.Contains("otherwise", branches[1].Description);
+        Assert.Contains(root + "/@{https:~1~1example.test~1attr}code", tree.OutputPaths);
+        Assert.Contains(root + "/{https:~1~1example.test~1out~0v1}Empty", tree.OutputPaths);
+        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.Kind == "Constant")).SourcePaths);
+    }
+
+    [Fact]
+    public void SharedTrees_ReprojectRepeatDraftsAndSuppressUnresolvedPathsInsteadOfInventingLinks()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='s:Item'><Relative><xsl:value-of select='s:Value'/></Relative><Absolute><xsl:value-of select='/s:In/s:Fixed'/></Absolute><Self><xsl:value-of select='.'/></Self></xsl:for-each></Out>", "/s:In");
+        var repeat = analysis.Fields.Single(field => field.Label == "Repeat source path");
+        var values = new Dictionary<string, string> { [repeat.Id] = "s:Other" };
+        var changed = XsltTreeMappingProjection.Build(analysis, values);
+        Assert.Equal(["/{urn:source}In/{urn:source}Other/{urn:source}Value"], Assert.Single(changed.Connections.Where(connection => connection.TargetPath == "/Out/Relative")).SourcePaths);
+        Assert.Equal(["/{urn:source}In/{urn:source}Other"], Assert.Single(changed.Connections.Where(connection => connection.TargetPath == "/Out/Self")).SourcePaths);
+        foreach (var invalid in new[] { "//s:Item", "missing:Item", "s:Item[1]" })
+        {
+            values[repeat.Id] = invalid;
+            var unresolved = XsltTreeMappingProjection.Build(analysis, values);
+            var relative = Assert.Single(unresolved.Connections.Where(connection => connection.TargetPath == "/Out/Relative"));
+            Assert.Empty(relative.SourcePaths);
+            Assert.Contains("unresolved draft path/context", relative.Description);
+            Assert.Equal(["/{urn:source}In/{urn:source}Fixed"], Assert.Single(unresolved.Connections.Where(connection => connection.TargetPath == "/Out/Absolute")).SourcePaths);
+        }
+        Assert.Equal("s:Item", repeat.Value);
+        Assert.Equal("s:Item[1]", values[repeat.Id]);
+    }
+
+    [Fact]
+    public void SharedTrees_UnsupportedSourceNeverProducesPartialConnections()
+    {
+        var analysis = Analyze("<Out><xsl:variable name='x' select='/s:In'/><Value><xsl:value-of select='/s:In/s:Value'/></Value></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        Assert.Empty(tree.OutputPaths);
+        Assert.Empty(tree.Connections);
+        Assert.Empty(tree.Fields);
+    }
+
+    private static XsltVisualProposalResponseViewModel Analyze(string body, string match = "/")
+    {
+        var result = XsltVisualProposalTests.Analyze("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:s='urn:source'><xsl:template match='" + match + "'>" + body + "</xsl:template></xsl:stylesheet>");
         return new(result.Classification, result.Diagnostics,
             result.Outline.Select(node => new XsltVisualOutlineViewModel(node.Depth, node.Label, node.Line)).ToArray(),
             result.Fields.Select(field => new XsltVisualFieldViewModel(field.Id, field.Label, field.Value, field.Line, field.NodeIndex)).ToArray(), result.ProposedXslt);

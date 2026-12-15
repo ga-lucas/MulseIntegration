@@ -38,10 +38,10 @@
     <p class="field-hint">Undo history covers the mapping definition in this editor session; it is not a flow-save indicator. Save the flow to persist changes.</p>
     <div class="map-tabs" role="group" aria-label="Map representation">
         <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
-        <button type="button" aria-pressed="@(_view == MapView.Json ? "true" : "false")" @onclick="() => _view = MapView.Json">Mapping JSON</button>
+        <button type="button" aria-pressed="@(_view == MapView.Json ? "true" : "false")" @onclick="() => _view = MapView.Json">Source</button>
         <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
     </div>
-    @if (_loadFailed) { <p role="status">The graphical editor is unavailable for this definition. Open Mapping JSON to inspect or replace it; the original is preserved until a replacement is confirmed.</p> }
+    @if (_loadFailed) { <p role="status">The graphical editor is unavailable for this definition. Open Source to inspect or replace the mapping JSON; the original is preserved until a replacement is confirmed.</p> }
     <fieldset disabled="@(_busy || _loadFailed)">
         <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
         <div class="map-options">
@@ -66,11 +66,17 @@
             @if (_scopes.Count > 0) { <button class="secondary-button" @onclick="LeaveScope">Back to parent mappings</button> }
             <p>Input paths and output paths below are relative to this template. Use the source scope selectors to read a parent or root record.</p>
         </nav>
-        <TreeMappingCanvas InputPaths="CurrentInputFields" OutputPaths="CurrentOutputFields" Fields="CurrentFields"
+        <div class="map-options" role="group" aria-label="Add tree paths">
+            <label>New source path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-input", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-input", $"New input in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
+            <button type="button" class="secondary-button" @onclick="AddInput">Add source path</button>
+            <label>New target path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
+            <button type="button" class="secondary-button" @onclick="AddOutput">Add target path</button>
+        </div>
+        <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="CurrentOutputFields" Fields="CurrentFields"
                            SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" Disabled="@(_busy || _loadFailed)"
                            InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
-                           Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" OpenChildren="OpenCanvasChildren" />
-        <p class="field-hint">Use the tree and connection settings to add paths or discover a target sample. Use the Test tab to discover source paths and test this map. This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
+                           Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
+        <p class="field-hint">Add paths above or use tree and connection settings to discover a target sample. Use the Test tab to discover source paths and test this map. This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
         <details open="@_showDetails">
         <summary>Tree and connection settings</summary>
         <div class="map-board">
@@ -80,10 +86,15 @@
                 <p>Click an input or drag it to Connections to add a mapping. Drop onto a transform to add an input.</p>
                 <button class="secondary-button" draggable="true" @ondragstart='() => BeginInputDrag("")' @ondragend="ClearDrag" @onclick='() => AddInputMapping("")'>Whole record</button>
                 <ul class="field-tree">
-                    @foreach (var path in CurrentInputFields.Distinct(StringComparer.Ordinal))
+                    @foreach (var path in VisibleInputFields)
                     {
                         <li><button class="field-node" draggable="true" aria-pressed="@(_selectedInput == path)" @ondragstart="() => BeginInputDrag(path)" @ondragend="ClearDrag" @onclick="() => AddInputMapping(path)">@Display(path)</button>
-                            <button class="secondary-button" aria-label="@($"Remove input {Display(path)}")" @onclick='() => RequestChange($"Remove input hint {Display(path)}? Existing mappings remain.", () => { CurrentInputFields.RemoveAll(value => value == path); Persist(); })'>Remove field</button></li>
+                            @if (CurrentInputFields.Contains(path, StringComparer.Ordinal))
+                            {
+                                <button class="secondary-button" aria-label="@($"Remove input {Display(path)}")" @onclick='() => RequestChange($"Remove input hint {Display(path)}? Existing mappings remain; it may still be projected from a parent scope.", () => { CurrentInputFields.RemoveAll(value => value == path); Persist(); })'>Remove field</button>
+                            }
+                            else { <span>Derived from parent hint</span> }
+                        </li>
                     }
                 </ul>
             </section>
@@ -162,8 +173,8 @@
                             }
                             <button class="secondary-button" @onclick="() => AddChainStep(field)">Add chain step</button>
                         </details>
-                        <button class="secondary-button" @onclick='() => RequestChange($"Remove mapping {field.TargetPath} and its {field.Fields.Count} direct child mapping(s)?", () => Remove(field))'>Remove mapping</button>
-                    </div>
+                            <button class="secondary-button" @onclick="() => RequestRemove(field)">Remove mapping</button>
+                        </div>
                 }
             </section>
             <section aria-label="Output fields">
@@ -186,6 +197,7 @@
         </div>
         <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
             <h4>Sample / parsed data and preview</h4>
+            <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically.</p>
             <div class="map-options">
                 <label>Sample content
                     <select class="selector" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option></select>
@@ -210,13 +222,22 @@
                     @for (var index = 0; index < _samples.Count; index++) { <option value="@index">Payload @(index + 1)</option> }
                 </select></label>
             }
+            <label>Expected output JSON (optional, not saved)
+                <textarea class="mapping-input" aria-label="Parsed-data expected output" rows="7" value="@_expected" @oninput="ExpectedChanged"></textarea>
+            </label>
+            <p class="field-hint">This preview is local synthetic evidence, not a sandbox. Comparison uses JSON structure, not text formatting or object-property order. A match does not prove production equivalence.</p>
             @if (_parsed is not null)
             {
                 <details><summary>Parsed sample</summary><pre>@_parsed</pre></details>
                 <button class="secondary-button" @onclick="PreviewAsync">Preview parsed-data mapping</button>
                 <HelpTooltip Label="Transform preview execution">Preview invokes the selected installed transforms with supplied sample values. Transforms are trusted plugin code and may access resources required by their settings. No fetch, renderer or delivery runs. Config/secret references are not resolved in preview. Use non-sensitive test data.</HelpTooltip>
             }
-            @if (_preview is not null) { <pre aria-label="Mapped preview">@_preview</pre> }
+            @if (_preview is not null)
+            {
+                @if (_previewMatches is true) { <p role="status">Expected JSON matches.</p> }
+                else if (_previewMatches is false) { <p role="alert">Expected JSON does not match. Review the actual output below; a fixture mismatch is not production equivalence.</p> }
+                <pre aria-label="Mapped preview">@_preview</pre>
+            }
         </div>
     </fieldset>
     <div hidden="@(_view != MapView.Json)" aria-label="Mapping JSON source view">
@@ -279,13 +300,15 @@
     private long _pendingInputRevision;
     private string? _pendingDescription;
     private string? _error, _notice, _selectedInput, _selectedOutput, _parsed, _preview, _binary, _fileName, _sampleContentType;
-    private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "";
+    private bool? _previewMatches;
+    private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "", _expected = "";
     private IReadOnlyList<string> _samples = [];
     private int _sampleIndex, _revision;
     private bool _busy, _loadFailed, _showDetails;
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
+    private IReadOnlyList<string> VisibleInputFields => ScopeInputFields();
     private List<string> CurrentOutputFields => _scopes.Count == 0 ? _map.OutputFields : _scopes[^1].OutputFields;
     private object CurrentScopeOwner => _scopes.Count == 0 ? _map : _scopes[^1];
     private string ScopeLabel => "Root record" + string.Concat(_scopes.Select(template => " > " + template.TargetPath + (template.Kind == "Array" ? " [each item]" : "")));
@@ -363,15 +386,16 @@
     {
         if (field.Kind is not ("Object" or "Array")) { _error = "Choose an Object template or Repeating array first."; return; }
         if (_scopes.Count >= 7) { _error = "Mappings support at most 8 template levels."; return; }
+        if (!CurrentFields.Contains(field)) { _error = "Select a template in the current scope first."; return; }
+        _revision++;
+        CancelChange();
         _scopes.Add(field);
-        if (!RefreshScopeInputs()) { _scopes.RemoveAt(_scopes.Count - 1); return; }
-        ClearSelection(); _error = null; Persist();
+        ClearSelection(); _error = null;
     }
     private void LeaveScope() { _revision++; CancelChange(); if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
-    private bool RefreshScopeInputs()
+    private IReadOnlyList<string> ScopeInputFields()
     {
-        var updates = new List<(ParsedDataFieldViewModel Template, List<string> Paths)>();
-        List<string> current = _map.InputFields, parent = _map.InputFields;
+        IReadOnlyList<string> current = _map.InputFields, parent = _map.InputFields;
         foreach (var field in _scopes)
         {
             var source = field.SourceScope switch { "Root" => _map.InputFields, "Parent" => parent, _ => current };
@@ -379,12 +403,11 @@
                 .Select(path => path[field.SourcePath.Length..]);
             if (field.Kind == "Array")
                 projected = projected.Where(path => path.Length > 0).Select(path => path.IndexOf('/', 1) is var slash && slash >= 0 ? path[slash..] : "");
-            var combined = field.InputFields.Concat(projected).Distinct(StringComparer.Ordinal).ToList();
-            if (combined.Count > 256) { _error = "Nested input discovery exceeds 256 paths. Remove unused fields or use a smaller sample."; return false; }
-            updates.Add((field, combined)); parent = current; current = combined;
+            var combined = field.InputFields.Concat(projected).Distinct(StringComparer.Ordinal).ToArray();
+            parent = current;
+            current = combined;
         }
-        foreach (var update in updates) update.Template.InputFields = update.Paths;
-        return true;
+        return current.Distinct(StringComparer.Ordinal).ToArray();
     }
     private void RequestChange(string description, Action change) { _pendingDescription = description; _pendingChange = change; _pendingInputRevision = Inputs.Revision; }
     private void CancelChange() { _pendingDescription = null; _pendingChange = null; }
@@ -501,10 +524,11 @@
     }
     private void SelectMapping(ParsedDataFieldViewModel field)
     {
+        CancelChange();
         _selectedMapping = field; _selectedInput = field.SourcePath; _selectedOutput = field.TargetPath;
     }
-    private void SelectCanvasInput(string path) { _selectedMapping = null; _selectedInput = path; _error = null; }
-    private void SelectCanvasOutput(string path) { _selectedMapping = null; _selectedOutput = path; _error = null; }
+    private void SelectCanvasInput(string path) { CancelChange(); _selectedMapping = null; _selectedInput = path; _error = null; }
+    private void SelectCanvasOutput(string path) { CancelChange(); _selectedMapping = null; _selectedOutput = path; _error = null; }
     private void AddCanvasConstant() => AddCanvasTemplate("Constant");
     private void AddCanvasTemplate(string kind)
     {
@@ -517,6 +541,13 @@
         CurrentFields.Add(field); SelectMapping(field); _error = null; _showDetails = true; Persist();
     }
     private void OpenCanvasDetails() => _showDetails = true;
+    private void RequestRemoveSelected()
+    {
+        if (_selectedMapping is { } field && CurrentFields.Contains(field)) RequestRemove(field);
+        else _error = "Select a connection in the current scope before removing it.";
+    }
+    private void RequestRemove(ParsedDataFieldViewModel field)
+        => RequestChange($"Remove mapping {field.TargetPath} and its {field.Fields.Count} direct child mapping(s)?", () => Remove(field));
     private void OpenCanvasChildren()
     {
         if (_selectedMapping is { } field) OpenChildren(field);
@@ -606,8 +637,9 @@
     }
     private void SourceChanged(ChangeEventArgs args) { Settings["sourceId"] = args.Value?.ToString() ?? ""; _sampleSource = Settings["sourceId"]; InvalidateSample(); }
     private void FormatChanged(ChangeEventArgs args) { Settings["inputFormat"] = args.Value?.ToString() ?? "Auto"; InvalidateSample(); }
-    private void InvalidateSample() { _revision++; _parsed = _preview = null; _samples = []; _notice = null; }
+    private void InvalidateSample() { _revision++; _parsed = _preview = null; _previewMatches = null; _samples = []; _notice = null; }
     private void ClearBinary() { _binary = _fileName = _sampleContentType = null; InvalidateSample(); }
+    private void ExpectedChanged(ChangeEventArgs args) { _expected = args.Value?.ToString() ?? string.Empty; _preview = null; _previewMatches = null; _revision++; }
     private void SelectSample(ChangeEventArgs args) { if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count) { _revision++; _sampleIndex = index; _parsed = _samples[index]; _preview = null; } }
     private void RequestJsonChange(ChangeEventArgs args)
     {
@@ -698,7 +730,6 @@
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined manual and discovered inputs exceed 256 paths. Remove unused fields or use a smaller sample.");
             _map.InputFields = fields;
-            if (!RefreshScopeInputs()) return;
             _parsed = inspection.ParsedData;
             _samples = inspection.Samples ?? [inspection.ParsedData]; _sampleIndex = 0;
             _notice = $"Discovered {inspection.Fields.Count} paths across {inspection.RecordCount} sample record(s). Sample values are not saved with the flow.";
@@ -733,8 +764,12 @@
         try
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
-            var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json"), default);
-            if (revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed) _preview = result.OutputJson;
+            var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected), default);
+            if (revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed)
+            {
+                _preview = result.OutputJson;
+                _previewMatches = result.MatchesExpected;
+            }
         }
         catch (Exception ex) { if (revision == _revision) _error = $"Unable to preview mapping: {ex.Message}"; }
         finally { _busy = false; }

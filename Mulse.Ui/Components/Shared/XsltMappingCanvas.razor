@@ -1,12 +1,31 @@
 @using Mulse.Ui.Models
 
 <section class="xslt-mapping-designer" aria-label="Graphical XSLT mapping designer">
-    <h4>Graphical XSLT mapping</h4>
-    <p class="field-hint">Select a value, connection, output or control node to inspect it. Solid lines bind values to their exact source-backed node; dashed lines show XML nesting, not execution order. Relative XPath uses the enclosing template/repeat context. This is not an inferred source schema.</p>
+    <h4>Graphical mapping (XSLT-backed)</h4>
+    <p class="field-hint">Select a connection to inspect or edit its source-backed properties. Trees show referenced paths, not an inferred schema. The original source remains authoritative; edits require proposal review and comparison.</p>
+    <MappingCapabilities Kind="MappingCapabilityKind.Xslt" />
     @if (!Editable)
     {
         <p role="status">Read-only canvas: this stylesheet contains unsupported logic. No graphical edits or partial conversion are allowed.</p>
     }
+    <div class="canvas-workbench">
+    <div>
+        @if (Editable)
+        {
+            <h5>Source to target <HelpTooltip Label="XSLT tree paths">Paths use expanded namespace names ({namespace}name); ~1 and ~0 escape slashes and tildes inside a name, not XPath syntax. Relative sources resolve against their template and repeat context. Repeated outputs and alternative branches may share a target path; their cards retain distinct field identities and enclosing scopes. Conditions and repeats are control cards, not source-value lines.</HelpTooltip></h5>
+            <p class="field-hint">Select a connection to edit its existing value in Node properties. Creating connections or changing structure is not supported yet.</p>
+            @if (_tree.Connections.Any(connection => connection.Kind == "Field" && connection.SourcePaths.Count == 0))
+            {
+                <p role="status">Some draft source paths or repeat contexts cannot be resolved. Their source lines are not drawn; use the connection properties to repair the draft, or undo the field edit. The saved XSLT is unchanged.</p>
+            }
+            <TreeMappingSurface OutputPaths="@_tree.OutputPaths" Connections="@_tree.Connections" SelectedConnection="@TreeSelectedIndex" ConnectionSelected="SelectTreeConnection" />
+        }
+        else
+        {
+            <p role="status">Shared tree projection is unavailable for unsupported XSLT. The complete read-only source structure remains available in the advanced graph; the original stylesheet is unchanged.</p>
+        }
+    <details>
+    <summary>Advanced XSLT output and control graph</summary>
     <div class="canvas-toolbar" role="group" aria-label="XSLT canvas navigation">
         <label>Search nodes and values
             <input class="mapping-input" type="search" aria-label="Search XSLT canvas nodes" maxlength="2048" value="@_search" @oninput="e => _search = e.Value?.ToString() ?? string.Empty" />
@@ -39,7 +58,6 @@
             <p role="status" aria-label="XSLT focused branch">Focused on @_nodes[focus].Label (node @(focus + 1)). Showing @_visibleNodes.Count of @_nodes.Count nodes, including ancestor context. @HiddenEditedFields() edited field(s) outside this view. Focusing does not edit or remove hidden branches; all branches remain part of the full proposal and comparison. Selecting a hidden node restores the entire map.</p>
         }
     </div>
-    <div class="canvas-workbench">
         <div class="canvas-scroll" tabindex="0" role="region" aria-label="Scrollable XSLT mapping canvas">
             <div class="canvas-size" style="width: @(XsltMappingGraph.Width * _zoom / 100)px; height: @(CanvasHeight * _zoom / 100)px">
                 <div class="xslt-canvas" style="width: @(XsltMappingGraph.Width)px; height: @(CanvasHeight)px; transform: scale(@Scale)">
@@ -82,6 +100,8 @@
                 </div>
             </div>
         </div>
+    </details>
+    </div>
         <aside id="@($"{_canvasId}-properties")" class="node-properties" tabindex="-1" aria-label="Selected XSLT node properties">
             @if (_selectedIndex is { } selected && selected < _nodes.Count)
             {
@@ -150,6 +170,14 @@
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<XsltVisualEditViewModel> FieldChanged { get; set; }
     private XsltVisualProposalResponseViewModel? _owner;
+    private XsltTreeMappingProjection _tree = new([], [], []);
+    private int? TreeSelectedIndex => _tree.Fields.Select((item, index) => (item, index))
+        .Where(entry => entry.item.Id == _selectedFieldId).Select(entry => (int?)entry.index).FirstOrDefault();
+    private void SelectTreeConnection(int index)
+    {
+        var field = _tree.Fields[index];
+        SelectField(field.NodeIndex, field.Id);
+    }
     private IReadOnlyList<XsltMappingCanvasNode> _nodes = [];
     private IReadOnlyList<XsltMappingCanvasNode> _visibleNodes = [];
     private IReadOnlyDictionary<int, XsltMappingCanvasNode> _visibleByIndex = new Dictionary<int, XsltMappingCanvasNode>();
@@ -195,6 +223,7 @@
     private string Scale => (_zoom / 100m).ToString(System.Globalization.CultureInfo.InvariantCulture);
     protected override void OnParametersSet()
     {
+        _tree = XsltTreeMappingProjection.Build(Analysis, Values);
         if (ReferenceEquals(_owner, Analysis)) return;
         _owner = Analysis;
         _nodes = XsltMappingGraph.Build(Analysis);

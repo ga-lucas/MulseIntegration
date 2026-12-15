@@ -1,0 +1,39 @@
+@using Mulse.Ui.Models
+
+<details aria-label="Mapping interaction and capabilities">
+    <summary>How this map works</summary>
+    <p>Where enabled, select paths and use the available actions to connect them. Select a connection to inspect its settings. Search, paging and expanding trees only change the view; they do not edit or save the map.</p>
+    @switch (Kind)
+    {
+        case MappingCapabilityKind.ParsedData:
+            <dl>
+                <dt>Paths and types</dt><dd>JSON Pointer paths; XML input is normalized into JSON-shaped data, and output is a JSON array. Empty input path means the current whole record. Values retain JSON types where supported.</dd>
+                <dt>Missing and order</dt><dd>Each mapping has Error, Omit or Null missing-input behavior. Array items and ordered transform chains retain their order.</dd>
+                <dt>Structure and scope</dt><dd>Object and repeating-array templates create child scopes; array mappings process multiple items. Current, Parent and Root select the input scope. Samples are hints, not schema validation.</dd>
+                <dt>Editing boundary</dt><dd>Create supported fields, constants, transforms, objects and repeats. The Mapping JSON view is authoritative; this is not lossless XML or general XSLT.</dd>
+            </dl>
+            break;
+        case MappingCapabilityKind.NativeXml:
+            <dl>
+                <dt>Paths and types</dt><dd>XML named paths use namespace prefixes; unprefixed names mean no namespace. Schema trees show type and cardinality cues; inferred samples are hints, not validation.</dd>
+                <dt>Missing and order</dt><dd>Scalar fields use Error, Omit or Default; formula sources read missing values as empty text. Repeats and ordered operations retain their configured order.</dd>
+                <dt>Structure and scope</dt><dd>Supported scalar links can be made within matching repeat scopes. Independently repeating or unsupported fields cannot be connected; validation schemas must be explicitly attached.</dd>
+                <dt>Editing boundary</dt><dd>Existing field, repeat, condition and formula settings remain in the native XML map; destructive changes require review where indicated.</dd>
+            </dl>
+            break;
+        case MappingCapabilityKind.Xslt:
+            <dl>
+                <dt>Paths and types</dt><dd>Source values use XPath in the stylesheet's namespace and template/repeat context. Tree paths display expanded names, not editable XPath or an inferred schema; no field types are inferred.</dd>
+                <dt>Missing and order</dt><dd>The original XSLT runtime determines missing-value and ordering behavior. Repeat and condition cards describe control flow, not direct value assignments.</dd>
+                <dt>Structure and scope</dt><dd>Repeat cardinality is determined by the stylesheet, not the tree view. Alternative branches or repetitions may share a target path; distinct cards preserve their field identity and enclosing scope.</dd>
+                <dt>Editing boundary</dt><dd>Only existing fields in fully supported inline XSLT are editable as proposals. Creating or restructuring connections is not supported. Other stylesheets are read-only; compare and review before applying.</dd>
+            </dl>
+            break;
+        default:
+            throw new InvalidOperationException("Unknown mapping capability kind.");
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public MappingCapabilityKind Kind { get; set; }
+}

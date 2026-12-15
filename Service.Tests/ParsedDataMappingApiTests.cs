@@ -47,6 +47,11 @@ public sealed class ParsedDataMappingApiTests
             var json = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/identifier" });
             var preview = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData), TestContext.Current.CancellationToken);
             Assert.Equal(ParsedDataMapping.Map(json, data.ParsedData, cancellationToken: TestContext.Current.CancellationToken), preview.OutputJson);
+            Assert.Null(preview.MatchesExpected);
+            var matchingFixture = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData, "Json", "[{\"identifier\":\"001\"},{\"identifier\":\"002\"}]"), TestContext.Current.CancellationToken);
+            Assert.True(matchingFixture.MatchesExpected);
+            var mismatchingFixture = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData, "Json", "[{\"identifier\":\"wrong\"}]"), TestContext.Current.CancellationToken);
+            Assert.False(mismatchingFixture.MatchesExpected);
             Assert.Equal(0, catalog.ParserCalls);
             var parsed = await client.InspectParsedDataAsync(new("[{\"id\":1}]", ParserModule: "json-parse"), TestContext.Current.CancellationToken);
             Assert.Equal(1, parsed.RecordCount);

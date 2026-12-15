@@ -57,5 +57,5 @@ public sealed record ParsedMappingSourceViewModel(string Id, string Module, Dict
 public sealed record ParsedDataSampleRequestViewModel(string Text, string Format = "Auto", string RecordPath = "", string? ParserModule = null,
     Dictionary<string, string>? ParserSettings = null, string? BinaryContent = null, string? FileName = null, string? ContentType = null);
 public sealed record ParsedDataInspectionViewModel(string ParsedData, IReadOnlyList<string> Fields, int RecordCount, IReadOnlyList<string>? Samples = null);
-public sealed record ParsedDataPreviewRequestViewModel(string MappingJson, string ParsedData, string Format = "Auto");
-public sealed record ParsedDataPreviewViewModel(string OutputJson);
+public sealed record ParsedDataPreviewRequestViewModel(string MappingJson, string ParsedData, string Format = "Auto", string? ExpectedJson = null);
+public sealed record ParsedDataPreviewViewModel(string OutputJson, bool? MatchesExpected = null);

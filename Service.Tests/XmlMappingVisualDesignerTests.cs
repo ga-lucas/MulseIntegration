@@ -54,6 +54,26 @@ public sealed class XmlMappingVisualDesignerTests
     }
 
     [Fact]
+    public void SharedTree_RejectsAmbiguousDisplayedNamespacePaths()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:schema" xmlns="urn:schema" elementFormDefault="qualified"><xs:element name="Order"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var field = Assert.Single(tree.Roots.Single().Fields, candidate => candidate.Scalar);
+        var prefix = Assert.Single(tree.Namespaces, entry => entry.Value == "urn:schema").Key;
+        var map = new XmlMappingViewModel { Namespaces = new() { [prefix] = "urn:different" }, Fields = [new() { SourcePath = field.Path, TargetPath = "Id" }] };
+        var nodes = XmlMappingGraph.Nodes(map, tree, true);
+        Assert.Equal(2, nodes.Count(node => node.Path == field.Path));
+        var visual = new XmlMappingVisualDesigner { Map = map, SourceTree = tree };
+        var details = (IReadOnlyDictionary<string, TreeMappingNodeDetails>)Invoke(visual, "NodeDetails", nodes)!;
+        Assert.Equal("namespace conflict", details[field.Path].Summary);
+        Assert.Contains("cannot be selected", details[field.Path].Description);
+        Invoke(visual, "SelectTreeSource", field.Path);
+        Assert.Null(GetField(visual, "_source"));
+        Assert.Contains("conflicting namespace", (string)GetField(visual, "_error")!);
+        Assert.Single(map.Fields);
+    }
+
+    [Fact]
     public void Graph_ReportsRequiredUnmappedCardinalityNamespaceAndSearchCollapseStates()
     {
         const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:tree" xmlns="urn:tree" elementFormDefault="qualified"><xs:element name="Order"><xs:complexType><xs:sequence><xs:element name="RequiredId" type="xs:string"/><xs:element name="Optional" type="xs:string" minOccurs="0"/><xs:element name="Tags" type="xs:string" minOccurs="0" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>""";
@@ -944,6 +964,39 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal(original, editor.Value);
         Assert.Contains("32 prefixes", (string)GetField(editor, "_error")!);
         Assert.Equal(3, XmlMappingGraph.Key("/s:Root/s:Id", new Dictionary<string, string> { ["s"] = "urn:x}/{}Name" }).Split('/').Length);
+    }
+
+    [Fact]
+    public async Task SchemaConstant_UsesExistingNamespaceAndRejectsOverlapRootAndFieldLimit()
+    {
+        var target = Tree(NativeMapImportTests.TargetXsd);
+        var selection = Select(target, "/Result/Number");
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "t:Result", Namespaces = new() { ["t"] = "urn:target" }
+        }, Options);
+        var editor = new XmlMappingEditor { Value = original };
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        var saved = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!;
+        Assert.Equal("Number", Assert.Single(saved.Fields).TargetPath);
+        Assert.Equal("", saved.Fields[0].Constant);
+        Assert.Equal("urn:target", saved.Namespaces["t"]);
+        var after = editor.Value;
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        Assert.Equal(after, editor.Value);
+        Assert.Contains("overlaps", (string)GetField(editor, "_error")!);
+        var wrongRoot = selection with { Root = selection.Root with { Path = "/n1:Other" }, Field = selection.Field with { Path = "/n1:Other/Number" } };
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", wrongRoot)!;
+        Assert.Equal(after, editor.Value);
+        Assert.Contains("conflict", (string)GetField(editor, "_error")!);
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        map.Fields.AddRange(Enumerable.Range(0, 511).Select(index => new XmlFieldMappingViewModel { TargetPath = "Other" + index, Constant = "value" }));
+        await (Task)Invoke(editor, "WriteAsync")!;
+        var full = editor.Value;
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        Assert.Equal(full, editor.Value);
+        Assert.Contains("512", (string)GetField(editor, "_error")!);
     }
 
     [Fact]

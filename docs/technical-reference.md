@@ -1148,7 +1148,7 @@ characters and 256 versions per export; 2 million policy JSON characters; 512 ru
 ### Mapping parsed data (Excel, JSON, flat files, HL7, XML and plugin output)
 
 Add **Map parsed data** from the Toolbox or **Add tree map (parsed data)** in the Mapping workspace.
-The default **Graphical** tab shows source and target paths as trees with selectable connections. Select both paths and choose **Connect selected fields**; select a connection and choose **Edit selected connection** for its properties. **Add object** and **Add repeat** create nested mapping templates, and **Open selected child scope** edits their children. Use **Tree and connection settings** to add paths or discover a target sample; use **Test** to discover source paths and preview. Lines display current-scope direct fields and transform inputs only; card summaries and connection settings expose other scopes, conditions and transform chains. Trees are limited to 1,024 displayed paths each, with an explicit notice when truncated; the underlying map is not truncated.
+The default **Graphical** tab shows source and target paths as trees with selectable connections. Add paths above the canvas or discover them from samples. Select both paths and choose **Connect selected fields**; select a connection and choose **Edit selected connection** for its properties. **Add object** and **Add repeat** create nested mapping templates, and **Open selected child scope** edits their children. Use **Tree and connection settings** to discover a target sample; use **Test** to discover source paths and preview. Lines display current-scope direct fields and transform inputs only; card summaries and connection settings expose other scopes, conditions and transform chains. Trees show at most 1,024 paths per page, with search and paging across all available paths; the underlying map is not truncated.
 
 **Mapping JSON** exposes this runtime's authoritative mapping document for copying, pasting or loading a UTF-8 JSON file (maximum 262,144 characters). It is not XSLT or a general-purpose JSON transformation language. A replacement requires review and confirmation and can be undone; unapplied JSON must be applied or explicitly discarded before loading a file. Invalid definitions disable the graphical editor but remain available in the JSON tab for correction. Save the flow to persist a confirmed replacement. Other map types retain their existing representations and execution semantics.
 
@@ -1292,10 +1292,12 @@ source definitions and choices are not replaced. Full adapter configuration stay
 All choices/stages reuse the same map editor. **Add XSLT map** creates a render-only route; add a delivery node and save explicitly.
 This is the preliminary single-payload authoring baseline, not signoff for named-message composition or live destinations.
 
-A visual map has one saved, authoritative `mappingJson` definition. Its **Graphical**, **XSLT**
-and **Test** views open on Graphical by default. The XSLT view shows a read-only generated stylesheet. Compilation uses the runtime
-engine, needs no sample, and does not change module identity or settings. Edits invalidate the
-compiled view. Generated stylesheets may use Mulse extension functions; another XSLT host is
+A native visual map has one saved, authoritative `mappingJson` definition. Its **Graphical**, **Source**
+and **Test** views open on Graphical by default. Source exposes the authoritative JSON for copying or pasting;
+replacement requires confirmation and can be undone. Unapplied source text and graphical navigation remain in the
+session when switching views. Under Source, **Generated XSLT** is an optional read-only view of the current applied map;
+choose **Generate XSLT** to compile it. Compilation uses the runtime engine, needs no sample, and does not change module
+identity or settings. Edits invalidate the compiled view. Generated stylesheets may use Mulse extension functions; another XSLT host is
 not assumed compatible. A pending compile is discarded when the map owner or renderer changes or when the map changes
 and changes back, rather than publishing an older result. Custom XSLT keeps its original `xsltText` or `xsltPath`, `parametersJson`
 and `outputExtension`; arbitrary XSLT-to-visual import is not implemented. Merely opening a map,
@@ -1385,9 +1387,21 @@ single-map responses retain their top-level stylesheet and return no stage trace
 
 Custom XSLT editors (including selection choices and pipeline stages) open on **Graphical**, with **XSLT** and **Test** as separate views. The selected visible map automatically analyzes inline text; **Analyze inline XSLT** retries analysis. Service paths and missing inline text cannot be analyzed here. Unsupported or partially supported stylesheets show diagnostics and remain read-only. Source and runtime settings are in **XSLT**, and review, comparison and synthetic preview are in **Test**. Switching views retains the current visual draft and review.
 
-On the source-backed canvas, paths, tests and constants on the left connect to their exact output/control nodes on the right. Dashed lines show
-XML containment, not execution order; repeat, condition and choose branches retain their source hierarchy.
-Select a value or connection to edit that exact field; select an output/control node to see all its properties.
+Supported XSLT now opens on the same source-tree / connection / target-tree surface as parsed-data and native XML maps.
+Select a connection to edit that exact source-backed field in **Node properties**. Relative value paths resolve against
+the template match and enclosing repeats; absolute paths retain their document context. Namespace names use expanded
+`{namespace-uri}local-name` identity, with `~1` for slashes and `~0` for tildes inside a segment; these display paths are
+not editable XPath syntax. Output attributes and empty literal output elements are included. Duplicate output paths
+in repeated structures or alternative branches share a tree node but retain separate connection cards, field IDs
+and scope descriptions. Conditions and repeats are control cards, not value-source lines. Invalid or unresolved
+draft paths suppress the affected source lines with an explicit status; they never create invented dependencies.
+Existing field undo/redo also updates this projection. No new links or structure can be created through this adapter yet.
+Unsupported stylesheets do not receive a partial shared-tree projection; their original read-only graph remains available.
+
+Under **Advanced XSLT output and control graph**, paths, tests and constants on the left connect to their exact
+output/control nodes on the right. Dashed lines show XML containment, not execution order; repeat, condition and
+choose branches retain their source hierarchy. Select a value or connection to edit that exact field;
+select an output/control node to see all its properties.
 **Show all node properties** restores the full inspector for multi-value nodes. Child-node buttons and enclosing
 repeat/condition scopes navigate the exact source hierarchy, including repeated identical paths.
 **Search nodes and values** matches labels, original values and edited values without case sensitivity;
@@ -1458,7 +1472,7 @@ walkthroughs remain separate verification work.
 
 The product direction is one graphical tree-to-tree mapping experience for all maps, reusable inside the flow designer or separately. Users should primarily work with source and target trees, connections, transformations, conditions and repeats; XML, JSON and other tree-shaped data should share that interaction. JSON, XSLT or another backing format is a secondary implementation detail. Existing maps should open in the same experience without silently discarding or changing unsupported logic; safe representation and execution boundaries still need design.
 
-This is a goal, not the current implementation. Today native XML mapping and supported XSLT have separate canvases; parsed-data mapping has its own source/target tree canvas backed by the existing JSON-output runtime. Source-backed XSLT supports reviewed field edits only for a conservative subset. Adding/removing/reordering its structure and schema-assisted XSLT connections remain future work. The advanced XSLT outline is not the primary visual editor or a universal mapper.
+This is a goal, not the current implementation. Parsed-data and native XML maps share a tree-and-connection surface, with separate adapters and unchanged runtimes. For native XML, select supported schema fields in the shared trees and use **Connect fields**; compatible first repeating records and source replacement require review, and scalar links inside matching repeat scopes are supported. Select mapped fields, repeats or record conditions to open their settings. Inspect XSDs or infer synthetic sample hints to expose unmapped fields; saved paths without schema or sample information cannot create links on this surface. Cardinality and unsupported-node status are displayed for selections. XML formula value inputs are linked; condition inputs are not represented as value links. The map's saved XML definition remains authoritative, and further XML controls remain under **XML schema and advanced graphical controls**. Supported XSLT maps also use the shared tree surface, with exact-field property editing through the existing reviewed proposal workflow; their original source-structure graph is secondary. Adding/removing/reordering its structure and schema-assisted XSLT connections remain future work. The advanced XSLT outline is not a universal mapper.
 
 In **Flow Designer > Mapping**, choose **Add XML mapping render**. The builder has **Flow / Mapping**
 workspace tabs: Mapping uses the full work area instead of floating over the flow canvas. Choose the mapping
@@ -1470,10 +1484,51 @@ Switching tabs or map selection preserves transient schema inputs, sample XML, p
 positions during the editing session; only **Create flow / Save flow** persists flow/mapping definitions.
 Use Left/Right or Home/End on the workspace tabs to navigate by keyboard.
 
+The shared parsed-data/native XML/supported XSLT trees offer **Find source paths** and **Find target paths** (case-insensitive
+full-path search across the complete available tree). Matches include their ancestors even inside collapsed branches;
+clear the search to return to the previous collapsed view. Each tree shows at most 1,024 paths per page. Use its independent
+previous/next controls to reach all results; ancestors may be on earlier pages. Use each branch's **+ / -** button to
+expand/collapse it, or **Show all paths** to clear both searches, expand both trees and return to the first pages.
+**Find connections** searches all connection kinds, paths, descriptions and accessible labels. At most 128 cards and
+their lines render per connection page; use the independent connection controls to browse matching cards. Lines to hidden
+endpoints are not drawn, with an explicit status message. Selecting a card clears tree searches, expands its ancestors and
+opens pages containing its first source and target before opening the same settings. The selected-connection controls list
+each source and target, including multi-input sources on different pages; choose one to reveal its tree page. **Show selected
+connection** clears the connection search and returns to its card, even after browsing another page. **Show all paths** resets
+the trees, not the connection search. Navigation never edits the mapping or creates an undo entry. In parsed-data nested object
+and repeat scopes, saved input hints are combined with transient projections from the current, parent or root scope. Projected
+hints are not saved just by browsing; explicitly added hints remain editable. Removing a saved hint does not remove a matching
+projection from a parent. Each saved list retains its 256-hint limit, while the combined display may contain more than 256 paths;
+the shared-tree paging limit still applies. Changing canvas selection cancels a pending parsed-data removal review.
+
+Native XML shared-tree nodes show mapped state, XSD/sample/unverified provenance and cardinality, with a tooltip and accessible
+description for support and namespace details. A complex record is not a scalar field; a sample is not a schema or validation.
+Synthesized ancestors may have no field metadata. Paths with conflicting namespace identities cannot be selected on the shared tree;
+resolve the namespace conflict first. These cues do not expose declared XSD types. XSLT tree nodes are inspection-only; select
+their connection cards to edit the existing XPath or constant in Node properties. These limits apply to the shared canvas, not
+to the separate advanced graphs or all backend processing.
+
+**How this map works** describes the common interaction and each adapter's distinct path, type, missing-value, ordering,
+cardinality, scope and editing boundaries. The visual contract for existing and future adapters is: keep source and target
+trees and identifiable connection cards consistent; make selection and navigation keyboard-operable; expose backend-specific
+semantics and unsupported actions rather than suggesting that runtimes are interchangeable; and keep inspection/navigation
+separate from map edits. The contract does not imply every entry point or structural edit is implemented. Parsed-data maps
+use JSON Pointer paths and their configured missing policy; native XML uses namespaced paths, configured repeat scopes and
+XML missing policies; XSLT retains stylesheet-defined XPath, context, ordering and cardinality and requires reviewed proposals.
+
 Explanatory guidance is behind **?** help controls: hover, focus with Tab, or click/tap to keep help open;
 press Escape or click again to dismiss. Errors, import-execution blocks and unsaved status remain visible.
-**Map settings**, **Field settings**, **Mapping definition JSON** and **Test map with synthetic XML** are collapsible in the shared map editor.
-Selecting a visual connection/operation or adding a field opens its field settings automatically.
+**Map settings** and **Field settings** remain secondary sections in the graphical XML editor. The authoritative JSON
+and synthetic test are in Source and Test respectively (the embedded workspace supplies its own Test view).
+Selecting a visual connection/operation or adding a field opens its field settings automatically. For native XML, select a
+supported, non-repeating scalar target from an inspected XSD or sample hint and choose **Add constant to selected target**.
+It creates an empty text constant and opens field settings so you can edit the value. The target root and namespaces must
+match the map; duplicates, overlapping fields and unsupported/repeating targets are rejected. Sample hints are not validation.
+In the shared tree, select a parsed-data connection or XML field and use **Review removing selected connection** (or the XML
+equivalent) to review deletion before confirming. Parsed-data object/repeat deletion also removes its child mappings; the review
+shows the direct-child count. A selected native XML repeat or record condition can likewise be removed from the canvas after
+review; its fields remain and may become invalid or unconditional. Changing the selected control cancels the pending review.
+Confirmed deletions use the existing undo history. XSLT connections cannot be removed graphically.
 
 The **Visual mapping designer** shows hierarchical source paths on the left, target paths on the right,
 connection lines and ordered operation nodes in the middle. Each connection card also shows its enclosing
@@ -2318,8 +2373,11 @@ stays fixed after creation. Unnamed existing flows display their ID. Names need 
 flow list shows the ID as well. Names survive duplication, enable/disable, categorization and backup/restore.
 
 Search flows by name, ID, category, module, or source-node ID. Combine saved user-defined categories with
-status, trigger, module, and unresolved-configuration filters, sort by ID, and browse ten flows per page.
-Use **Categorize** to assign or clear a category; categories are saved in runtime state and retained
+status, trigger, module, and unresolved-configuration filters and sort by ID. Search text, filters and sort
+are stored in this browser's local storage and restored when returning to the list; **Clear filters** also
+removes the stored selection. They are shared by users of the same browser profile and origin, not synced
+across browsers. If browser storage is unavailable, the page reports this and filters still work for the
+current visit. Use **Categorize** to assign or clear a category; categories are saved in runtime state and retained
 when enabling a flow or saving it in the designer. Each flow on the Flows page has a stronger boundary and
 status stripe, a separate header/action area, metadata, labeled Augment/Render/Deliver tiles, and a
 checkpoint footer in both light and dark themes. Status remains written in text, not color alone.

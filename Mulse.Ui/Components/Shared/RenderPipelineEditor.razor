@@ -3,6 +3,12 @@
 
 <fieldset>
     <legend>Ordered renderer stages</legend>
+    <div class="map-tabs" role="group" aria-label="Renderer pipeline mapping views">
+        <button type="button" aria-pressed="@(_view == PipelineView.Graphical ? "true" : "false")" @onclick="() => _view = PipelineView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == PipelineView.Source ? "true" : "false")" @onclick="() => _view = PipelineView.Source">Source</button>
+        <button type="button" aria-pressed="@(_view == PipelineView.Test ? "true" : "false")" @onclick="() => _view = PipelineView.Test">Test</button>
+    </div>
+    <div hidden="@(_view != PipelineView.Graphical)" aria-label="Graphical renderer pipeline view">
     <p>Each stage receives the entire previous output batch. Add stages and move them into execution order. Native pipelines work in scratch flows; they do not translate BizTalk components. Nested pipelines and dispatch stages are not supported.</p>
     <div role="group" aria-label="Renderer stage history">
         <button type="button" class="secondary-button" disabled="@(_undo.Count == 0)" @onclick="UndoAsync">Undo stage edit</button>
@@ -50,14 +56,24 @@
         }
         <button type="button" class="secondary-button" disabled="@(_stages.Count >= 32)" @onclick="Add">Add renderer stage</button>
     }
-    <details>
-        <summary>Advanced renderer stages JSON</summary>
-        <textarea class="mapping-input" aria-label="Renderer pipeline stages JSON" value="@Value" @onchange="ReplaceJson"></textarea>
-    </details>
-    @if (!_loadFailed && _stages.Count > 0)
-    {
-        <XmlMapPreview Module="render-pipeline" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' />
-    }
+    </div>
+    <div hidden="@(_view != PipelineView.Source)" aria-label="Renderer pipeline source view">
+        <details open>
+            <summary>Advanced renderer stages JSON</summary>
+            <p class="field-hint">This JSON is the authoritative source for pipeline stage order and stage settings.</p>
+            <textarea class="mapping-input" aria-label="Renderer pipeline stages JSON" value="@Value" @onchange="ReplaceJson"></textarea>
+        </details>
+    </div>
+    <div hidden="@(_view != PipelineView.Test)" aria-label="Renderer pipeline test view">
+        @if (!_loadFailed && _stages.Count > 0)
+        {
+            <XmlMapPreview Module="render-pipeline" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' />
+        }
+        else
+        {
+            <p class="field-hint">Repair the pipeline source before synthetic testing. Opening or browsing this view does not save or rewrite stages.</p>
+        }
+    </div>
 </fieldset>
 
 @code {
@@ -67,6 +83,8 @@
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool AllowEmpty { get; set; }
     [Parameter] public object? Owner { get; set; }
+    private enum PipelineView { Graphical, Source, Test }
+    private PipelineView _view;
     private readonly List<string> _undo = [];
     private readonly List<string> _redo = [];
     private object? _loadedOwner;

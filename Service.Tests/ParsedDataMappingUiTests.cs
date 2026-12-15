@@ -58,7 +58,14 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("Connect fields", html);
             Assert.Contains("Discover input fields", html);
             Assert.Contains("Raw sample through source parser", html);
+            Assert.Contains("aria-label=\"Parsed-data expected output\"", html);
+            Assert.Contains("not a sandbox", html);
+            Assert.Contains("does not prove production equivalence", html);
             Assert.Contains("aria-label=\"Map representation\"", html);
+            Assert.Matches("aria-pressed=\"false\"[^>]*>Source</button>", html);
+            Assert.Contains("aria-label=\"Add tree paths\"", html);
+            Assert.Contains("Add source path", html);
+            Assert.Contains("Add target path", html);
             Assert.Contains("aria-label=\"Mapping JSON source view\"", html);
             Assert.Contains("aria-label=\"Test mapping view\"", html);
             Assert.Contains("aria-label=\"Load mapping JSON file\"", html);
@@ -182,6 +189,108 @@ public sealed class ParsedDataMappingUiTests
         await (Task)Invoke(transform, "SetInputAsync", input, "/new")!;
         Assert.Equal("/new", input.SourcePath);
         Assert.False(inputs.HasEntries);
+    }
+
+    [Fact]
+    public void NestedScopeNavigation_ProjectsHintsWithoutEditingOrAddingHistory()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var original = """{"inputFields":["/orders/0/id","/orders/0/lines/0/sku"],"fields":[{"kind":"Array","sourcePath":"/orders","targetPath":"/items","fields":[{"kind":"Array","sourcePath":"/lines","targetPath":"/lines","fields":[]}]}]}""";
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        var editor = Editor(settings, new MulseApiClient(http));
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var orders = Assert.Single(map.Fields);
+        var lines = Assert.Single(orders.Fields);
+        Invoke(editor, "OpenChildren", orders);
+        var hints = (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!;
+        Assert.Contains("/id", hints);
+        Assert.Contains("/lines/0/sku", hints);
+        Assert.Empty(orders.InputFields);
+        Invoke(editor, "OpenChildren", lines);
+        Assert.Contains("/sku", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Assert.Empty(lines.InputFields);
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.Empty((IEnumerable)Field(editor, "_undo").GetValue(editor)!);
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "LeaveScope");
+        Assert.Equal(original, settings["mappingJson"]);
+        Invoke(editor, "Undo");
+        Assert.Equal(original, settings["mappingJson"]);
+        Invoke(editor, "OpenChildren", orders);
+        Invoke(editor, "AddInputMapping", "/id");
+        Assert.NotEqual(original, settings["mappingJson"]);
+        Invoke(editor, "Undo");
+        Assert.Equal(original, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData("Current", "/lines")]
+    [InlineData("Parent", "/rootlines")]
+    [InlineData("Root", "/rootlines")]
+    public void NestedScopeNavigation_ProjectsCurrentParentAndRootInputs(string scope, string path)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var child = new ParsedDataFieldViewModel { Kind = "Array", SourceScope = scope, SourcePath = path, TargetPath = "/lines", InputFields = ["/manual"] };
+        var map = new ParsedDataMapViewModel
+        {
+            InputFields = ["/orders/0/lines/0/sku", "/orders/0/a~1b", "/rootlines/0/sku"],
+            Fields = [new ParsedDataFieldViewModel { Kind = "Array", SourcePath = "/orders", TargetPath = "/orders", Fields = [child] }]
+        };
+        var original = JsonSerializer.Serialize(map, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        var editor = Editor(settings, new MulseApiClient(http));
+        var loaded = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", loaded.Fields[0]);
+        Assert.Contains("/a~1b", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Invoke(editor, "OpenChildren", loaded.Fields[0].Fields[0]);
+        var visible = (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!;
+        Assert.Contains("/sku", visible);
+        Assert.Contains("/manual", visible);
+        Assert.Equal(original, settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void NestedScopeNavigation_DoesNotTruncateCombinedSavedAndProjectedHints()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var map = new ParsedDataMapViewModel
+        {
+            InputFields = Enumerable.Range(0, 256).Select(index => $"/orders/0/id{index}").ToList(),
+            Fields = [new ParsedDataFieldViewModel
+            {
+                Kind = "Array", SourcePath = "/orders", TargetPath = "/orders",
+                InputFields = Enumerable.Range(0, 256).Select(index => $"/manual{index}").ToList()
+            }]
+        };
+        var original = JsonSerializer.Serialize(map, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        var editor = Editor(settings, new MulseApiClient(http));
+        var loaded = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", loaded.Fields[0]);
+        var visible = (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!;
+        Assert.Equal(512, visible.Count);
+        Assert.Contains("/id255", visible);
+        Assert.Contains("/manual255", visible);
+        Assert.Equal(original, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData("SelectMapping")]
+    [InlineData("SelectCanvasInput")]
+    [InlineData("SelectCanvasOutput")]
+    public void ChangingSelection_CancelsReviewedRemoval(string selectionMethod)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var editor = Editor(new Dictionary<string, string> { ["mappingJson"] = "{}" }, new MulseApiClient(http));
+        Invoke(editor, "AddInputMapping", "/first");
+        Invoke(editor, "AddInputMapping", "/second");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "SelectMapping", map.Fields[0]);
+        Invoke(editor, "RequestRemoveSelected");
+        Assert.NotNull(Field(editor, "_pendingChange").GetValue(editor));
+        Invoke(editor, selectionMethod, selectionMethod == "SelectMapping" ? map.Fields[1] : "/other");
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal(2, map.Fields.Count);
     }
 
     [Fact]
@@ -413,14 +522,17 @@ public sealed class ParsedDataMappingUiTests
         var orders = Assert.Single(map.Fields); orders.Kind = "Array"; Invoke(editor, "KindChanged", orders);
         Invoke(editor, "AssignOutput", "/invoices"); Invoke(editor, "OpenChildren", orders);
         Assert.Null(Field(editor, "_selectedMapping").GetValue(editor));
-        Assert.Contains("/id", orders.InputFields); Assert.Contains("/lines/0/sku", orders.InputFields);
+        var orderInputs = (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!;
+        Assert.Contains("/id", orderInputs); Assert.Contains("/lines/0/sku", orderInputs);
+        Assert.Empty(orders.InputFields);
         Invoke(editor, "AddInputMapping", "/id");
         var id = Assert.Single(orders.Fields); Invoke(editor, "AssignOutput", "/number"); Invoke(editor, "AddCondition", id);
         id.Conditions[0].SourcePath = "/active"; id.Conditions[0].Operator = "Equals"; id.Conditions[0].ValueJson = "true";
         id.Otherwise = "Constant"; id.OtherwiseJson = "\"draft\"";
         Invoke(editor, "AddInputMapping", "/lines");
         var lines = orders.Fields[1]; lines.Kind = "Array"; Invoke(editor, "KindChanged", lines); Invoke(editor, "AssignOutput", "/items");
-        Invoke(editor, "OpenChildren", lines); Assert.Contains("/sku", lines.InputFields);
+        Invoke(editor, "OpenChildren", lines); Assert.Contains("/sku", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Assert.Empty(lines.InputFields);
         Invoke(editor, "AddInputMapping", "/sku"); var sku = Assert.Single(lines.Fields);
         Invoke(editor, "AddChainStep", sku); sku.TransformChain[0].Module = "uppercase-transform";
         Invoke(editor, "AddChainStep", sku); sku.TransformChain[1].Module = "concat-transform";

@@ -3,6 +3,12 @@
 
 <fieldset>
     <legend>Dynamic map / renderer choices</legend>
+    <div class="map-tabs" role="group" aria-label="Renderer choice mapping views">
+        <button type="button" aria-pressed="@(_view == ChoiceView.Graphical ? "true" : "false")" @onclick="() => _view = ChoiceView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == ChoiceView.Source ? "true" : "false")" @onclick="() => _view = ChoiceView.Source">Source</button>
+        <button type="button" aria-pressed="@(_view == ChoiceView.Test ? "true" : "false")" @onclick="() => _view = ChoiceView.Test">Test</button>
+    </div>
+    <div hidden="@(_view != ChoiceView.Graphical)" aria-label="Graphical renderer choice view">
     <p class="field-hint">Map implementations are configurable native renderers: choose a visual XML mapping, an ordered renderer pipeline, or a loaded plugin. BizTalk development tools and reference input/output files are not required to configure these choices. Reference fixtures are optional parity evidence; configuring a replacement does not verify equivalence or enable an imported flow.</p>
     @if (OdxMode)
     {
@@ -86,16 +92,26 @@
             </div>
         }
         <button class="secondary-button" disabled="@(_choices.Count >= 128)" @onclick="Add">Add renderer choice</button>
-        @if (!OdxMode && !NativeSelectionMode)
-        {
-            <XmlMapPreview Module="@(SettingsModule)" Settings="Settings" />
-        }
-    }
-    <details>
-        <summary>Advanced renderer choices JSON</summary>
-        <textarea class="mapping-input" aria-label="Renderer choices JSON" value="@Settings.GetValueOrDefault("casesJson", "[]")" @onchange="ReplaceJson"></textarea>
-    </details>
-</fieldset>
+            }
+            </div>
+            <div hidden="@(_view != ChoiceView.Source)" aria-label="Renderer choice source view">
+                <details open>
+                    <summary>Advanced renderer choices JSON</summary>
+                    <p class="field-hint">This JSON is the authoritative source for configured choices; graphical edits update it and require normal flow save persistence.</p>
+                    <textarea class="mapping-input" aria-label="Renderer choices JSON" value="@Settings.GetValueOrDefault("casesJson", "[]")" @onchange="ReplaceJson"></textarea>
+                </details>
+            </div>
+            <div hidden="@(_view != ChoiceView.Test)" aria-label="Renderer choice test view">
+                @if (!OdxMode && !NativeSelectionMode)
+                {
+                    <XmlMapPreview Module="@(SettingsModule)" Settings="Settings" />
+                }
+                else
+                {
+                    <p class="field-hint">Synthetic named-message preview is not enabled here until its runtime grouping semantics are defined. ODX and native selections preserve source-authoritative behavior.</p>
+                }
+            </div>
+        </fieldset>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
@@ -106,6 +122,8 @@
     [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public string SettingsModule { get; set; } = "render-dispatch";
+    private enum ChoiceView { Graphical, Source, Test }
+    private ChoiceView _view;
     private RendererChoice? _selectedChoice, _pendingChoice, _pendingRemoval;
     private string? _pendingModule, _pendingModuleSnapshot, _removalSnapshot;
     private readonly record struct ChoiceSnapshot(bool Exists, string? Value);

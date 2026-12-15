@@ -63,6 +63,8 @@ public sealed class RenderPipelineUiTests
         var parsed = RenderPipelineDefinition.Read(saved);
         Assert.Equal(new[] { "second", "first" }, parsed.Select(stage => stage.Module)); Assert.Equal("default", parsed[1].Settings["option"]);
         var html = await Render<RenderPipelineEditor>(new() { ["Value"] = saved, ["Modules"] = Modules });
+        Assert.Contains("aria-label=\"Renderer pipeline mapping views\"", html);
+        Assert.Contains("Graphical", html); Assert.Contains("Source", html); Assert.Contains("Test", html);
         Assert.Contains("Move stage earlier", html); Assert.Contains("Add renderer stage", html); Assert.Contains("Stage option", html);
         Assert.DoesNotContain("render-pipeline (render-pipeline)", html);
 

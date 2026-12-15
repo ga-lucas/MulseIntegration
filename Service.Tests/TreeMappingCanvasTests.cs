@@ -46,6 +46,85 @@ public sealed class TreeMappingCanvasTests
     }
 
     [Fact]
+    public async Task CanvasNavigation_CollapsesSearchesAndRevealsConnectionsWithoutEditingMap()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var field = new ParsedDataFieldViewModel { SourcePath = "/orders/item/id", TargetPath = "/invoice/line/id" };
+            var original = JsonSerializer.Serialize(field);
+            ParsedDataFieldViewModel? selected = null;
+            var root = await renderer.MountAsync(new Dictionary<string, object?>
+            {
+                ["InputPaths"] = new[] { "/orders/item/id", "/orders/item/name", "/orders2/id" },
+                ["OutputPaths"] = new[] { "/invoice/line/id", "/invoice/line/name" },
+                ["Fields"] = new[] { field },
+                ["MappingSelected"] = EventCallback.Factory.Create<ParsedDataFieldViewModel>(new object(), value => selected = value)
+            });
+            Assert.Equal(2, renderer.ConnectionLineCount(root));
+            await renderer.ClickAsync(root, "Collapse source /orders");
+            Assert.False(renderer.HasElement(root, "Select source /orders/item/id"));
+            Assert.True(renderer.HasElement(root, "Select source /orders2/id"));
+            Assert.Equal("false", renderer.Attribute(root, "Expand source /orders", "aria-expanded"));
+            Assert.Equal(1, renderer.ConnectionLineCount(root));
+            await renderer.ClickAsync(root, "Collapse target /invoice");
+            Assert.False(renderer.HasElement(root, "Select target /invoice/line/id"));
+            Assert.Equal(0, renderer.ConnectionLineCount(root));
+            Assert.Contains("Some connection endpoints are hidden", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select connection to /invoice/line/id"));
+            await renderer.InputAsync(root, "Find source paths", "  ITEM/ID  ");
+            Assert.True(renderer.HasElement(root, "Select source /orders"));
+            Assert.True(renderer.HasElement(root, "Select source /orders/item"));
+            Assert.True(renderer.HasElement(root, "Select source /orders/item/id"));
+            Assert.False(renderer.HasElement(root, "Select source /orders/item/name"));
+            Assert.False(renderer.HasElement(root, "Select source /orders2/id"));
+            Assert.Equal(true, renderer.Attribute(root, "Collapse source /orders", "disabled"));
+            await renderer.InputAsync(root, "Find target paths", "not-found");
+            Assert.Contains("No target paths to show", renderer.Text(root));
+            Assert.Null(selected);
+            Assert.Equal(original, JsonSerializer.Serialize(field));
+            await renderer.ClickAsync(root, "Select connection to /invoice/line/id");
+            Assert.Same(field, selected);
+            Assert.Equal("", renderer.Attribute(root, "Find source paths", "value") ?? "");
+            Assert.Equal("", renderer.Attribute(root, "Find target paths", "value") ?? "");
+            Assert.True(renderer.HasElement(root, "Select source /orders/item/id"));
+            Assert.True(renderer.HasElement(root, "Select target /invoice/line/id"));
+            Assert.Equal(2, renderer.ConnectionLineCount(root));
+            Assert.DoesNotContain("Some connection endpoints are hidden", renderer.Text(root));
+            Assert.Equal(original, JsonSerializer.Serialize(field));
+        });
+    }
+
+    [Fact]
+    public async Task CanvasNavigation_ResetRestoresAllPathsAndKeepsWholeRecordSeparate()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var field = new ParsedDataFieldViewModel { SourcePath = "", TargetPath = "/record" };
+            var original = JsonSerializer.Serialize(field);
+            var root = await renderer.MountAsync(new Dictionary<string, object?>
+            {
+                ["InputPaths"] = new[] { "/root/item/id" }, ["OutputPaths"] = new[] { "/record/id" },
+                ["Fields"] = new[] { field }, ["Disabled"] = true
+            });
+            await renderer.ClickAsync(root, "Collapse source /root");
+            await renderer.ClickAsync(root, "Collapse target /record");
+            Assert.True(renderer.HasElement(root, "Select source (whole record)"));
+            Assert.Equal(2, renderer.ConnectionLineCount(root));
+            await renderer.InputAsync(root, "Find source paths", "not-found");
+            Assert.False(renderer.HasElement(root, "Select source (whole record)"));
+            await renderer.ClickButtonAsync(root, "Show all paths");
+            Assert.True(renderer.HasElement(root, "Select source /root/item/id"));
+            Assert.True(renderer.HasElement(root, "Select target /record/id"));
+            Assert.Equal(true, renderer.Attribute(root, "Select source /root/item/id", "disabled"));
+            Assert.Equal(original, JsonSerializer.Serialize(field));
+        });
+    }
+
+    [Fact]
     public async Task Canvas_ShowsScopeAndBoundedTreesWithoutConcealingLimitations()
     {
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
@@ -63,6 +142,194 @@ public sealed class TreeMappingCanvasTests
             Assert.Contains("Root: /items; 1 condition(s); 1 chained transform(s)", html);
             Assert.Contains("Select connection to /lines", html);
             Assert.DoesNotContain("Select source /items", html);
+        });
+    }
+
+    [Fact]
+    public async Task LargeTrees_SearchAllPathsPageIndependentlyAndRevealLateConnection()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var inputs = Enumerable.Range(0, 2050).Select(index => $"/src/item{index:D4}").ToArray();
+            var outputs = Enumerable.Range(0, 2050).Select(index => $"/tgt/item{index:D4}").ToArray();
+            var connections = new[]
+            {
+                new TreeMappingConnection("Field", "/tgt/item2049", ["/src/item2049"], "late"),
+                new TreeMappingConnection("Transform", "/tgt/item0000", ["/src/item0000", "/src/item2049"], "multiple sources")
+            };
+            var original = JsonSerializer.Serialize(connections);
+            int? selected = null;
+            var root = await renderer.MountSurfaceAsync(new Dictionary<string, object?>
+            {
+                ["InputPaths"] = inputs, ["OutputPaths"] = outputs, ["Connections"] = connections,
+                ["InputSelected"] = EventCallback.Factory.Create<string>(new object(), _ => { }),
+                ["OutputSelected"] = EventCallback.Factory.Create<string>(new object(), _ => { }),
+                ["ConnectionSelected"] = EventCallback.Factory.Create<int>(new object(), value => selected = value)
+            });
+            Assert.Equal(1024, renderer.CountLabels(root, "Select source "));
+            Assert.Equal(1024, renderer.CountLabels(root, "Select target "));
+            Assert.Contains("Source page 1 of 3", renderer.Text(root));
+            Assert.Contains("Target page 1 of 3", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /src/item1022"));
+            Assert.False(renderer.HasElement(root, "Select source /src/item1023"));
+            Assert.False(renderer.HasElement(root, "Select target /tgt/item2049"));
+            await renderer.ClickAsync(root, "Next source page");
+            Assert.True(renderer.HasElement(root, "Select source /src/item1023"));
+            Assert.False(renderer.HasElement(root, "Select source /src/item1022"));
+            Assert.Contains("Target page 1 of 3", renderer.Text(root));
+            await renderer.InputAsync(root, "Find source paths", "item");
+            Assert.Contains("Source page 1 of 3", renderer.Text(root));
+            await renderer.ClickAsync(root, "Next source page");
+            await renderer.ClickAsync(root, "Next source page");
+            Assert.True(renderer.HasElement(root, "Select source /src/item2049"));
+            await renderer.InputAsync(root, "Find source paths", "ITEM2049");
+            Assert.False(renderer.HasElement(root, "Source tree pages"));
+            Assert.True(renderer.HasElement(root, "Select source /src"));
+            Assert.True(renderer.HasElement(root, "Select source /src/item2049"));
+            await renderer.InputAsync(root, "Find target paths", "item2049");
+            Assert.True(renderer.HasElement(root, "Select target /tgt"));
+            Assert.True(renderer.HasElement(root, "Select target /tgt/item2049"));
+            await renderer.ClickButtonAsync(root, "Show all paths");
+            Assert.Contains("Source page 1 of 3", renderer.Text(root));
+            Assert.Contains("Target page 1 of 3", renderer.Text(root));
+            await renderer.ClickAsync(root, "Select connection to /tgt/item2049");
+            Assert.Equal(0, selected);
+            Assert.Contains("Source page 3 of 3", renderer.Text(root));
+            Assert.Contains("Target page 3 of 3", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /src/item2049"));
+            Assert.True(renderer.HasElement(root, "Select target /tgt/item2049"));
+            Assert.Contains("other sources may be on different pages", renderer.Text(root));
+            await renderer.ClickAsync(root, "Select connection to /tgt/item0000");
+            Assert.Equal(1, selected);
+            Assert.Contains("Source page 1 of 3", renderer.Text(root));
+            Assert.Contains("Target page 1 of 3", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /src/item0000"));
+            Assert.False(renderer.HasElement(root, "Select source /src/item2049"));
+            Assert.Equal(original, JsonSerializer.Serialize(connections));
+        });
+    }
+
+    [Fact]
+    public async Task LargeMaps_PageSearchAndNavigateEveryEndpointWithoutChangingConnections()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var inputs = Enumerable.Range(0, 16383).Select(index => $"/src/item{index:D5}").ToArray();
+            var connections = Enumerable.Range(0, 512).Select(index => new TreeMappingConnection(
+                "Transform", $"/target/item{index:D4}", [inputs[0], inputs[16382]], $"description {index:D4}")).ToArray();
+            var original = JsonSerializer.Serialize(connections);
+            int? selected = null;
+            var root = await renderer.MountSurfaceAsync(new Dictionary<string, object?>
+            {
+                ["InputPaths"] = inputs, ["Connections"] = connections,
+                ["InputSelected"] = EventCallback.Factory.Create<string>(new object(), _ => { }),
+                ["ConnectionSelected"] = EventCallback.Factory.Create<int>(new object(), value => selected = value)
+            });
+            Assert.Equal(128, renderer.CountLabels(root, "Select connection to "));
+            Assert.Contains("Connection page 1 of 4", renderer.Text(root));
+            Assert.Contains("Source page 1 of 16", renderer.Text(root));
+            Assert.False(renderer.HasElement(root, "Select connection to /target/item0511"));
+            await renderer.InputAsync(root, "Find connections", "DESCRIPTION 0511");
+            Assert.Equal(1, renderer.CountLabels(root, "Select connection to "));
+            await renderer.ClickAsync(root, "Select connection to /target/item0511");
+            Assert.Equal(511, selected);
+            Assert.True(renderer.HasElement(root, "Show source 1 /src/item00000"));
+            Assert.True(renderer.HasElement(root, "Show source 2 /src/item16382"));
+            await renderer.ClickAsync(root, "Show source 2 /src/item16382");
+            Assert.Contains("Source page 16 of 16", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /src/item16382"));
+            await renderer.ClickAsync(root, "Show source 1 /src/item00000");
+            Assert.Contains("Source page 1 of 16", renderer.Text(root));
+            await renderer.ClickAsync(root, "Show target /target/item0511");
+            Assert.True(renderer.HasElement(root, "Select target /target/item0511"));
+            await renderer.ClickButtonAsync(root, "Show selected connection");
+            Assert.Contains("Connection page 4 of 4", renderer.Text(root));
+            Assert.Equal(128, renderer.CountLabels(root, "Select connection to "));
+            Assert.True(renderer.HasElement(root, "Select connection to /target/item0511"));
+            await renderer.ClickAsync(root, "Previous connection page");
+            Assert.False(renderer.HasElement(root, "Select connection to /target/item0511"));
+            await renderer.ClickButtonAsync(root, "Show selected connection");
+            Assert.True(renderer.HasElement(root, "Select connection to /target/item0511"));
+            Assert.Equal(original, JsonSerializer.Serialize(connections));
+        });
+    }
+
+    [Fact]
+    public async Task ConnectionNavigation_PreservesDuplicateTargetIdentitiesAndExternalSelection()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var connections = Enumerable.Range(0, 300).Select(index => new TreeMappingConnection(
+                "Field", "/same", [$"/source{index}"], $"branch {index}", $"Select XSLT connection field-{index}")).ToArray();
+            int? selected = null;
+            var parameters = new Dictionary<string, object?>
+            {
+                ["Connections"] = connections,
+                ["ConnectionSelected"] = EventCallback.Factory.Create<int>(new object(), value => selected = value)
+            };
+            var root = await renderer.MountSurfaceAsync(parameters);
+            await renderer.InputAsync(root, "Find connections", "field-299");
+            Assert.Equal(1, renderer.CountLabels(root, "Select XSLT connection "));
+            await renderer.ClickAsync(root, "Select XSLT connection field-299");
+            Assert.Equal(299, selected);
+            parameters["SelectedConnection"] = 200;
+            await renderer.ReplaceSurfaceAsync(root, parameters);
+            Assert.True(renderer.HasElement(root, "Show source 1 /source200"));
+            await renderer.ClickButtonAsync(root, "Show selected connection");
+            Assert.Contains("Connection page 2 of 3", renderer.Text(root));
+            Assert.Equal("true", renderer.Attribute(root, "Select XSLT connection field-200", "aria-pressed"));
+            Assert.False(renderer.HasElement(root, "Select XSLT connection field-299"));
+            parameters["Connections"] = connections.Take(2).ToArray();
+            parameters["SelectedConnection"] = null;
+            await renderer.ReplaceSurfaceAsync(root, parameters);
+            Assert.False(renderer.HasElement(root, "Connection pages"));
+            Assert.False(renderer.HasElement(root, "Selected connection endpoints"));
+        });
+    }
+
+    [Theory]
+    [InlineData(MappingCapabilityKind.ParsedData, "JSON Pointer paths", "Error, Omit or Null")]
+    [InlineData(MappingCapabilityKind.NativeXml, "namespace prefixes", "Error, Omit or Default")]
+    [InlineData(MappingCapabilityKind.Xslt, "original XSLT runtime", "read-only")]
+    public async Task MappingCapabilities_DiscloseBackendBoundaries(MappingCapabilityKind kind, string first, string second)
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<MappingCapabilities>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Kind"] = kind }));
+            var html = rendered.ToHtmlString();
+            Assert.Contains("How this map works", html);
+            Assert.Contains(first, html);
+            Assert.Contains(second, html);
+            Assert.Contains("do not edit or save the map", html);
+        });
+    }
+
+    [Fact]
+    public async Task LargeTrees_ClampPageWhenPathsChangeWithoutRestoringStalePage()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var inputs = Enumerable.Range(0, 2050).Select(index => $"/src/item{index:D4}").ToArray();
+            var root = await renderer.MountSurfaceAsync(new Dictionary<string, object?> { ["InputPaths"] = inputs });
+            await renderer.ClickAsync(root, "Next source page");
+            await renderer.ClickAsync(root, "Next source page");
+            Assert.Contains("Source page 3 of 3", renderer.Text(root));
+            await renderer.ReplaceSurfaceAsync(root, new Dictionary<string, object?> { ["InputPaths"] = new[] { "/small" } });
+            Assert.False(renderer.HasElement(root, "Source tree pages"));
+            Assert.True(renderer.HasElement(root, "Select source /small"));
+            await renderer.ReplaceSurfaceAsync(root, new Dictionary<string, object?> { ["InputPaths"] = inputs });
+            Assert.Contains("Source page 1 of 3", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /src/item0000"));
         });
     }
 
@@ -90,6 +357,34 @@ public sealed class TreeMappingCanvasTests
             var map = ParsedDataMapping.ReadMap(settings["mappingJson"]);
             Assert.Equal("/id", Assert.Single(map.Fields).SourcePath);
             Assert.Equal("/out", map.Fields[0].TargetPath);
+        });
+    }
+
+    [Fact]
+    public async Task Editor_RemovesSelectedNestedTemplateOnlyAfterReviewAndUndoRestoresIt()
+    {
+        using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/order\",\"targetPath\":\"/result\",\"fields\":[{\"sourcePath\":\"/id\",\"targetPath\":\"/id\"}]}]}" };
+            var original = settings["mappingJson"];
+            var root = await renderer.MountEditorAsync(new Dictionary<string, object?> { ["Settings"] = settings });
+            await renderer.ClickAsync(root, "Select connection to /result");
+            await renderer.ClickButtonAsync(root, "Review removing selected connection");
+            Assert.Contains("1 direct child mapping", renderer.Text(root));
+            Assert.Equal(original, settings["mappingJson"]);
+            await renderer.ClickButtonAsync(root, "Cancel change");
+            Assert.Equal(original, settings["mappingJson"]);
+            await renderer.ClickButtonAsync(root, "Review removing selected connection");
+            await renderer.ClickButtonAsync(root, "Confirm change");
+            Assert.Empty(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields);
+            Assert.Contains("at least one field", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(settings["mappingJson"], "{\"order\":{\"id\":\"42\"}}", "Json", TestContext.Current.CancellationToken)).Message);
+            await renderer.ClickButtonAsync(root, "Undo map edit");
+            Assert.Equal(original, settings["mappingJson"]);
+            Assert.Equal("[{\"result\":{\"id\":\"42\"}}]", ParsedDataMapping.Map(settings["mappingJson"], "{\"order\":{\"id\":\"42\"}}", "Json", TestContext.Current.CancellationToken));
         });
     }
 
@@ -136,6 +431,7 @@ public sealed class TreeMappingCanvasTests
         Assert.Equal("/items", repeat.TargetPath);
         var before = settings["mappingJson"];
         Invoke(editor, "OpenCanvasChildren");
+        Assert.Equal(before, settings["mappingJson"]);
         Invoke(editor, "SelectCanvasInput", "/id");
         Invoke(editor, "SelectCanvasOutput", "/number");
         Invoke(editor, "Connect");
@@ -176,8 +472,9 @@ public sealed class TreeMappingCanvasTests
     }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {
-        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new NotSupportedException();
-        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new NotSupportedException();
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args)
+            => identifier == "Blazor._internal.InputFile.init" ? ValueTask.FromResult(default(T)!) : throw new NotSupportedException(identifier);
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => InvokeAsync<T>(identifier, args);
     }
 
 #pragma warning disable BL0006
@@ -186,24 +483,60 @@ public sealed class TreeMappingCanvasTests
         public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
         protected override void HandleException(Exception exception) => throw exception;
         protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
-        public async Task<int> MountAsync(Dictionary<string, object?> parameters)
+        public Task<int> MountAsync(Dictionary<string, object?> parameters) => MountAsync(typeof(TreeMappingCanvas), parameters);
+        public Task<int> MountSurfaceAsync(Dictionary<string, object?> parameters) => MountAsync(typeof(TreeMappingSurface), parameters);
+        public Task<int> MountEditorAsync(Dictionary<string, object?> parameters) => MountAsync(typeof(ParsedDataMappingEditor), parameters);
+        public Task ReplaceSurfaceAsync(int root, Dictionary<string, object?> parameters) => RenderRootComponentAsync(root, ParameterView.FromDictionary(parameters));
+        private async Task<int> MountAsync(Type component, Dictionary<string, object?> parameters)
         {
-            var id = AssignRootComponentId(InstantiateComponent(typeof(TreeMappingCanvas)));
+            var id = AssignRootComponentId(InstantiateComponent(component));
             await RenderRootComponentAsync(id, ParameterView.FromDictionary(parameters));
             return id;
         }
-        public Task ClickAsync(int root, string label)
+        public Task ClickAsync(int root, string label) => DispatchAsync(root, label, "onclick", new MouseEventArgs());
+        public Task InputAsync(int root, string label, string value) => DispatchAsync(root, label, "oninput", new ChangeEventArgs { Value = value });
+        private Task DispatchAsync(int root, string label, string eventName, EventArgs args)
         {
+            var attributes = Elements(root).Single(element => element.Attributes.Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, label))).Attributes;
+            return DispatchEventAsync(attributes.Single(frame => frame.AttributeName == eventName).AttributeEventHandlerId, null, args);
+        }
+        public Task ClickButtonAsync(int root, string text)
+        {
+            var element = Elements(root).Single(element => element.Name == "button" && element.Content.Any(frame => frame.FrameType == RenderTreeFrameType.Text && Equals(frame.TextContent, text)));
+            return DispatchEventAsync(element.Attributes.Single(frame => frame.AttributeName == "onclick").AttributeEventHandlerId, null, new MouseEventArgs());
+        }
+        public bool HasElement(int root, string label) => Elements(root).Any(element => element.Attributes.Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, label)));
+        public int CountLabels(int root, string prefix) => Elements(root).Count(element => element.Attributes.Any(frame => frame.AttributeName == "aria-label" && frame.AttributeValue is string label && label.StartsWith(prefix, StringComparison.Ordinal)));
+        public object? Attribute(int root, string label, string name) => Elements(root).Single(element => element.Attributes.Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, label))).Attributes.FirstOrDefault(frame => frame.AttributeName == name).AttributeValue;
+        public int ConnectionLineCount(int root) => Elements(root).Count(element => element.Name == "path");
+        public string Text(int root) => string.Concat(ComponentIds(root).SelectMany(id =>
+        {
+            var frames = GetCurrentRenderTreeFrames(id);
+            return frames.Array.Take(frames.Count)
+                .Where(frame => frame.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
+                .Select(frame => frame.FrameType == RenderTreeFrameType.Text ? frame.TextContent : frame.MarkupContent);
+        }));
+        private IEnumerable<(string Name, RenderTreeFrame[] Attributes, RenderTreeFrame[] Content)> Elements(int root)
+        {
+            foreach (var id in ComponentIds(root))
+            {
+                var frames = GetCurrentRenderTreeFrames(id);
+                for (var index = 0; index < frames.Count; index++)
+                {
+                    var element = frames.Array[index];
+                    if (element.FrameType != RenderTreeFrameType.Element) continue;
+                    var content = frames.Array.Skip(index + 1).Take(element.ElementSubtreeLength - 1).ToArray();
+                    yield return (element.ElementName, content.TakeWhile(frame => frame.FrameType == RenderTreeFrameType.Attribute).ToArray(), content);
+                }
+            }
+        }
+        private IEnumerable<int> ComponentIds(int root)
+        {
+            yield return root;
             var frames = GetCurrentRenderTreeFrames(root);
             for (var index = 0; index < frames.Count; index++)
-            {
-                var element = frames.Array[index];
-                if (element.FrameType != RenderTreeFrameType.Element) continue;
-                var attributes = frames.Array.Skip(index + 1).TakeWhile(frame => frame.FrameType == RenderTreeFrameType.Attribute).ToArray();
-                if (attributes.Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, label)))
-                    return DispatchEventAsync(attributes.Single(frame => frame.AttributeName == "onclick").AttributeEventHandlerId, null, new MouseEventArgs());
-            }
-            throw new InvalidOperationException($"Button not found: {label}");
+                if (frames.Array[index].FrameType == RenderTreeFrameType.Component)
+                    foreach (var child in ComponentIds(frames.Array[index].ComponentId)) yield return child;
         }
     }
 #pragma warning restore BL0006

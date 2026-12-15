@@ -1,0 +1,281 @@
+@using Mulse.Ui.Models
+
+@{
+    var sourceTree = BuildTree(Connections.SelectMany(connection => connection.SourcePaths).Concat(InputPaths));
+    var targetTree = BuildTree(Connections.Select(connection => connection.TargetPath).Concat(OutputPaths).Where(path => path.Length > 0));
+    var visibleSources = VisiblePaths(sourceTree, _sourceSearch, _collapsedSource);
+    var visibleTargets = VisiblePaths(targetTree, _targetSearch, _collapsedTarget);
+    var sourcePage = Page(visibleSources, _sourcePage);
+    var targetPage = Page(visibleTargets, _targetPage);
+    _sourcePage = sourcePage.Index;
+    _targetPage = targetPage.Index;
+    var sources = sourcePage.Paths;
+    var targets = targetPage.Paths;
+    var sourceBranches = Branches(sourceTree);
+    var targetBranches = Branches(targetTree);
+    var sourceRows = sources.Select((path, index) => (path, index)).ToDictionary(item => item.path, item => item.index, StringComparer.Ordinal);
+    var targetRows = targets.Select((path, index) => (path, index)).ToDictionary(item => item.path, item => item.index, StringComparer.Ordinal);
+    var matchingConnections = Connections.Select((connection, index) => (connection, index)).Where(item => MatchesConnection(item.connection, _connectionSearch)).ToArray();
+    var connectionPageCount = Math.Max(1, (matchingConnections.Length + ConnectionPageSize - 1) / ConnectionPageSize);
+    _connectionPage = Math.Clamp(_connectionPage, 0, connectionPageCount - 1);
+    var pageConnections = matchingConnections.Skip(_connectionPage * ConnectionPageSize).Take(ConnectionPageSize).ToArray();
+    var hiddenEndpoints = pageConnections.Any(item => item.connection.SourcePaths.Any(path => !sourceRows.ContainsKey(path)) || (item.connection.TargetPath.Length > 0 && !targetRows.ContainsKey(item.connection.TargetPath)));
+    var activeConnection = _revealedConnection is { } activeIndex && activeIndex >= 0 && activeIndex < Connections.Count ? Connections[activeIndex] : null;
+    var height = Math.Max(130, Math.Max(Math.Max(sources.Count, targets.Count) * RowHeight, pageConnections.Length * CardHeight) + 52);
+}
+<div class="tree-navigation" role="group" aria-label="Tree navigation">
+    <label>Find source paths <input type="search" class="mapping-input" aria-label="Find source paths" value="@_sourceSearch" @oninput="e => SetSearch(true, e.Value?.ToString() ?? string.Empty)" /></label>
+    <label>Find target paths <input type="search" class="mapping-input" aria-label="Find target paths" value="@_targetSearch" @oninput="e => SetSearch(false, e.Value?.ToString() ?? string.Empty)" /></label>
+    <label>Find connections <input type="search" class="mapping-input" aria-label="Find connections" value="@_connectionSearch" @oninput="SetConnectionSearch" /></label>
+    <button type="button" class="secondary-button" @onclick="ShowAllPaths">Show all paths</button>
+</div>
+<p role="status">Showing @pageConnections.Length of @matchingConnections.Length matching connections (@Connections.Count total); at most 128 cards per page.</p>
+@if (connectionPageCount > 1)
+{
+    <div class="tree-pages" role="group" aria-label="Connection pages">
+        <button type="button" class="secondary-button" aria-label="Previous connection page" disabled="@(_connectionPage == 0)" @onclick="() => _connectionPage--">Previous connections</button>
+        <span role="status">Connection page @(_connectionPage + 1) of @connectionPageCount</span>
+        <button type="button" class="secondary-button" aria-label="Next connection page" disabled="@(_connectionPage + 1 >= connectionPageCount)" @onclick="() => _connectionPage++">Next connections</button>
+    </div>
+}
+@if (activeConnection is not null)
+{
+    <div class="connection-endpoints" role="group" aria-label="Selected connection endpoints">
+        <strong>Selected connection: @activeConnection.Kind to @Label(activeConnection.TargetPath)</strong>
+        <button type="button" class="secondary-button" @onclick="ShowSelectedConnection">Show selected connection</button>
+        @for (var index = 0; index < activeConnection.SourcePaths.Count; index++)
+        {
+            var path = activeConnection.SourcePaths[index];
+            var number = index + 1;
+            <button type="button" class="secondary-button" aria-label="@($"Show source {number} {Label(path)}")" @onclick="() => RevealEndpoint(true, path)">Source @number: @Label(path)</button>
+        }
+        @if (activeConnection.TargetPath.Length > 0)
+        {
+            <button type="button" class="secondary-button" aria-label="@($"Show target {Label(activeConnection.TargetPath)}")" @onclick="() => RevealEndpoint(false, activeConnection.TargetPath)">Target: @Label(activeConnection.TargetPath)</button>
+        }
+    </div>
+}
+<p class="field-hint" role="status">Showing @sources.Count of @visibleSources.Count visible source paths and @targets.Count of @visibleTargets.Count visible target paths. Search covers all paths and includes matching ancestors, even inside collapsed branches. Navigation does not edit the map.</p>
+@if (sourcePage.Count > 1 || targetPage.Count > 1)
+{
+    <p role="status">The canvas shows at most 1,024 paths per tree per page. Ancestors and connection endpoints may appear on different pages; use the page controls or narrow the search.</p>
+    <div class="tree-pages" role="group" aria-label="Tree pages">
+        @if (sourcePage.Count > 1)
+        {
+            <div role="group" aria-label="Source tree pages">
+                <button type="button" class="secondary-button" aria-label="Previous source page" disabled="@(sourcePage.Index == 0)" @onclick="() => _sourcePage = sourcePage.Index - 1">Previous source</button>
+                <span role="status">Source page @(sourcePage.Index + 1) of @sourcePage.Count</span>
+                <button type="button" class="secondary-button" aria-label="Next source page" disabled="@(sourcePage.Index + 1 >= sourcePage.Count)" @onclick="() => _sourcePage = sourcePage.Index + 1">Next source</button>
+            </div>
+        }
+        @if (targetPage.Count > 1)
+        {
+            <div role="group" aria-label="Target tree pages">
+                <button type="button" class="secondary-button" aria-label="Previous target page" disabled="@(targetPage.Index == 0)" @onclick="() => _targetPage = targetPage.Index - 1">Previous target</button>
+                <span role="status">Target page @(targetPage.Index + 1) of @targetPage.Count</span>
+                <button type="button" class="secondary-button" aria-label="Next target page" disabled="@(targetPage.Index + 1 >= targetPage.Count)" @onclick="() => _targetPage = targetPage.Index + 1">Next target</button>
+            </div>
+        }
+    </div>
+}
+@if (hiddenEndpoints)
+{
+    <p role="status">Some connection endpoints are hidden; their lines are not drawn. Find or page through connection cards, then select one to open its first source and target; other sources may be on different pages. Use the selected connection's endpoint buttons to show each one.</p>
+}
+@if (sources.Count == 0 || targets.Count == 0)
+{
+    <p role="status">No @((sources.Count == 0 && targets.Count == 0) ? "source or target paths" : sources.Count == 0 ? "source paths" : "target paths") to show. Clear the search or add paths using the mapping controls.</p>
+}
+<div class="tree-scroll" role="region" tabindex="0" aria-label="Scrollable tree mapping canvas">
+    <div class="tree-canvas" style="height: @(height)px">
+        <h5 class="source-heading">Source tree</h5><h5 class="connection-heading">Connections</h5><h5 class="target-heading">Target tree</h5>
+        <svg class="tree-links" width="1080" height="@height" aria-hidden="true">
+            @for (var index = 0; index < pageConnections.Length; index++)
+            {
+                var connection = pageConnections[index].connection;
+                var y = 52 + index * CardHeight + 27;
+                @foreach (var path in connection.SourcePaths.Distinct(StringComparer.Ordinal))
+                {
+                    if (sourceRows.TryGetValue(path, out var sourceRow))
+                    {
+                        var sourceY = 52 + sourceRow * RowHeight + 16;
+                        <path d="@($"M 305 {sourceY} C 345 {sourceY}, 345 {y}, 385 {y}")" />
+                    }
+                }
+                @if (targetRows.TryGetValue(connection.TargetPath, out var targetRow))
+                {
+                    var targetY = 52 + targetRow * RowHeight + 16;
+                    <path d="@($"M 695 {y} C 735 {y}, 735 {targetY}, 801 {targetY}")" />
+                }
+            }
+        </svg>
+        @for (var index = 0; index < sources.Count; index++)
+        {
+            var path = sources[index];
+            @if (sourceBranches.Contains(path))
+            {
+                var expanded = !string.IsNullOrWhiteSpace(_sourceSearch) || !_collapsedSource.Contains(path);
+                <button type="button" class="branch-toggle source-toggle" style="top: @(52 + index * RowHeight)px" aria-label="@($"{(expanded ? "Collapse" : "Expand")} source {Label(path)}")" aria-expanded="@(expanded ? "true" : "false")" disabled="@(!string.IsNullOrWhiteSpace(_sourceSearch))" @onclick="() => ToggleBranch(true, path)">@(expanded ? "-" : "+")</button>
+            }
+            var details = InputDetails.GetValueOrDefault(path);
+            var detailId = $"{_surfaceId}-source-{index}";
+            <button type="button" class="tree-node source-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select source {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedInput == path ? "true" : "false")" disabled="@(Disabled || !InputSelected.HasDelegate)" @onclick="() => InputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
+            @if (details is not null) { <span id="@detailId" class="node-description">@details.Description</span> }
+        }
+        @for (var index = 0; index < pageConnections.Length; index++)
+        {
+            var (connection, selectedIndex) = pageConnections[index];
+            <button type="button" class="connection-node" style="top: @(52 + index * CardHeight)px" aria-label="@(connection.AccessibleLabel ?? $"Select connection to {Label(connection.TargetPath)}")" aria-pressed="@(SelectedConnection == selectedIndex ? "true" : "false")" disabled="@(Disabled || !ConnectionSelected.HasDelegate)" @onclick="() => RevealConnectionAsync(selectedIndex)">
+                <strong>@connection.Kind: @Label(connection.TargetPath)</strong>
+                <span title="@connection.Description">@connection.Description</span>
+            </button>
+        }
+        @for (var index = 0; index < targets.Count; index++)
+        {
+            var path = targets[index];
+            @if (targetBranches.Contains(path))
+            {
+                var expanded = !string.IsNullOrWhiteSpace(_targetSearch) || !_collapsedTarget.Contains(path);
+                <button type="button" class="branch-toggle target-toggle" style="top: @(52 + index * RowHeight)px" aria-label="@($"{(expanded ? "Collapse" : "Expand")} target {Label(path)}")" aria-expanded="@(expanded ? "true" : "false")" disabled="@(!string.IsNullOrWhiteSpace(_targetSearch))" @onclick="() => ToggleBranch(false, path)">@(expanded ? "-" : "+")</button>
+            }
+            var details = OutputDetails.GetValueOrDefault(path);
+            var detailId = $"{_surfaceId}-target-{index}";
+            <button type="button" class="tree-node target-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select target {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedOutput == path ? "true" : "false")" disabled="@(Disabled || !OutputSelected.HasDelegate)" @onclick="() => OutputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
+            @if (details is not null) { <span id="@detailId" class="node-description">@details.Description</span> }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<string> InputPaths { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> OutputPaths { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<string, TreeMappingNodeDetails> InputDetails { get; set; } = new Dictionary<string, TreeMappingNodeDetails>(StringComparer.Ordinal);
+    [Parameter] public IReadOnlyDictionary<string, TreeMappingNodeDetails> OutputDetails { get; set; } = new Dictionary<string, TreeMappingNodeDetails>(StringComparer.Ordinal);
+    [Parameter] public IReadOnlyList<TreeMappingConnection> Connections { get; set; } = [];
+    [Parameter] public string? SelectedInput { get; set; }
+    [Parameter] public string? SelectedOutput { get; set; }
+    [Parameter] public int? SelectedConnection { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<string> InputSelected { get; set; }
+    [Parameter] public EventCallback<string> OutputSelected { get; set; }
+    [Parameter] public EventCallback<int> ConnectionSelected { get; set; }
+    private const int RowHeight = 38;
+    private const int CardHeight = 70;
+    private const int PageSize = 1024;
+    private const int ConnectionPageSize = 128;
+    private readonly string _surfaceId = $"tree-map-{Guid.NewGuid():N}";
+    private string _sourceSearch = "";
+    private string _targetSearch = "";
+    private string _connectionSearch = "";
+    private int _sourcePage;
+    private int _targetPage;
+    private int _connectionPage;
+    private int? _revealedConnection;
+    protected override void OnParametersSet() => _revealedConnection = SelectedConnection;
+    private readonly HashSet<string> _collapsedSource = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _collapsedTarget = new(StringComparer.Ordinal);
+    private static string Label(string path) => path.Length == 0 ? "(whole record)" : path;
+    private static int Depth(string path) => path.Count(character => character == '/');
+    private static IEnumerable<string> Ancestors(string path)
+    {
+        if (!path.StartsWith('/')) yield break;
+        for (var index = path.IndexOf('/', 1); index >= 0; index = path.IndexOf('/', index + 1))
+            yield return path[..index];
+    }
+    private static HashSet<string> Branches(IEnumerable<string> paths) => paths.SelectMany(Ancestors).ToHashSet(StringComparer.Ordinal);
+    private static IReadOnlyList<string> VisiblePaths(IReadOnlyList<string> paths, string search, IReadOnlySet<string> collapsed)
+    {
+        var query = search.Trim();
+        if (query.Length == 0)
+            return paths.Where(path => !Ancestors(path).Any(collapsed.Contains)).ToArray();
+        var matches = paths.Where(path => Label(path).Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var included = matches.Concat(matches.SelectMany(Ancestors)).ToHashSet(StringComparer.Ordinal);
+        return paths.Where(included.Contains).ToArray();
+    }
+    private static (IReadOnlyList<string> Paths, int Index, int Count) Page(IReadOnlyList<string> paths, int index)
+    {
+        var count = Math.Max(1, (paths.Count + PageSize - 1) / PageSize);
+        index = Math.Clamp(index, 0, count - 1);
+        return (paths.Skip(index * PageSize).Take(PageSize).ToArray(), index, count);
+    }
+    private void SetSearch(bool source, string search)
+    {
+        if (source) { _sourceSearch = search; _sourcePage = 0; }
+        else { _targetSearch = search; _targetPage = 0; }
+    }
+    private static bool MatchesConnection(TreeMappingConnection connection, string search)
+    {
+        var query = search.Trim();
+        return query.Length == 0 || connection.Kind.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || Label(connection.TargetPath).Contains(query, StringComparison.OrdinalIgnoreCase)
+            || connection.Description.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || (connection.AccessibleLabel?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+            || connection.SourcePaths.Any(path => Label(path).Contains(query, StringComparison.OrdinalIgnoreCase));
+    }
+    private void SetConnectionSearch(ChangeEventArgs args)
+    {
+        _connectionSearch = args.Value?.ToString() ?? "";
+        _connectionPage = 0;
+    }
+    private void ShowSelectedConnection()
+    {
+        if (_revealedConnection is not { } index || index < 0 || index >= Connections.Count) return;
+        _connectionSearch = "";
+        _connectionPage = index / ConnectionPageSize;
+    }
+    private void RevealEndpoint(bool source, string path)
+    {
+        var collapsed = source ? _collapsedSource : _collapsedTarget;
+        foreach (var ancestor in Ancestors(path)) collapsed.Remove(ancestor);
+        if (source)
+        {
+            _sourceSearch = "";
+            _sourcePage = PageFor(VisiblePaths(BuildTree(Connections.SelectMany(item => item.SourcePaths).Concat(InputPaths)), "", collapsed), path);
+        }
+        else
+        {
+            _targetSearch = "";
+            _targetPage = PageFor(VisiblePaths(BuildTree(Connections.Select(item => item.TargetPath).Concat(OutputPaths).Where(item => item.Length > 0)), "", collapsed), path);
+        }
+    }
+    private void ToggleBranch(bool source, string path)
+    {
+        var collapsed = source ? _collapsedSource : _collapsedTarget;
+        if (!collapsed.Add(path)) collapsed.Remove(path);
+        if (source) _sourcePage = 0; else _targetPage = 0;
+    }
+    private void ShowAllPaths()
+    {
+        _sourceSearch = _targetSearch = "";
+        _sourcePage = _targetPage = 0;
+        _collapsedSource.Clear();
+        _collapsedTarget.Clear();
+    }
+    private Task RevealConnectionAsync(int index)
+    {
+        var connection = Connections[index];
+        _revealedConnection = index;
+        _sourceSearch = _targetSearch = "";
+        foreach (var path in connection.SourcePaths.SelectMany(Ancestors)) _collapsedSource.Remove(path);
+        foreach (var path in Ancestors(connection.TargetPath)) _collapsedTarget.Remove(path);
+        var sources = VisiblePaths(BuildTree(Connections.SelectMany(item => item.SourcePaths).Concat(InputPaths)), "", _collapsedSource);
+        var targets = VisiblePaths(BuildTree(Connections.Select(item => item.TargetPath).Concat(OutputPaths).Where(path => path.Length > 0)), "", _collapsedTarget);
+        _sourcePage = PageFor(sources, connection.SourcePaths.FirstOrDefault());
+        _targetPage = PageFor(targets, connection.TargetPath);
+        return ConnectionSelected.InvokeAsync(index);
+    }
+    private static int PageFor(IReadOnlyList<string> paths, string? path)
+    {
+        if (path is null) return 0;
+        for (var index = 0; index < paths.Count; index++)
+            if (StringComparer.Ordinal.Equals(paths[index], path)) return index / PageSize;
+        return 0;
+    }
+    private static IReadOnlyList<string> BuildTree(IEnumerable<string> paths)
+    {
+        var result = paths.ToHashSet(StringComparer.Ordinal);
+        foreach (var path in result.ToArray())
+            foreach (var parent in Ancestors(path)) result.Add(parent);
+        return result.Order(StringComparer.Ordinal).ToArray();
+    }
+}
