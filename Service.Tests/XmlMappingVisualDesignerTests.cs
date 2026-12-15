@@ -151,6 +151,69 @@ public sealed class XmlMappingVisualDesignerTests
     }
 
     [Fact]
+    public async Task FormulaAppend_SchemaSelectionsWithinRepeatReviewAndUseEachRecord()
+    {
+        const string sourceSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/><xs:element name="Tags" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        const string targetSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var source = Tree(sourceSchema);
+        var target = Tree(targetSchema);
+        var pair = new XmlSchemaFieldPairViewModel(Select(source, "/In/Item/Value"), Select(target, "/Out/Row/Value"));
+        var map = new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Item", TargetPath = "Row" }],
+            Fields = [new() { TargetPath = "Row/Value", Expression = XmlFormula.Starter() }]
+        };
+        var original = JsonSerializer.Serialize(map, Options);
+        var editor = new XmlMappingEditor { Value = original };
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner { Map = (XmlMappingViewModel)GetField(editor, "_map")! };
+        SetField(visual, "_source", pair.Source);
+        SetField(visual, "_target", pair.Target);
+        Set(visual, "AppendSource", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), selected => (Task)Invoke(editor, "AppendFormulaSourceAsync", selected)!));
+        Assert.True((bool)GetProperty(visual, "CanConnectSelected")!);
+        Assert.True((bool)GetProperty(visual, "SelectedTargetCanAppend")!);
+        await (Task)Invoke(visual, "AppendAsync")!;
+        Assert.Equal(original, editor.Value);
+        Assert.Contains("Append source", (string)GetField(editor, "_pendingDescription")!);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Item><Value>A</Value></Item><Item><Value>B</Value></Item></In>", TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "A", "B" }, System.Xml.Linq.XDocument.Parse(output).Root!.Elements("Row").Select(row => row.Element("Value")!.Value));
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(original, editor.Value);
+        var unsupported = new XmlSchemaFieldPairViewModel(Select(source, "/In/Item/Tags"), pair.Target);
+        await (Task)Invoke(editor, "AppendFormulaSourceAsync", unsupported)!;
+        Assert.Equal(original, editor.Value);
+        Assert.Contains("independently repeating", (string)GetField(editor, "_error")!);
+        var mismatch = (XmlMappingViewModel)GetField(editor, "_map")!;
+        mismatch.Repeats[0].TargetPath = "Other";
+        await (Task)Invoke(editor, "AppendFormulaSourceAsync", pair)!;
+        Assert.Equal(original, editor.Value);
+        Assert.Contains("matching repeat scopes", (string)GetField(editor, "_error")!);
+    }
+
+    [Fact]
+    public async Task ControlFlowSummary_ExposesIndividualKeyboardActionsAndDelegatesSelection()
+    {
+        var repeat = new XmlRepeatMappingViewModel { SourcePath = "/In/Item", TargetPath = "Row" };
+        var record = new XmlRecordConditionViewModel { TargetPath = "Row", Condition = new() { Kind = "Constant", Constant = "true" } };
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Repeats = [repeat], RecordConditions = [record] };
+        var html = await Render(map, new SchemaHandler());
+        Assert.Contains("Edit repeat from /In/Item into Row", html);
+        Assert.Contains("Edit condition for Row", html);
+        Assert.Contains("show its settings below the canvas", html);
+        var visual = new XmlMappingVisualDesigner { Map = map, SelectedRepeat = repeat, SelectedRecordCondition = record };
+        XmlRepeatMappingViewModel? requestedRepeat = null;
+        XmlRecordConditionViewModel? requestedRecord = null;
+        Set(visual, "EditRepeat", EventCallback.Factory.Create<XmlRepeatMappingViewModel>(new object(), selected => requestedRepeat = selected));
+        Set(visual, "EditRecordCondition", EventCallback.Factory.Create<XmlRecordConditionViewModel>(new object(), selected => requestedRecord = selected));
+        await (Task)Invoke(visual, "SelectRepeatAsync", repeat)!;
+        await (Task)Invoke(visual, "SelectRecordConditionAsync", record)!;
+        Assert.Same(repeat, requestedRepeat);
+        Assert.Same(record, requestedRecord);
+        Assert.Contains("repeat Row; condition for Row", (string)GetProperty(visual, "SelectionStatus")!);
+    }
+
+    [Fact]
     public async Task SchemaLessManualConnect_UsesValidatedNamedPathsAndFailOnMissingDefaults()
     {
         var map = new XmlMappingViewModel { TargetRoot = "t:Result", Namespaces = new() { ["s"] = "urn:source", ["t"] = "urn:target" } };
@@ -177,6 +240,110 @@ public sealed class XmlMappingVisualDesignerTests
         await (Task)Invoke(visual, "ConnectManuallyAsync")!;
         Assert.Equal(original, JsonSerializer.Serialize(map, Options));
         Assert.Contains("absolute path", (string)GetField(visual, "_error")!);
+    }
+
+    [Fact]
+    public async Task ManualConnectionDrafts_SurviveInvalidInputAndOwnerChangesAndClearOnlyAfterSuccess()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { TargetRoot = "Out" }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner { Map = (XmlMappingViewModel)GetField(editor, "_map")!, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        Set(visual, "Connected", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => (Task)Invoke(editor, "AddSchemaFieldAsync", pair)!));
+        var sourceKey = GetField(visual, "_manualSourceKey")!;
+        var targetKey = GetField(visual, "_manualTargetKey")!;
+        var otherKey = new object();
+        Invoke(visual, "UpdateManualInput", sourceKey, "source", "/In/*");
+        Invoke(visual, "UpdateManualInput", targetKey, "target", "Value");
+        inputs.Set(otherKey, "other", "keep");
+        await (Task)Invoke(visual, "ConnectManuallyAsync")!;
+        Assert.Equal(original, editor.Value);
+        Assert.Equal("/In/*", inputs.Get(sourceKey));
+        Assert.Contains("absolute path", (string)GetField(visual, "_error")!);
+
+        var otherVisual = new XmlMappingVisualDesigner { Map = visual.Map, Inputs = inputs };
+        Assert.NotSame(sourceKey, GetField(otherVisual, "_manualSourceKey"));
+        Assert.Null(GetProperty(otherVisual, "ManualSource"));
+        Invoke(visual, "UpdateManualInput", sourceKey, "source", "/In/Value");
+        await (Task)Invoke(visual, "ConnectManuallyAsync")!;
+        Assert.Null(inputs.Get(sourceKey));
+        Assert.Null(inputs.Get(targetKey));
+        Assert.Equal("keep", inputs.Get(otherKey));
+        Assert.Equal("/In/Value", Assert.Single(((XmlMappingViewModel)GetField(editor, "_map")!).Fields).SourcePath);
+
+        SetField(visual, "_manualSourcePath", "/In/Suggested");
+        Invoke(visual, "UpdateManualInput", sourceKey, "source", "/In/Unapplied");
+        inputs.Remove(sourceKey);
+        Assert.Equal("/In/Suggested", GetProperty(visual, "ManualSource"));
+        Assert.Equal("keep", inputs.Get(otherKey));
+    }
+
+    [Fact]
+    public async Task ManualDraftAcceptance_DoesNotClearAnotherOwnerOrNewerInput()
+    {
+        var inputs = new PendingMappingInputs();
+        var first = new XmlMappingVisualDesigner { Map = new XmlMappingViewModel { TargetRoot = "Out" }, Inputs = inputs };
+        var second = new XmlMappingVisualDesigner { Map = first.Map, Inputs = inputs };
+        var firstSource = GetField(first, "_manualSourceKey")!;
+        var firstTarget = GetField(first, "_manualTargetKey")!;
+        var secondSource = GetField(second, "_manualSourceKey")!;
+        var secondTarget = GetField(second, "_manualTargetKey")!;
+        Invoke(first, "UpdateManualInput", firstSource, "source", "/In/Value");
+        Invoke(first, "UpdateManualInput", firstTarget, "target", "Value");
+        Invoke(second, "UpdateManualInput", secondSource, "source", "/In/Value");
+        Invoke(second, "UpdateManualInput", secondTarget, "target", "Value");
+        XmlSchemaFieldPairViewModel? requested = null;
+        Set(first, "Connected", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => requested = pair));
+        await (Task)Invoke(first, "ConnectManuallyAsync")!;
+        Assert.NotNull(requested);
+        second.AcceptManualPair(requested);
+        Assert.Equal("/In/Value", inputs.Get(secondSource));
+        Assert.Equal("Value", inputs.Get(secondTarget));
+
+        Invoke(first, "UpdateManualInput", firstSource, "source", "/In/Newer");
+        first.AcceptManualPair(requested);
+        Assert.Equal("/In/Newer", inputs.Get(firstSource));
+        Assert.Equal("Value", inputs.Get(firstTarget));
+    }
+
+    [Fact]
+    public async Task ManualReplacementDrafts_RemainOnCancelAndStaleReviewAndClearOnConfirmation()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            TargetRoot = "Out", SourceRoot = "In", Fields = [new() { SourcePath = "/In/Old", TargetPath = "Value" }]
+        }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner { Map = (XmlMappingViewModel)GetField(editor, "_map")!, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        Set(visual, "ReplaceSource", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => (Task)Invoke(editor, "ReplaceSchemaSourceAsync", pair)!));
+        var sourceKey = GetField(visual, "_replacementSourceKey")!;
+        var targetKey = GetField(visual, "_replacementTargetKey")!;
+        Invoke(visual, "UpdateManualInput", sourceKey, "source", "/In/New");
+        Invoke(visual, "UpdateManualInput", targetKey, "target", "Value");
+        await (Task)Invoke(visual, "ReplaceManuallyAsync")!;
+        Invoke(editor, "CancelChange");
+        Assert.Equal("/In/New", inputs.Get(sourceKey));
+        Assert.Equal(original, editor.Value);
+
+        await (Task)Invoke(visual, "ReplaceManuallyAsync")!;
+        Invoke(visual, "UpdateManualInput", sourceKey, "source", "/In/Newer");
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal(original, editor.Value);
+        Assert.Equal("/In/Newer", inputs.Get(sourceKey));
+        Assert.Contains("Review the change again", (string)GetField(editor, "_error")!);
+
+        await (Task)Invoke(visual, "ReplaceManuallyAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Null(inputs.Get(sourceKey));
+        Assert.Null(inputs.Get(targetKey));
+        Assert.Equal("/In/Newer", Assert.Single(((XmlMappingViewModel)GetField(editor, "_map")!).Fields).SourcePath);
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(original, editor.Value);
     }
 
     [Fact]
@@ -511,6 +678,13 @@ public sealed class XmlMappingVisualDesignerTests
         SetField(visual, "_replacementTargetPath", "Value");
         SetField(visual, "_replacementSourcePath", "/alias:In/alias:A");
         var before = editor.Value;
+        var field = ((XmlMappingViewModel)GetField(editor, "_map")!).Fields[0];
+        Invoke(editor, "UpdateInput", field, "formula", "Formula", "StringConcat(");
+        await (Task)Invoke(visual, "AppendManuallyAsync")!;
+        Assert.Null(GetField(editor, "_pendingChange"));
+        Assert.Contains("unapplied formula", (string)GetField(editor, "_error")!);
+        Assert.Equal(before, editor.Value);
+        Invoke(editor, "ClearInput", field, "formula");
         await (Task)Invoke(visual, "AppendManuallyAsync")!;
         Assert.Contains("already used", (string)GetField(editor, "_pendingDescription")!);
         Assert.Equal(before, editor.Value);

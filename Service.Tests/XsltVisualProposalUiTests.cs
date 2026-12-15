@@ -235,6 +235,30 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task UnifiedMap_RefreshesSourceFieldAfterVisualApplyAndUndoWithoutParentCallback()
+    {
+        using var http = Client(new ProposalHandler());
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var rendered = await renderer.RenderComponentAsync<XmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Module"] = "xslt-render", ["Settings"] = settings }));
+            var editor = activator.Editor!;
+            await Prepare(editor);
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+            await Call(editor, "ApplyAsync");
+            Assert.Contains("<Note>Reviewed</Note>", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            await Call(editor, "UndoAsync");
+            Assert.Contains("<Note>A &amp; B</Note>", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
     public async Task UnappliedVisualText_SurvivesOwnerSwitchWithoutChangingEitherStylesheet()
     {
         using var http = Client(new ProposalHandler());

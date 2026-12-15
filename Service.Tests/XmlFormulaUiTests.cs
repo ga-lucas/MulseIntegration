@@ -241,6 +241,55 @@ public sealed class XmlFormulaUiTests
         });
     }
 
+    [Fact]
+    public async Task ControlFlowSelection_RendersOnlySelectedSettingsAndRestoresDraftWhenReselected()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out",
+            Fields = [new() { SourcePath = "/In/A/Value", TargetPath = "A/Value", Operations = [new() { Kind = "Prefix", Argument = "test" }] }],
+            Repeats = [new() { SourcePath = "/In/A", TargetPath = "A" }, new() { SourcePath = "/In/B", TargetPath = "B" }],
+            RecordConditions = [new() { TargetPath = "A", Condition = new() { Kind = "Constant", Constant = "true" } }, new() { TargetPath = "B", Condition = new() { Kind = "Constant", Constant = "true" } }]
+        }, Web);
+        using var http = new HttpClient(new NotFoundHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var activator = new EditorActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<XmlMappingEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(XmlMappingEditor.Value)] = json }));
+            var editor = Assert.IsType<XmlMappingEditor>(activator.Editor);
+            var map = Assert.IsType<XmlMappingViewModel>(Field(editor, "_map").GetValue(editor));
+            Invoke(editor, "SelectRepeat", map.Repeats[0]);
+            Invoke(editor, "SelectRecordCondition", map.RecordConditions[0]);
+            Invoke(editor, "SelectField", map.Fields[0]);
+            await editor.SetParametersAsync(ParameterView.Empty);
+            var html = rendered.ToHtmlString();
+            Assert.Equal(1, html.Split("aria-label=\"XML repeat source path\"").Length - 1);
+            Assert.Equal(1, html.Split("aria-label=\"XML conditional record condition\"").Length - 1);
+            Assert.Contains("Show all repeats", html);
+            Assert.Contains("Show all conditional records", html);
+            Assert.Contains("aria-label=\"Visual missing XML source behavior\"", html);
+            Assert.Contains("aria-label=\"Visual use first occurrence of a repeating source\"", html);
+            Assert.Contains("aria-label=\"Operation 1 for A/Value\"", html);
+            Assert.Contains("aria-label=\"Operation 1 literal for A/Value\"", html);
+            Assert.Contains("aria-label=\"Move operation 1 up for A/Value\"", html);
+            Assert.Contains("aria-label=\"Remove operation 1 for A/Value\"", html);
+            Invoke(editor, "UpdateVisualOperationArgument", (map.Fields[0], map.Fields[0].Operations[0], (string?)"draft literal"));
+            await editor.SetParametersAsync(ParameterView.Empty);
+            Assert.Equal(2, rendered.ToHtmlString().Split("value=\"draft literal\"").Length - 1);
+            Invoke(editor, "UpdateInput", map.Repeats[0], "source", "Repeat draft", "/In/unfinished");
+            Invoke(editor, "SelectRepeat", map.Repeats[1]);
+            await editor.SetParametersAsync(ParameterView.Empty);
+            Assert.DoesNotContain("value=\"/In/unfinished\"", rendered.ToHtmlString());
+            Invoke(editor, "SelectRepeat", map.Repeats[0]);
+            await editor.SetParametersAsync(ParameterView.Empty);
+            Assert.Contains("value=\"/In/unfinished\"", rendered.ToHtmlString());
+            Assert.Equal(json, editor.Value);
+        });
+    }
+
     [Theory]
     [InlineData("{\"version\":1,\"targetRoot\":\"Out\",\"fields\":[{\"targetPath\":\"B\",\"expression\":{\"kind\":\"Constant\",\"constant\":\"x\"}}]}")]
     [InlineData("{\"version\":2,\"targetRoot\":\"Out\",\"fields\":[{\"targetPath\":\"B\",\"expression\":{\"kind\":\"Function\",\"function\":\"Nope\",\"arguments\":[]}}]}")]

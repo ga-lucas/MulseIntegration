@@ -18,12 +18,18 @@ public static class XmlMappingGraph
         => field.Expression is not null ? XmlFormula.SourcePaths(field.Expression).Concat(field.Condition is null ? [] : XmlFormula.SourcePaths(field.Condition)).Distinct(StringComparer.Ordinal).ToArray()
             : field.Constant is null ? [field.SourcePath] : [];
 
-    // Only ordinary variadic functions are safe to extend by appending an arbitrary value.
     // Fold and index functions have positional semantics beyond their catalog arity.
-    public static bool CanAppendSource(XmlValueExpressionViewModel? expression)
+    private static bool IsOrdinaryVariadic(XmlValueExpressionViewModel? expression)
         => expression is { Kind: "Function", Function: not null, Arguments: not null }
-            && expression.Function is "StringConcat" or "MathAdd" or "MathSubtract" or "MathMultiply" or "LogicalAnd" or "LogicalOr"
-            && XmlFormula.Functions.TryGetValue(expression.Function, out var arity)
+            && expression.Function is "StringConcat" or "MathAdd" or "MathSubtract" or "MathMultiply" or "LogicalAnd" or "LogicalOr";
+
+    public static bool CanEditFormulaArguments(XmlMappingViewModel map, XmlFieldMappingViewModel field)
+        => map.Version == 2 && string.IsNullOrEmpty(field.SourcePath) && field.Constant is null && !field.FirstOccurrence
+            && field.MissingValueBehavior == "Error" && field.DefaultValue is null && IsOrdinaryVariadic(field.Expression)
+            && XmlFormula.Validate(field.Expression!, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is null;
+
+    public static bool CanAppendSource(XmlValueExpressionViewModel? expression)
+        => IsOrdinaryVariadic(expression) && XmlFormula.Functions.TryGetValue(expression!.Function!, out var arity)
             && expression.Arguments.Count >= arity.Min && expression.Arguments.Count < arity.Max;
 
     public static bool CanAppendToField(XmlMappingViewModel map, XmlFieldMappingViewModel field)

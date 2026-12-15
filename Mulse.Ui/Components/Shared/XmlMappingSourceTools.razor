@@ -51,7 +51,7 @@
         }
         else
         {
-            <button class="secondary-button" @onclick="() => _confirmProposal = true">Replace this node's mapping with proposal</button>
+            <button class="secondary-button" @onclick="ReviewProposal">Replace this node's mapping with proposal</button>
         }
         <HelpTooltip Label="Apply proposal">This replaces only the selected mapping, not its flow provenance. Imported flows stay blocked. Save the flow to persist the change.</HelpTooltip>
     }
@@ -61,8 +61,11 @@
     [Parameter] public EventCallback<string> Applied { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> FieldAdded { get; set; }
     [Parameter] public EventCallback<XmlMappingSchemasViewModel> SchemasApplied { get; set; }
+    [Parameter] public EventCallback SchemaInputsChanged { get; set; }
     [Parameter] public EventCallback<XmlMappingTreesViewModel> TreesChanged { get; set; }
     [Parameter] public string CurrentMapping { get; set; } = string.Empty;
+    [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
+    private long _proposalInputRevision;
     private string? _loadedMapping;
     private string _sourceXsd = string.Empty;
     private string _targetXsd = string.Empty;
@@ -87,8 +90,22 @@
         Invalidate();
     }
 
+    private void ReviewProposal()
+    {
+        if (_proposal is null) { _error = "Create a proposal before reviewing replacement."; return; }
+        _error = null;
+        _proposalInputRevision = Inputs.Revision;
+        _confirmProposal = true;
+    }
+
     private async Task ApplyProposalAsync(string value)
     {
+        if (!_confirmProposal || _proposal is null || _proposal.MappingJson != value || _proposalInputRevision != Inputs.Revision)
+        {
+            _confirmProposal = false;
+            _error = "The proposal or unapplied mapping input changed since review. Review the replacement again.";
+            return;
+        }
         Invalidate();
         await Applied.InvokeAsync(value);
     }
@@ -106,6 +123,7 @@
         if (source) { _sourceXsd = text; _sourceTree = null; _sourceSelection = null; }
         else { _targetXsd = text; _targetTree = null; _targetSelection = null; }
         Invalidate();
+        await SchemaInputsChanged.InvokeAsync();
         await TreesChanged.InvokeAsync(new(_sourceTree, _targetTree));
     }
 
@@ -123,6 +141,7 @@
         var revision = _revision;
         if (source) { _sourceTree = null; _sourceSelection = null; _sourceFiles = []; }
         else { _targetTree = null; _targetSelection = null; _targetFiles = []; }
+        await SchemaInputsChanged.InvokeAsync();
         await TreesChanged.InvokeAsync(new(_sourceTree, _targetTree));
         try
         {

@@ -552,6 +552,12 @@ public sealed class XmlMappingHistoryTests
         editor.SharedInputs = inputs;
         var field = Assert.Single(Map(editor).Fields);
         Call(editor, "UpdateInput", field, "append-literal", "Literal", "a'b");
+        Call(editor, "UpdateInput", field, "formula", "Formula", "StringConcat(");
+        Call(editor, "RequestAppendLiteral", field);
+        Assert.Null(GetField(editor, "_pendingChange"));
+        Assert.Contains("unapplied formula", (string)GetField(editor, "_error")!);
+        Assert.Equal("a'b", Call(editor, "InputText", field, "append-literal", ""));
+        Call(editor, "ClearInput", field, "formula");
         Call(editor, "RequestAppendLiteral", field);
         Assert.Equal(2, field.Expression!.Arguments.Count);
         Assert.Contains("a''b", (string)GetField(editor, "_pendingDescription")!);
@@ -565,6 +571,181 @@ public sealed class XmlMappingHistoryTests
         Assert.False(inputs.HasEntries);
         await CallAsync(editor, "UndoAsync");
         Assert.Equal(json, settings["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task FormulaArgumentEditing_ReviewsOrderAndRemovalPreservesDraftsAndUndo()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Fields = [new()
+            {
+                TargetPath = "Value", Expression = new() { Kind = "Function", Function = "MathSubtract", Arguments = [new() { Kind = "Constant", Constant = "10" }, new() { Kind = "Constant", Constant = "3" }, new() { Kind = "Function", Function = "MathAbs", Arguments = [new() { Kind = "Constant", Constant = "-2" }] }] },
+                Condition = new() { Kind = "Constant", Constant = "true" }, Operations = [new() { Kind = "Prefix", Argument = "!" }]
+            }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = json };
+        var editor = Create(settings);
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var field = Assert.Single(Map(editor).Fields);
+        var argument = field.Expression!.Arguments[0];
+        Call(editor, "UpdateInput", field, "formula", "Formula", "MathSubtract(");
+        Call(editor, "RequestFormulaArgumentChange", (field, argument, 1));
+        Assert.Null(GetField(editor, "_pendingChange"));
+        Assert.Contains("unapplied formula", (string)GetField(editor, "_error")!);
+        Call(editor, "ClearInput", field, "formula");
+        Call(editor, "RequestFormulaArgumentChange", (field, argument, 1));
+        Assert.Contains("Before:", (string)GetField(editor, "_pendingDescription")!);
+        Assert.Contains("After:", (string)GetField(editor, "_pendingDescription")!);
+        Call(editor, "CancelChange");
+        Assert.Equal(json, settings["mappingJson"]);
+        Call(editor, "RequestFormulaArgumentChange", (field, argument, 1));
+        inputs.Set(new object(), "unrelated draft", "pending");
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+        inputs.Clear();
+        Call(editor, "RequestFormulaArgumentChange", (field, argument, 1));
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal("MathSubtract('3', '10', MathAbs('-2'))", XmlFormula.Format(field.Expression!));
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(settings["mappingJson"]).Transform("<In/>", TestContext.Current.CancellationToken);
+        Assert.Equal("!-9", System.Xml.Linq.XDocument.Parse(output).Root!.Element("Value")!.Value);
+        Assert.NotNull(field.Condition);
+        Assert.Single(field.Operations);
+        Call(editor, "RequestFormulaArgumentChange", (field, field.Expression.Arguments[2], 0));
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal(2, field.Expression.Arguments.Count);
+        Call(editor, "RequestFormulaArgumentChange", (field, field.Expression.Arguments[0], 0));
+        Assert.Null(GetField(editor, "_pendingChange"));
+        Assert.Contains("cannot be moved or removed", (string)GetField(editor, "_error")!);
+        await CallAsync(editor, "UndoAsync");
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+        Call(editor, "RequestFormulaArgumentChange", (field, argument, 1));
+        Assert.Contains("does not support", (string)GetField(editor, "_error")!);
+        var live = Assert.Single(Map(editor).Fields);
+        live.Expression = new() { Kind = "Function", Function = "IndexValue", Arguments = [new() { Kind = "Constant", Constant = "a" }, new() { Kind = "Constant", Constant = "b" }, new() { Kind = "Constant", Constant = "1" }] };
+        Assert.False(XmlMappingGraph.CanEditFormulaArguments(Map(editor), live));
+        live.Expression = new() { Kind = "Function", Function = "StringConcat", Arguments = Enumerable.Range(0, 32).Select(index => new XmlValueExpressionViewModel { Kind = "Constant", Constant = index.ToString() }).ToList() };
+        Assert.True(XmlMappingGraph.CanEditFormulaArguments(Map(editor), live));
+        Assert.False(XmlMappingGraph.CanAppendToField(Map(editor), live));
+    }
+
+    [Fact]
+    public async Task VisualOperationEditing_SharesDraftsReviewAndUndoWithFieldSettings()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Fields = [new() { SourcePath = "/In/A", TargetPath = "A", Operations = [new() { Kind = "Prefix", Argument = "old" }] }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = json };
+        var editor = Create(settings);
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var field = Assert.Single(Map(editor).Fields);
+        var operation = Assert.Single(field.Operations);
+        Call(editor, "UpdateVisualOperationArgument", (field, operation, (string?)"new"));
+        Assert.Equal("new", Call(editor, "InputText", operation, "argument", "old"));
+        Assert.Equal("old", operation.Argument);
+        await CallAsync(editor, "SetVisualOperationKindAsync", (field, operation, (string?)"UppercaseAscii"));
+        Assert.Contains("remove its literal argument", (string)GetField(editor, "_pendingDescription")!);
+        Call(editor, "UpdateVisualOperationArgument", (field, operation, (string?)"newer"));
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal("Prefix", operation.Kind);
+        Assert.Equal("newer", Call(editor, "VisualOperationArgument", operation));
+        await CallAsync(editor, "CommitVisualOperationArgumentAsync", (field, operation, (string?)"newer"));
+        Assert.False(inputs.HasEntries);
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(settings["mappingJson"]).Transform("<In><A>value</A></In>", TestContext.Current.CancellationToken);
+        Assert.Equal("newervalue", System.Xml.Linq.XDocument.Parse(output).Root!.Element("A")!.Value);
+        await CallAsync(editor, "SetVisualOperationKindAsync", (field, operation, (string?)"UppercaseAscii"));
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal("UppercaseAscii", operation.Kind);
+        Assert.Null(operation.Argument);
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal("newer", Assert.Single(Assert.Single(Map(editor).Fields).Operations).Argument);
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+        await CallAsync(editor, "SetVisualOperationKindAsync", (field, operation, (string?)"Suffix"));
+        Assert.Contains("no longer in this map", (string)GetField(editor, "_error")!);
+    }
+
+    [Fact]
+    public async Task VisualPolicies_UseExistingConfirmationExecutionAndUndo()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Fields = [new() { SourcePath = "/In/A", TargetPath = "A", MissingValueBehavior = "Default", DefaultValue = "fallback" }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = json };
+        var editor = Create(settings);
+        var field = Assert.Single(Map(editor).Fields);
+        await CallAsync(editor, "SetVisualMissingBehaviorAsync", (field, (string?)"Omit"));
+        Assert.Equal("Default", field.MissingValueBehavior);
+        Assert.Contains("remove its configured default", (string)GetField(editor, "_pendingDescription")!);
+        Call(editor, "CancelChange");
+        Assert.Equal("fallback", field.DefaultValue);
+        await CallAsync(editor, "SetVisualMissingBehaviorAsync", (field, (string?)"Omit"));
+        await CallAsync(editor, "ConfirmChangeAsync");
+        Assert.Equal("Omit", field.MissingValueBehavior);
+        Assert.Null(field.DefaultValue);
+        var omitted = new Mulse.CompatibilityPack.XmlMappingEngine(settings["mappingJson"]).Transform("<In/>", TestContext.Current.CancellationToken);
+        Assert.Null(System.Xml.Linq.XDocument.Parse(omitted).Root!.Element("A"));
+        await CallAsync(editor, "SetVisualFirstOccurrenceAsync", (field, true));
+        var first = new Mulse.CompatibilityPack.XmlMappingEngine(settings["mappingJson"]).Transform("<In><A>first</A><A>second</A></In>", TestContext.Current.CancellationToken);
+        Assert.Equal("first", System.Xml.Linq.XDocument.Parse(first).Root!.Element("A")!.Value);
+        await CallAsync(editor, "UndoAsync");
+        Assert.False(Assert.Single(Map(editor).Fields).FirstOccurrence);
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task ControlFlowSelection_PreservesDraftsAndResetsOnOwnerChangesAndUndo()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out",
+            Repeats = [new() { SourcePath = "/In/A", TargetPath = "A" }, new() { SourcePath = "/In/B", TargetPath = "B" }],
+            RecordConditions = [new() { TargetPath = "A", Condition = new() { Kind = "Constant", Constant = "true" } }, new() { TargetPath = "B", Condition = new() { Kind = "Constant", Constant = "true" } }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = json };
+        var editor = Create(settings);
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var map = Map(editor);
+        var firstRepeat = map.Repeats[0];
+        var firstRecord = map.RecordConditions[0];
+        Call(editor, "SelectRepeat", firstRepeat);
+        Call(editor, "SelectRecordCondition", firstRecord);
+        Call(editor, "UpdateInput", firstRepeat, "source", "Repeat source", "/In/unfinished");
+        Call(editor, "UpdateInput", firstRecord, "record-condition", "Condition", "LogicalEq(");
+        Call(editor, "SelectRepeat", map.Repeats[1]);
+        Call(editor, "SelectRecordCondition", map.RecordConditions[1]);
+        Assert.Equal("/In/unfinished", Call(editor, "InputText", firstRepeat, "source", firstRepeat.SourcePath));
+        Assert.Equal("LogicalEq(", Call(editor, "InputText", firstRecord, "record-condition", "fallback"));
+        Assert.Equal(json, settings["mappingJson"]);
+        Assert.Equal(2, inputs.Entries.Count);
+        Call(editor, "SelectRepeat", new XmlRepeatMappingViewModel());
+        Assert.Same(map.Repeats[1], GetField(editor, "_selectedRepeat"));
+        Call(editor, "ShowRepeats");
+        Call(editor, "ShowRecordConditions");
+        Assert.Null(GetField(editor, "_selectedRepeat"));
+        Assert.Null(GetField(editor, "_selectedRecordCondition"));
+        Call(editor, "SelectRepeat", firstRepeat);
+        Call(editor, "SelectRecordCondition", firstRecord);
+        await CallAsync(editor, "AddRepeatAsync");
+        Assert.Same(map.Repeats[^1], GetField(editor, "_selectedRepeat"));
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+        Assert.Null(GetField(editor, "_selectedRepeat"));
+        Assert.Null(GetField(editor, "_selectedRecordCondition"));
+        Assert.Equal(2, inputs.Entries.Count);
+        editor.Owner = new object();
+        editor.Value = json;
+        Call(editor, "OnParametersSet");
+        Call(editor, "SelectRecordCondition", firstRecord);
+        Assert.Null(GetField(editor, "_selectedRecordCondition"));
+        Assert.Equal(2, inputs.Entries.Count);
     }
 
     [Fact]

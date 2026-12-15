@@ -335,6 +335,8 @@ public sealed class XmlMappingUiTests
         var settings = RenderSettings(designer);
         var original = settings["mappingJson"];
         var tools = new XmlMappingSourceTools();
+        var inputs = new PendingMappingInputs();
+        Property(tools, "Inputs").SetValue(tools, inputs);
         Property(tools, "ApiClient").SetValue(tools, client);
         Field(tools, "_sourceXsd").SetValue(tools, NativeMapImportTests.SourceXsd);
         Field(tools, "_targetXsd").SetValue(tools, NativeMapImportTests.TargetXsd);
@@ -347,7 +349,15 @@ public sealed class XmlMappingUiTests
         await (Task)Invoke(tools, "ConvertAsync")!;
         var proposal = Assert.IsType<NativeMapConversionViewModel>(Field(tools, "_proposal").GetValue(tools));
         Assert.Equal(original, settings["mappingJson"]);
-        await tools.Applied.InvokeAsync(proposal.MappingJson);
+        Invoke(tools, "ReviewProposal");
+        var draftKey = new object();
+        inputs.Set(draftKey, "Formula draft", "unfinished(");
+        await (Task)Invoke(tools, "ApplyProposalAsync", proposal.MappingJson)!;
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.Contains("changed since review", Assert.IsType<string>(Field(tools, "_error").GetValue(tools)));
+        inputs.Remove(draftKey);
+        Invoke(tools, "ReviewProposal");
+        await (Task)Invoke(tools, "ApplyProposalAsync", proposal.MappingJson)!;
         await (Task)Invoke(designer, "SaveAsync")!;
         Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
         Assert.Equal(imported, handler.Saved!.Migration is not null);
@@ -515,6 +525,7 @@ public sealed class XmlMappingUiTests
         var field = ((XmlMappingViewModel)Field(editor, "_map").GetValue(editor)!).Fields[0];
         await (Task)Invoke(editor, "AddOperationAsync", field)!;
         Property(tools, "SchemasApplied").SetValue(tools, EventCallback.Factory.Create<XmlMappingSchemasViewModel>(new object(), schemas => (Task)Invoke(editor, "SetSchemasAsync", schemas)!));
+        Property(tools, "SchemaInputsChanged").SetValue(tools, EventCallback.Factory.Create(new object(), () => Invoke(editor, "CancelChange")));
         await (Task)Invoke(tools, "AnalyzeAsync", true)!;
         Assert.Empty(JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!.SourceSchemas);
         await (Task)Invoke(tools, "AttachSchemasAsync")!;
@@ -528,11 +539,21 @@ public sealed class XmlMappingUiTests
         Assert.Equal(valid, editor.Value);
         Assert.Contains("existing mapping preserved", Assert.IsType<string>(Field(tools, "_error").GetValue(tools)));
         await (Task)Invoke(editor, "SetSchemasAsync", new XmlMappingSchemasViewModel([], []))!;
+        Assert.Equal(valid, editor.Value);
+        Assert.Contains("Replace runtime validation schemas", Assert.IsType<string>(Field(editor, "_pendingDescription").GetValue(editor)));
+        await (Task)Invoke(tools, "SetText", "changed schema", true)!;
+        Assert.Null(Field(editor, "_pendingChange").GetValue(editor));
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal(valid, editor.Value);
+        await (Task)Invoke(editor, "SetSchemasAsync", new XmlMappingSchemasViewModel([], []))!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
         var removed = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!;
         Assert.Empty(removed.SourceSchemas);
         Assert.Empty(removed.TargetSchemas);
         Assert.Equal(JsonSerializer.Serialize(attached.Fields, Options), JsonSerializer.Serialize(removed.Fields, Options));
         Assert.Equal(attached.TargetRoot, removed.TargetRoot);
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(valid, editor.Value);
     }
 
     private static FlowViewModel View(PipelineDefinition pipeline)

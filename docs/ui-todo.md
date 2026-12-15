@@ -111,8 +111,8 @@ Native mapping JSON remains authoritative; handwritten XSLT remains source-autho
 
 ### Potential work
 
-- [ ] Continue editing safeguards for remaining inputs and destructive actions. XML and parsed-data drafts, typed values and custom-function creation text have session recovery; raw JSON replacement and configured value removal require review.
-- [ ] Expand direct visual editing of repeat and condition structure, policies and transformation chains. An initial schema-based repeat and a selected field's parent condition can be added after review; scalar links work within matching repeats, operation nodes support reorder/removal, and formulas support reviewed appends and unary wrappers.
+- [ ] Continue editing safeguards for remaining inputs and destructive actions. XML and parsed-data drafts have session recovery; raw JSON, import proposals, validation schema replacement and configured value removal require review.
+- [ ] Expand direct visual editing of repeat and condition structure, policies and transformation chains. Individual repeats and record conditions open focused settings; field conditions, source policies and ordered operations are editable on the surface. Initial repeats and parent conditions require review; scalar links work within matching repeats, and supported formulas offer reviewed argument edits and unary wrappers.
 - [ ] Incrementally expand source-backed XSLT editing, including structure and richer expressions, only where source preservation can be demonstrated and tested. Keep unsupported constructs read-only.
 - [ ] Improve synthetic preview diagnostics, fixture comparison and navigation between mappings and results. Evaluate isolated named-message multi-input preview without inventing runtime parity.
 - [ ] Coordinate stronger preview containment with `flow-isolation-clean`; evaluate include/import assets and newer XSLT engines separately.

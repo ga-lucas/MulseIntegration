@@ -1308,13 +1308,17 @@ The native XML editor offers **Undo map edit** and **Redo map edit** for recent 
 including raw JSON and an applied import proposal. History is limited to 32 draft states, remains in the
 current editor session, and is cleared when the owner or definition changes externally. It does not
 indicate that a flow was saved: use **Save flow** to persist changes. Removing a field connection,
-repeat, field or record condition, namespace, validation schemas or custom function, changing a field's value
-kind, clearing a configured missing-value default or string-operation argument, clearing a custom-function formula,
+repeat, field or record condition, namespace, validation schemas or custom function, replacing attached runtime
+validation schemas, changing a field's value kind, clearing a configured missing-value default or string-operation
+argument, clearing a custom-function formula,
 and replacing a map with edited JSON or an import proposal require confirmation; the result can be undone while
-history remains available. In-progress XML roots, namespace entries, field and repeat paths, values, operation
-arguments, record conditions, raw JSON, formulas, custom-function names, bodies, parameters and pasted replies
-are retained separately from the map. Parsed-data record, field, condition and transform paths, new field names,
-typed values and raw JSON use the same recovery mechanism; invalid typed values do not overwrite the definition.
+history remains available. Schema replacement reviews are cancelled when the supplied schema inputs change;
+import-proposal confirmation is rejected if unapplied mapping input changes after review. In-progress XML roots, namespace entries, field and repeat paths, manual connection
+and replacement paths, values, operation arguments, record conditions, raw JSON, formulas, custom-function names,
+bodies, parameters and pasted replies are retained separately from the map. Manual replacement and formula-source
+paths remain drafts until their reviewed change is confirmed; cancelling or rejecting a stale review preserves them.
+Parsed-data record, field, condition and transform paths, new field names, typed values and raw JSON use the same
+recovery mechanism; invalid typed values do not overwrite the definition.
 Replacing parsed-data JSON or changing an existing typed value to another type requires confirmation. These drafts
 block flow save until applied or explicitly discarded. If an editor is recreated, recover or copy the
 text from the flow's unapplied-input panel; it is not automatically applied to a different owner. This session-only
@@ -1407,6 +1411,23 @@ requires escaping may use equivalent text syntax. Source/output regions support 
 narrow widths. These automated safeguards do not replace browser/screen-reader verification.
 Path/reference-backed assets are never loaded; analyze a separate inline copy instead.
 
+**Synthetic Billing demonstration:** In an isolated workspace, open a disabled, separately named copy of the
+SpaceTrax Billing demo in **Configure**, then open **Mapping** and select its `xslt-render` summary map. Confirm
+that its inline XSLT is the demo Billing summary (or use a separate inline copy of `demo\maps\billing-summary.xslt`;
+do not replace an installed flow's settings). Keep the original demo and shared input files unchanged. Do not
+run or deliver the copy as part of this exercise.
+
+1. Open **Analyze XSLT / visual edit proposal**, choose **Analyze inline XSLT**, and confirm **FullySupported**.
+   If the source is path-backed or has unsupported constructs, stop rather than converting it.
+2. In the outline, change the text in `Note` to `Demo review: synthetic output only.` Choose **Build proposed XSLT**
+   and review both the changed-field list and the original/proposed sources.
+3. Paste the synthetic `demo\input\billing-file.xml` into **Shared synthetic XML input** and choose
+   **Compare original and proposed output**. The case is `DEMO-1001` in both results; only the note changes.
+   Repeat with `billing-sftp.xml` (`DEMO-1002`) if time permits. These previews do not execute the flow or deliver data.
+4. Check the review confirmation and choose **Apply proposed XSLT to this map**. Show the updated inline source,
+   then choose **Undo last visual XSLT apply** to restore the original in the draft. Do not save the copy for this
+   exercise. A successful comparison demonstrates only the supplied samples, not general stylesheet equivalence.
+
 The no-store POST `/api/flow-designer/xslt/visual-proposal` accepts `xslt` and optional `edits` (`id`, `value`);
 returns `classification`, `diagnostics`, line-aware `outline`/`fields`, and nullable `proposedXslt`. Each editable
 field's `nodeIndex` identifies its containing outline element in that response, including when several elements
@@ -1438,8 +1459,14 @@ Selecting a visual connection/operation or adding a field opens its field settin
 
 The **Visual mapping designer** shows hierarchical source paths on the left, target paths on the right,
 connection lines and ordered operation nodes in the middle. A control-flow summary lists repeat scopes and
-conditional records and opens their editors; selecting a connection shows its enclosing repeat and conditional
-record scopes, missing-value/first-occurrence policy or formula condition, and ordered operations. For a selected
+conditional records; **Edit this repeat** or **Edit this condition** opens only the selected item's settings below
+the canvas, with **Show all** to return to the full list. Switching items retains unapplied drafts in session recovery.
+Selecting a connection shows its enclosing repeat and conditional record scopes, missing-value/first-occurrence
+policy or formula condition, and ordered operations. Edit formula field conditions, operation kinds and prefix/suffix
+literals, reorder or remove operations directly in the selected connection; the same session draft, validation and
+confirmation safeguards apply as in field settings. For a
+source-field connection, change missing-source and first-occurrence policies directly there; edit default text in
+field settings. Removing a configured default still requires confirmation. For a selected
 nested target, a reviewed action can add an initially true condition to its parent record. Search by full path, expand or collapse records,
 and inspect mapping, namespace, required/repeating and unsupported cues. Inspect source/target XSDs in the
 section above it, select a supported scalar field on each side, then choose **Connect fields**. Without either
@@ -1458,9 +1485,14 @@ missing-value policy; use schema selections or validated manual paths. The chang
 fields, overlapping targets and repeat-scope changes cannot be replaced this way. For an eligible variadic
 formula, **Review appending source argument** instead adds a source as the last argument after an explicit
 before/after review, including a source already used by the formula; existing arguments, condition, operations
-and policies are kept. Field settings also allow a reviewed literal argument to be appended to an eligible formula,
-or an existing formula to be wrapped with a supported unary function after review. These actions change the formula's
-result, and missing formula sources read as empty text. They are undoable; positional, full, unsupported
+and policies are kept. Schema-selected scalar sources can also be appended inside matching repeat scopes, subject
+to the same scope and prefix checks as scalar connections. The selected visual connection and field settings also allow a reviewed literal argument
+to be appended to an eligible formula, or an existing formula to be wrapped with a supported unary function after
+review. For supported ordinary variadic formulas, the selected connection also lists arguments in order and offers
+reviewed moves and removals, without dropping below the function's minimum arity. Nested expressions stay intact;
+reordering may change results, especially for subtraction. Both views share the same unapplied literal draft. Apply
+or discard an unapplied formula draft before using any of these builders. These actions change the formula's result,
+and missing formula sources read as empty text. They are undoable; positional, full, unsupported
 or unsafe repeat-scope formulas require explicit editing. Duplicate connections, incompatible roots and namespace
 limits are rejected without changing the map; matching namespace URIs reuse existing prefixes.
 Optional-source to optional-target links start with Omit; review that policy in field settings.

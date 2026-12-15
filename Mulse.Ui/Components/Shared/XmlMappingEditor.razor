@@ -12,7 +12,7 @@
         <button type="button" class="secondary-button" disabled="@(_redo.Count == 0)" @onclick="RedoAsync">Redo map edit</button>
     </div>
     <p class="field-hint" role="status">@(_loadedValue == _initialValue ? "Map matches the version opened in this editor." : "Map differs from the version opened in this editor.") Undo history is local to this editor and is not a save indicator. Save the flow to persist changes.</p>
-    <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
+    <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
     @if (_error is not null)
     {
         <p class="status-banner error" role="alert">@_error</p>
@@ -49,7 +49,7 @@
     }
     @if (_map is { } map)
     {
-        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" SelectedField="_selectedField" Selected="SelectField" Connected="AddSchemaFieldAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" EditRepeats="ShowRepeats" EditRecordConditions="ShowRecordConditions" AddParentCondition="RequestParentCondition" />
+        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" SelectedField="_selectedField" SelectedRepeat="_selectedRepeat" SelectedRecordCondition="_selectedRecordCondition" PolicySelectRevision="_policySelectRevision" ConditionRevision="_conditionRevision" VisualCondition="VisualCondition" UpdateVisualCondition="UpdateVisualCondition" CommitVisualCondition="CommitVisualConditionAsync" OperationSelectRevision="_operationSelectRevision" OperationKinds="OperationKinds" OperationArgument="VisualOperationArgument" WrapperFunctions="WrapperFunctions" WrapFunction="_wrapFunction" ChangeWrapFunction="SetWrapFunction" LiteralArgument="VisualLiteralArgument" UpdateLiteralArgument="UpdateVisualLiteralArgument" WrapFormula="RequestWrapFormula" AppendLiteral="RequestAppendLiteral" EditFormulaArgument="RequestFormulaArgumentChange" ChangeOperationKind="SetVisualOperationKindAsync" UpdateOperationArgument="UpdateVisualOperationArgument" CommitOperationArgument="CommitVisualOperationArgumentAsync" Selected="SelectField" ChangeMissingBehavior="SetVisualMissingBehaviorAsync" ChangeFirstOccurrence="SetVisualFirstOccurrenceAsync" Connected="AddSchemaFieldAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" EditRepeats="ShowRepeats" EditRepeat="SelectRepeat" EditRecordConditions="ShowRecordConditions" EditRecordCondition="SelectRecordCondition" AddParentCondition="RequestParentCondition" />
         <details>
         <summary>Map settings - roots, namespaces and validation</summary>
         <p>Runtime XSD validation: @map.SourceSchemas.Count source / @map.TargetSchemas.Count target schema(s).</p>
@@ -97,7 +97,7 @@
                     <label class="field-label">Formula</label>
                     <textarea class="mapping-input" rows="3" aria-label="XML mapping formula" value="@InputText(field, "formula", XmlFormula.Format(field.Expression))" @oninput='e => UpdateInput(field, "formula", $"Formula for {field.TargetPath}", e.Value?.ToString())' @onchange="e => SetFormulaAsync(field, e.Value?.ToString())"></textarea>
                     <label class="field-label">Wrap current formula with a function</label>
-                    <select class="selector" aria-label="Formula wrapper function" @bind="_wrapFunction">
+                    <select class="selector" aria-label="Formula wrapper function" value="@_wrapFunction" @onchange="e => SetWrapFunction(e.Value?.ToString())">
                         @foreach (var function in WrapperFunctions) { <option value="@function">@function</option> }
                     </select>
                     <p class="field-hint">@XmlFormula.Summaries.GetValueOrDefault(_wrapFunction, "Select a supported function.")</p>
@@ -163,9 +163,10 @@
         </details>
         <button class="secondary-button" @onclick="AddFieldAsync">Add XML field mapping</button>
         <details @key='(map, "repeats", _repeatEditorRevision)' open="@(_showRepeats || map.Repeats.Count > 0)">
-        <summary>Repeating records (@map.Repeats.Count)</summary>
+        <summary>Repeating records (@map.Repeats.Count)@(_selectedRepeat is null ? "" : " - " + _selectedRepeat.TargetPath)</summary>
         <HelpTooltip Label="Repeating records">Each repeat runs once per source record (for-each) and creates one target record for it. Fields whose source is below a repeat's source must have a target below that repeat's target; a nested repeat's source must be below its enclosing repeat's source. Both paths are named paths like field paths: source absolute, target relative to the target root. Records marked xsi:nil fail explicitly.</HelpTooltip>
-        @foreach (var repeat in map.Repeats)
+        @if (_selectedRepeat is not null) { <button type="button" class="secondary-button" @onclick="ShowRepeats">Show all repeats</button> }
+        @foreach (var repeat in map.Repeats.Where(repeat => _selectedRepeat is null || ReferenceEquals(repeat, _selectedRepeat)))
         {
             <fieldset @key="repeat">
                 <legend>Repeat</legend>
@@ -173,15 +174,16 @@
                 <input class="mapping-input" aria-label="XML repeat source path" value='@InputText(repeat, "source", repeat.SourcePath)' @oninput='e => UpdateInput(repeat, "source", $"Repeat source for {repeat.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(repeat, "source", e.Value?.ToString(), text => { repeat.SourcePath = text; map.Version = 2; })' />
                 <label class="field-label">Target record path</label>
                 <input class="mapping-input" aria-label="XML repeat target path" value='@InputText(repeat, "target", repeat.TargetPath)' @oninput='e => UpdateInput(repeat, "target", $"Repeat target for {repeat.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(repeat, "target", e.Value?.ToString(), text => { repeat.TargetPath = text; map.Version = 2; })' />
-                <button class="secondary-button" @onclick='() => RequestChange($"Remove repeat for {repeat.TargetPath}? Its mapped fields remain and may no longer be valid.", async () => { map.Repeats.Remove(repeat); await WriteAsync(); })'>Remove repeat</button>
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove repeat for {repeat.TargetPath}? Its mapped fields remain and may no longer be valid.", async () => { map.Repeats.Remove(repeat); if (ReferenceEquals(_selectedRepeat, repeat)) _selectedRepeat = null; await WriteAsync(); })'>Remove repeat</button>
             </fieldset>
         }
         <button class="secondary-button" disabled="@(map.Repeats.Count >= 256)" @onclick="AddRepeatAsync">Add repeating record</button>
         </details>
         <details @key='(map, "records", _recordEditorRevision)' open="@(_showRecordConditions || map.RecordConditions.Count > 0)">
-        <summary>Conditional records (@map.RecordConditions.Count)</summary>
+        <summary>Conditional records (@map.RecordConditions.Count)@(_selectedRecordCondition is null ? "" : " - " + _selectedRecordCondition.TargetPath)</summary>
         <HelpTooltip Label="Conditional records">The target record, with everything below it, is written only when the condition formula equals the text 'true' (for example LogicalGt(/s:Order/s:Lines/s:Line/s:Qty, 0)). For a repeating record the condition runs once per source record, so it can read that record's fields. Imported BizTalk logical functoids that are linked to a record become conditional records. To switch a record on from a repeating list (for example a list of name/value settings), enter that list's source path in the optional 'ranging' box: the condition is tried against each entry and the record is written once when one matches; two or more matches stop the run. The target path is relative to the target root and the record needs at least one mapped field. If the record is required by the target schema, output may be invalid while the condition is false.</HelpTooltip>
-        @foreach (var record in map.RecordConditions)
+        @if (_selectedRecordCondition is not null) { <button type="button" class="secondary-button" @onclick="ShowRecordConditions">Show all conditional records</button> }
+        @foreach (var record in map.RecordConditions.Where(record => _selectedRecordCondition is null || ReferenceEquals(record, _selectedRecordCondition)))
         {
             <fieldset @key="record">
                 <legend>Conditional record</legend>
@@ -191,7 +193,7 @@
                 <textarea class="mapping-input" rows="2" aria-label="XML conditional record condition" value="@InputText(record, "record-condition", record.Condition is null ? string.Empty : XmlFormula.Format(record.Condition))" @oninput='e => UpdateInput(record, "record-condition", $"Record condition for {record.TargetPath}", e.Value?.ToString())' @onchange="e => SetRecordConditionAsync(record, e.Value?.ToString())"></textarea>
                 <label class="field-label">Repeating source record the condition ranges over (optional)</label>
                 <input class="mapping-input" aria-label="XML conditional record any-of source path" value='@InputText(record, "range", record.AnySourcePath ?? string.Empty)' @oninput='e => UpdateInput(record, "range", $"Conditional record range for {record.TargetPath}", e.Value?.ToString())' @onchange='e => CommitTextAsync(record, "range", e.Value?.ToString(), text => { record.AnySourcePath = string.IsNullOrWhiteSpace(text) ? null : text; map.Version = 2; })' />
-                <button class="secondary-button" @onclick='() => RequestChange($"Remove the condition on {record.TargetPath}? Its mapped fields may now be emitted unconditionally.", async () => { map.RecordConditions.Remove(record); await WriteAsync(); })'>Remove conditional record</button>
+                <button class="secondary-button" @onclick='() => RequestChange($"Remove the condition on {record.TargetPath}? Its mapped fields may now be emitted unconditionally.", async () => { map.RecordConditions.Remove(record); if (ReferenceEquals(_selectedRecordCondition, record)) _selectedRecordCondition = null; await WriteAsync(); })'>Remove conditional record</button>
             </fieldset>
         }
         <button class="secondary-button" disabled="@(map.RecordConditions.Count >= 256)" @onclick="AddRecordConditionAsync">Add conditional record</button>
@@ -279,6 +281,8 @@
     private bool _busy;
     private int _revision, _kindSelectRevision, _conditionRevision, _policySelectRevision, _operationSelectRevision, _fieldEditorRevision, _repeatEditorRevision, _recordEditorRevision;
     private XmlFieldMappingViewModel? _selectedField;
+    private XmlRepeatMappingViewModel? _selectedRepeat;
+    private XmlRecordConditionViewModel? _selectedRecordCondition;
     private bool _showFieldSettings, _showRepeats, _showRecordConditions;
     private void SelectField(XmlFieldMappingViewModel? field)
     {
@@ -286,8 +290,18 @@
         _showFieldSettings = true;
         _fieldEditorRevision++;
     }
-    private void ShowRepeats() { _showRepeats = true; _repeatEditorRevision++; }
-    private void ShowRecordConditions() { _showRecordConditions = true; _recordEditorRevision++; }
+    private void ShowRepeats() { _selectedRepeat = null; _showRepeats = true; _repeatEditorRevision++; }
+    private void SelectRepeat(XmlRepeatMappingViewModel repeat)
+    {
+        if (_map is null || !_map.Repeats.Contains(repeat)) return;
+        _selectedRepeat = repeat; _showRepeats = true; _repeatEditorRevision++;
+    }
+    private void ShowRecordConditions() { _selectedRecordCondition = null; _showRecordConditions = true; _recordEditorRevision++; }
+    private void SelectRecordCondition(XmlRecordConditionViewModel record)
+    {
+        if (_map is null || !_map.RecordConditions.Contains(record)) return;
+        _selectedRecordCondition = record; _showRecordConditions = true; _recordEditorRevision++;
+    }
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
     private static readonly string[] OperationKinds = ["NormalizeWhitespace", "UppercaseAscii", "LowercaseAscii", "Prefix", "Suffix"];
@@ -309,6 +323,8 @@
         _rawInputOwner = new object();
         CancelChange();
         _selectedField = null;
+        _selectedRepeat = null;
+        _selectedRecordCondition = null;
         _showFieldSettings = _showRepeats = _showRecordConditions = false;
         if (!_restoring || ownerChanged) _sourceTree = _targetTree = null;
         _loadedValue = Value;
@@ -483,6 +499,24 @@
         await WriteAsync();
     }
 
+    private string VisualCondition(XmlFieldMappingViewModel field)
+        => InputText(field, "condition", field.Condition is null ? string.Empty : XmlFormula.Format(field.Condition));
+
+    private bool HasVisualFormula(XmlFieldMappingViewModel field)
+    {
+        if (_map is not null && _map.Fields.Contains(field) && field.Expression is not null) return true;
+        _error = "The selected formula is no longer in this map.";
+        return false;
+    }
+
+    private void UpdateVisualCondition((XmlFieldMappingViewModel Field, string? Text) change)
+    {
+        if (HasVisualFormula(change.Field)) UpdateInput(change.Field, "condition", $"Field condition for {change.Field.TargetPath}", change.Text);
+    }
+
+    private Task CommitVisualConditionAsync((XmlFieldMappingViewModel Field, string? Text) change)
+        => HasVisualFormula(change.Field) ? SetConditionAsync(change.Field, change.Text) : Task.CompletedTask;
+
     private async Task SetConditionAsync(XmlFieldMappingViewModel field, string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -503,6 +537,12 @@
         field.Condition = condition;
         await WriteAsync();
     }
+
+    private Task SetVisualMissingBehaviorAsync((XmlFieldMappingViewModel Field, string? Behavior) change)
+        => SetMissingBehaviorAsync(change.Field, change.Behavior);
+
+    private Task SetVisualFirstOccurrenceAsync((XmlFieldMappingViewModel Field, bool Value) change)
+        => SetFirstOccurrenceAsync(change.Field, change.Value);
 
     private Task SetMissingBehaviorAsync(XmlFieldMappingViewModel field, string? behavior)
     {
@@ -548,7 +588,9 @@
     {
         if (_map!.Repeats.Count >= 256) { _error = "Each mapping supports at most 256 repeats."; return; }
         _map.Version = 2;
-        _map.Repeats.Add(new XmlRepeatMappingViewModel());
+        var repeat = new XmlRepeatMappingViewModel();
+        _map.Repeats.Add(repeat);
+        if (_selectedRepeat is not null) SelectRepeat(repeat);
         await WriteAsync();
     }
 
@@ -556,7 +598,9 @@
     {
         if (_map!.RecordConditions.Count >= 256) { _error = "Each mapping supports at most 256 conditional records."; return; }
         _map.Version = 2;
-        _map.RecordConditions.Add(new XmlRecordConditionViewModel { Condition = new XmlValueExpressionViewModel { Kind = "Constant", Constant = "true" } });
+        var record = new XmlRecordConditionViewModel { Condition = new XmlValueExpressionViewModel { Kind = "Constant", Constant = "true" } };
+        _map.RecordConditions.Add(record);
+        if (_selectedRecordCondition is not null) SelectRecordCondition(record);
         await WriteAsync();
     }
 
@@ -575,8 +619,9 @@
         RequestChange($"Add a condition to record {target}? It initially evaluates to true; edit the condition to control when this record and its fields are written.", async () =>
         {
             map.Version = 2;
-            map.RecordConditions.Add(new XmlRecordConditionViewModel { TargetPath = target, Condition = new() { Kind = "Constant", Constant = "true" } });
-            ShowRecordConditions();
+            var record = new XmlRecordConditionViewModel { TargetPath = target, Condition = new() { Kind = "Constant", Constant = "true" } };
+            map.RecordConditions.Add(record);
+            SelectRecordCondition(record);
             await WriteAsync();
         });
     }
@@ -614,6 +659,38 @@
         _map!.Version = 2;
         await WriteAsync();
     }
+
+    private string VisualOperationArgument(XmlStringOperationViewModel operation)
+        => InputText(operation, "argument", operation.Argument ?? string.Empty);
+
+    private bool HasVisualOperation(XmlFieldMappingViewModel field, XmlStringOperationViewModel operation)
+    {
+        if (_map is not null && _map.Fields.Contains(field) && field.Operations.Contains(operation)) return true;
+        _error = "The selected operation is no longer in this map.";
+        return false;
+    }
+
+    private Task SetVisualOperationKindAsync((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Kind) change)
+        => HasVisualOperation(change.Field, change.Operation) ? SetOperationKindAsync(change.Operation, change.Kind) : Task.CompletedTask;
+
+    private bool HasVisualLiteralOperation(XmlFieldMappingViewModel field, XmlStringOperationViewModel operation)
+    {
+        if (!HasVisualOperation(field, operation)) return false;
+        if (operation.Kind is "Prefix" or "Suffix") return true;
+        _error = "The selected operation no longer accepts a literal argument.";
+        return false;
+    }
+
+    private void UpdateVisualOperationArgument((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Text) change)
+    {
+        if (HasVisualLiteralOperation(change.Field, change.Operation))
+            UpdateInput(change.Operation, "argument", $"{change.Operation.Kind} argument for {change.Field.TargetPath}", change.Text);
+    }
+
+    private Task CommitVisualOperationArgumentAsync((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Text) change)
+        => HasVisualLiteralOperation(change.Field, change.Operation)
+            ? CommitTextAsync(change.Operation, "argument", change.Text, text => change.Operation.Argument = text)
+            : Task.CompletedTask;
 
     private Task SetOperationKindAsync(XmlStringOperationViewModel operation, string? kind)
     {
@@ -666,17 +743,29 @@
         await WriteAsync();
     }
 
-    private async Task SetSchemasAsync(XmlMappingSchemasViewModel schemas)
+    private Task SetSchemasAsync(XmlMappingSchemasViewModel schemas)
     {
-        if (_map is null)
+        if (_map is not { } map)
         {
             _error = "Start or correct the native mapping before attaching runtime validation schemas; the definition is preserved.";
-            return;
+            return Task.CompletedTask;
         }
-        _map.Version = 2;
-        _map.SourceSchemas = schemas.SourceSchemas.ToList();
-        _map.TargetSchemas = schemas.TargetSchemas.ToList();
-        await WriteAsync();
+        var source = schemas.SourceSchemas.ToList();
+        var target = schemas.TargetSchemas.ToList();
+        if (map.SourceSchemas.SequenceEqual(source) && map.TargetSchemas.SequenceEqual(target)) return Task.CompletedTask;
+        async Task ApplyAsync()
+        {
+            map.Version = 2;
+            map.SourceSchemas = source;
+            map.TargetSchemas = target;
+            await WriteAsync();
+        }
+        if (map.SourceSchemas.Count > 0 || map.TargetSchemas.Count > 0)
+        {
+            RequestChange($"Replace runtime validation schemas? Source: {map.SourceSchemas.Count} to {source.Count}; target: {map.TargetSchemas.Count} to {target.Count}. This can change validation of input and output.", ApplyAsync);
+            return Task.CompletedTask;
+        }
+        return ApplyAsync();
     }
 
     private static (Dictionary<string, string> Namespaces, bool Conflict, string SourceRoot, string TargetRoot, string SourcePath, string TargetPath) TranslatePair(XmlMappingViewModel map, XmlSchemaFieldPairViewModel pair)
@@ -706,6 +795,36 @@
         return (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath);
     }
 
+    private void SetWrapFunction(string? function)
+    {
+        CancelChange();
+        if (function is null || !WrapperFunctions.Contains(function, StringComparer.Ordinal))
+        {
+            _error = "Select a supported wrapper function.";
+            return;
+        }
+        _wrapFunction = function;
+    }
+
+    private string VisualLiteralArgument(XmlFieldMappingViewModel field) => InputText(field, "append-literal", string.Empty);
+
+    private void UpdateVisualLiteralArgument((XmlFieldMappingViewModel Field, string? Text) change)
+    {
+        if (_map is null || !_map.Fields.Contains(change.Field) || !XmlMappingGraph.CanAppendToField(_map, change.Field))
+        {
+            _error = "This formula no longer supports appending a literal; the definition is preserved.";
+            return;
+        }
+        UpdateInput(change.Field, "append-literal", $"Literal argument for {change.Field.TargetPath}", change.Text);
+    }
+
+    private bool FormulaIsApplied(XmlFieldMappingViewModel field)
+    {
+        if (Inputs.Get(InputKey(field, "formula")) is null) return true;
+        _error = "Apply or discard the unapplied formula text before building on the saved formula.";
+        return false;
+    }
+
     private void RequestWrapFormula(XmlFieldMappingViewModel field)
     {
         if (_map is not { } map || !map.Fields.Contains(field) || field.Expression is not { } expression
@@ -714,11 +833,7 @@
             _error = "Select a supported formula and wrapper function; the definition is preserved.";
             return;
         }
-        if (Inputs.Get(InputKey(field, "formula")) is not null)
-        {
-            _error = "Apply or discard the unapplied formula text before building on the saved formula.";
-            return;
-        }
+        if (!FormulaIsApplied(field)) return;
         var proposed = new XmlValueExpressionViewModel { Kind = "Function", Function = _wrapFunction, Arguments = [expression] };
         if (XmlFormula.Validate(proposed, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is { } error)
         {
@@ -733,6 +848,46 @@
         });
     }
 
+    private void RequestFormulaArgumentChange((XmlFieldMappingViewModel Field, XmlValueExpressionViewModel Argument, int Direction) change)
+    {
+        var (field, argument, direction) = change;
+        if (_map is not { } map || !map.Fields.Contains(field) || !XmlMappingGraph.CanEditFormulaArguments(map, field))
+        {
+            _error = "This formula does not support visual argument editing; the definition is preserved.";
+            return;
+        }
+        if (!FormulaIsApplied(field)) return;
+        var expression = field.Expression!;
+        var index = expression.Arguments.IndexOf(argument);
+        var destination = index + direction;
+        if (index < 0 || direction is not (-1 or 0 or 1) || destination < 0 || destination >= expression.Arguments.Count
+            || direction == 0 && expression.Arguments.Count <= XmlFormula.Functions[expression.Function!].Min)
+        {
+            _error = "That formula argument cannot be moved or removed; the definition is preserved.";
+            return;
+        }
+        var arguments = expression.Arguments.ToList();
+        arguments.RemoveAt(index);
+        if (direction != 0) arguments.Insert(destination, argument);
+        var proposed = new XmlValueExpressionViewModel
+        {
+            Kind = expression.Kind, Function = expression.Function, Name = expression.Name, SourcePath = expression.SourcePath, Constant = expression.Constant,
+            Arguments = arguments
+        };
+        if (XmlFormula.Validate(proposed, XmlCustomFunctions.ContextFor(map.CustomFunctions)) is { } error)
+        {
+            _error = "Cannot edit this formula argument: " + error;
+            return;
+        }
+        var action = direction == 0 ? $"Remove argument {index + 1}" : $"Move argument {index + 1} to position {destination + 1}";
+        RequestChange($"{action} for {field.TargetPath}? Before: {XmlFormula.Format(expression)}. After: {XmlFormula.Format(proposed)}. This changes the formula's result; the condition and ordered operations are kept.", async () =>
+        {
+            field.Expression = proposed;
+            SelectField(field);
+            await WriteAsync();
+        });
+    }
+
     private void RequestAppendLiteral(XmlFieldMappingViewModel field)
     {
         if (_map is not { } map || !map.Fields.Contains(field) || !XmlMappingGraph.CanAppendToField(map, field))
@@ -740,6 +895,7 @@
             _error = "This formula does not have an available argument for a simple append; the definition is preserved.";
             return;
         }
+        if (!FormulaIsApplied(field)) return;
         var expression = field.Expression!;
         var literal = InputText(field, "append-literal", string.Empty);
         var proposed = new XmlValueExpressionViewModel
@@ -778,7 +934,9 @@
         {
             map.Namespaces = namespaces;
             map.Version = 2;
-            map.Repeats.Add(new XmlRepeatMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath });
+            var repeat = new XmlRepeatMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath };
+            map.Repeats.Add(repeat);
+            SelectRepeat(repeat);
             await WriteAsync();
         });
     }
@@ -788,10 +946,11 @@
         if (_map is not { } map) { _error = "Correct or start the mapping before adding a formula source; the definition is preserved."; return Task.CompletedTask; }
         var source = pair.Source;
         var target = pair.Target;
-        if (!source.Field.Scalar || source.Field.Repeating || source.Field.UnsupportedReason is not null || source.Field.Path == source.Root.Path
-            || !target.Field.Scalar || target.Field.Repeating || target.Field.UnsupportedReason is not null || target.Field.Path == target.Root.Path)
+        var scoped = XmlMappingGraph.CanConnectWithinRepeats(map, source, target);
+        if (!source.Field.Scalar || source.Field.Repeating && !scoped || source.Field.UnsupportedReason is not null || source.Field.Path == source.Root.Path
+            || !target.Field.Scalar || target.Field.Repeating && !scoped || target.Field.UnsupportedReason is not null || target.Field.Path == target.Root.Path)
         {
-            _error = "Adding a formula source requires supported scalar fields below their roots; repetitions and unsupported shapes cannot be linked here.";
+            _error = "Adding a formula source requires supported scalar fields outside repeats or within matching repeat scopes; independently repeating and unsupported shapes cannot be linked here.";
             return Task.CompletedTask;
         }
         var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
@@ -815,6 +974,7 @@
             _error = "This formula does not have a valid binding and available argument for a simple append. Edit its formula explicitly instead; the definition is preserved.";
             return Task.CompletedTask;
         }
+        if (!FormulaIsApplied(field)) return Task.CompletedTask;
         var expression = field.Expression!;
         var sourceKey = XmlMappingGraph.Key(sourcePath, namespaces);
         var alreadyUsed = XmlFormula.SourcePaths(expression).Any(path => XmlMappingGraph.Key(path, namespaces) == sourceKey);

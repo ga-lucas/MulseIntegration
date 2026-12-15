@@ -32,7 +32,7 @@
         <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => Set("parametersJson", value)' References="References" />
         <label class="field-label">Output extension</label>
         <ReferenceInput Label="Output extension" SettingKey="outputExtension" Value="@Settings.GetValueOrDefault("outputExtension", ".xml")" ValueChanged='value => Set("outputExtension", value)' References="References" />
-        <XsltVisualProposalEditor Settings="Settings" Changed="Changed" />
+        <XsltVisualProposalEditor Settings="Settings" Changed="OnVisualProposalChangedAsync" />
         <p class="field-hint">Inline XSLT 1.0 preview supports named/recursive templates, apply-templates with modes, parameters, sorting, keys and grouping. It stops at 64 nested template calls or 10,000 execution checkpoints, with cancellation and a cooperative 5-second deadline; XML nesting is limited to 128 elements. These are cooperative limits, not a process sandbox or a hard timeout. Imports/includes, apply-imports, scripts and document() remain blocked; original maps stay unchanged. Runtime compatibility is a separate check.</p>
     }
     <XmlMapPreview Module="@Module" Settings="Settings" />
@@ -84,5 +84,6 @@
     public static bool OwnsSetting(string module, string key) => module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase)
         ? key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
         : module.Equals("xslt-render", StringComparison.OrdinalIgnoreCase) && key is "xsltPath" or "xsltText" or "parametersJson" or "outputExtension";
+    private Task OnVisualProposalChangedAsync() => Changed.InvokeAsync();
     private async Task Set(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
 }

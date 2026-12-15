@@ -32,6 +32,36 @@ public sealed class XsltVisualProposalTests
         Assert.Equal(Billing, Analyze(Billing, result.Fields.Select(field => new XsltVisualEdit(field.Id, field.Value)).ToArray()).ProposedXslt);
     }
 
+    [Theory]
+    [InlineData("DEMO-1001", "CASE-1001", "DemoNorth", "FILE")]
+    [InlineData("DEMO-1002", "CASE-1002", "DemoSouth", "SFTP")]
+    public void BillingShapedMap_VisualProposalChangesOnlyReviewedField(string caseId, string caseNumber, string group, string transport)
+    {
+        const string source = """
+            <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:b="http://Shs.SpaceTrax2.Interfaces.Core.Schemas.Services.Billing.CommonBilling" exclude-result-prefixes="b">
+              <xsl:output method="xml" indent="yes" omit-xml-declaration="yes" />
+              <xsl:template match="/b:Billing"><DemoBillingSummary>
+                <CaseId><xsl:value-of select="Details/CaseId" /></CaseId>
+                <Group><xsl:value-of select="ConfigurationInfo/GroupID" /></Group>
+                <RequestedTransport><xsl:value-of select="ConfigurationInfo/TransportType" /></RequestedTransport>
+                <Note>Local demo only.</Note>
+              </DemoBillingSummary></xsl:template>
+            </xsl:stylesheet>
+            """;
+        var sample = $"<b:Billing xmlns:b='http://Shs.SpaceTrax2.Interfaces.Core.Schemas.Services.Billing.CommonBilling'><ConfigurationInfo><GroupID>{group}</GroupID><TransportType>{transport}</TransportType></ConfigurationInfo><Details><CaseId>{caseId}</CaseId><CaseNumber>{caseNumber}</CaseNumber></Details></b:Billing>";
+        var analysis = Analyze(source);
+        Assert.Equal("FullySupported", analysis.Classification);
+        Assert.Equal(source, analysis.ProposedXslt);
+        var field = Assert.Single(analysis.Fields, item => item.Value == "Details/CaseId");
+        var proposed = Analyze(source, new XsltVisualEdit(field.Id, "Details/CaseNumber")).ProposedXslt!;
+        var before = XDocument.Parse(Preview(source, sample));
+        var after = XDocument.Parse(Preview(proposed, sample));
+        Assert.Equal(caseId, before.Root!.Element("CaseId")!.Value);
+        Assert.Equal(caseNumber, after.Root!.Element("CaseId")!.Value);
+        before.Root.Element("CaseId")!.Value = caseNumber;
+        Assert.True(XNode.DeepEquals(before, after));
+    }
+
     [Fact]
     public void OutlineAssociatesFieldsWithExactNodesEvenWhenAllShareOneLine()
     {

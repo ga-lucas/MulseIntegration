@@ -18,8 +18,8 @@
         <p role="status">Loading saved schema trees...</p>
     }
     <div class="visual-toolbar">
-        <span aria-live="polite">Source: @(_source?.Field.Path ?? _manualSourcePath ?? "none selected")</span>
-        <span aria-live="polite">Target: @(_target?.Field.Path ?? _manualTargetPath ?? "none selected")</span>
+        <span aria-live="polite">Source: @(_source?.Field.Path ?? ManualSource ?? "none selected")</span>
+        <span aria-live="polite">Target: @(_target?.Field.Path ?? ManualTarget ?? "none selected")</span>
         <button class="secondary-button" disabled="@(!CanConnectSelected || TargetOccupied)" @onclick="ConnectAsync">Connect fields</button>
         @if (_source is not null && _target is not null && XmlMappingGraph.CanCreateFirstRepeat(Map, _source, _target))
         {
@@ -31,7 +31,7 @@
         }
         @if (SelectedTargetCanAppend)
         {
-            <button type="button" class="secondary-button" disabled="@(!CanConnectSimple)" @onclick="AppendAsync">Review appending source argument</button>
+            <button type="button" class="secondary-button" disabled="@(!CanConnectSelected)" @onclick="AppendAsync">Review appending source argument</button>
         }
         <button class="secondary-button" @onclick="() => Selected.InvokeAsync(null)">Show all field settings</button>
     </div>
@@ -59,17 +59,18 @@
     <p class="tree-legend">Status cues: mapped / unmapped; required / optional; cardinality; namespace prefix; unsupported link. Search matches full paths and reveals matching descendants. All selection and connection actions work with keyboard; dragging is not required.</p>
     <section class="mapping-semantics" aria-label="Mapping control flow and selected field">
         <h5>Mapping control flow</h5>
+        <p role="status">@SelectionStatus</p>
         <button type="button" class="secondary-button" @onclick="() => EditRepeats.InvokeAsync()">Edit repeating records (@Map.Repeats.Count)</button>
         @if (Map.Repeats.Count > 0)
         {
-            <ul>@foreach (var repeat in Map.Repeats) { <li>Repeat <code>@repeat.SourcePath</code> into <code>@repeat.TargetPath</code></li> }</ul>
+            <ul>@foreach (var repeat in Map.Repeats) { <li>Repeat <code>@repeat.SourcePath</code> into <code>@repeat.TargetPath</code> <button type="button" class="secondary-button" aria-label="@($"Edit repeat from {repeat.SourcePath} into {repeat.TargetPath}")" @onclick="() => SelectRepeatAsync(repeat)">Edit this repeat</button></li> }</ul>
         }
         <button type="button" class="secondary-button" @onclick="() => EditRecordConditions.InvokeAsync()">Edit conditional records (@Map.RecordConditions.Count)</button>
         @if (Map.RecordConditions.Count > 0)
         {
             <ul>@foreach (var record in Map.RecordConditions)
                 {
-                    <li>Write <code>@record.TargetPath</code> when <code>@(record.Condition is null ? "(missing condition)" : XmlFormula.Format(record.Condition))</code> equals true@if (!string.IsNullOrWhiteSpace(record.AnySourcePath)) { <text>, ranging over </text><code>@record.AnySourcePath</code> }</li>
+                    <li>Write <code>@record.TargetPath</code> when <code>@(record.Condition is null ? "(missing condition)" : XmlFormula.Format(record.Condition))</code> equals true@if (!string.IsNullOrWhiteSpace(record.AnySourcePath)) { <text>, ranging over </text><code>@record.AnySourcePath</code> } <button type="button" class="secondary-button" aria-label="@($"Edit condition for {record.TargetPath}")" @onclick="() => SelectRecordConditionAsync(record)">Edit this condition</button></li>
                 }</ul>
         }
         @if (SelectedField is { } selected)
@@ -85,11 +86,58 @@
             }
             @if (selected.Expression is not null)
             {
+                <p>Formula: <code>@XmlFormula.Format(selected.Expression)</code></p>
                 <p>Formula sources read missing values as empty text. @(selected.Condition is null ? "Always written." : $"Written when {XmlFormula.Format(selected.Condition)} equals true.")</p>
+                <label>Write this target only when (optional condition)
+                    <textarea @key='(selected, "visual-condition", ConditionRevision)' class="mapping-input" rows="2" aria-label="Visual XML mapping condition" value="@VisualCondition(selected)" @oninput="e => UpdateVisualCondition.InvokeAsync((selected, e.Value?.ToString()))" @onchange="e => CommitVisualCondition.InvokeAsync((selected, e.Value?.ToString()))"></textarea>
+                </label>
+                <p class="field-hint">Leave empty to always write this target. Removing an existing condition requires review.</p>
+                @if (XmlMappingGraph.CanEditFormulaArguments(Map, selected))
+                {
+                    var expression = selected.Expression;
+                    var minimum = XmlFormula.Functions[expression.Function!].Min;
+                    <p>Formula arguments in evaluation order:</p>
+                    <ol>
+                        @for (var index = 0; index < expression.Arguments.Count; index++)
+                        {
+                            var argument = expression.Arguments[index];
+                            var position = index + 1;
+                            <li>
+                                <code>@XmlFormula.Format(argument)</code>
+                                <button type="button" class="secondary-button" aria-label="@($"Review moving formula argument {position} up for {selected.TargetPath}")" disabled="@(index == 0)" @onclick="() => EditFormulaArgument.InvokeAsync((selected, argument, -1))">Review move up</button>
+                                <button type="button" class="secondary-button" aria-label="@($"Review moving formula argument {position} down for {selected.TargetPath}")" disabled="@(position == expression.Arguments.Count)" @onclick="() => EditFormulaArgument.InvokeAsync((selected, argument, 1))">Review move down</button>
+                                <button type="button" class="secondary-button" aria-label="@($"Review removing formula argument {position} for {selected.TargetPath}")" disabled="@(expression.Arguments.Count <= minimum)" @onclick="() => EditFormulaArgument.InvokeAsync((selected, argument, 0))">Review remove</button>
+                            </li>
+                        }
+                    </ol>
+                }
+                <label>Wrap the current formula
+                    <select class="selector" aria-label="Visual formula wrapper function" value="@WrapFunction" @onchange="e => ChangeWrapFunction.InvokeAsync(e.Value?.ToString())">
+                        @foreach (var function in WrapperFunctions) { <option value="@function">@function</option> }
+                    </select>
+                </label>
+                <p class="field-hint">@XmlFormula.Summaries.GetValueOrDefault(WrapFunction, "Select a supported function.")</p>
+                <button type="button" class="secondary-button" @onclick="() => WrapFormula.InvokeAsync(selected)">Review visual formula wrapper</button>
+                @if (XmlMappingGraph.CanAppendToField(Map, selected))
+                {
+                    <label>Append literal argument
+                        <input class="mapping-input" aria-label="Visual literal formula argument" value="@LiteralArgument(selected)" @oninput="e => UpdateLiteralArgument.InvokeAsync((selected, e.Value?.ToString()))" />
+                    </label>
+                    <button type="button" class="secondary-button" @onclick="() => AppendLiteral.InvokeAsync(selected)">Review visual literal argument</button>
+                }
             }
             else if (selected.Constant is null)
             {
                 <p>Missing source: @selected.MissingValueBehavior@if (selected.MissingValueBehavior == "Default") { <text> (</text><code>@selected.DefaultValue</code><text>)</text> }. @(selected.FirstOccurrence ? "Use first occurrence." : "Multiple source matches in scope fail.")</p>
+                <label>When this source is missing
+                    <select @key='(selected, "visual-policy", PolicySelectRevision)' class="selector" aria-label="Visual missing XML source behavior" value="@selected.MissingValueBehavior" @onchange="e => ChangeMissingBehavior.InvokeAsync((selected, e.Value?.ToString()))">
+                        <option value="Error">Fail explicitly</option>
+                        <option value="Omit">Omit this target field</option>
+                        <option value="Default">Use text default</option>
+                    </select>
+                </label>
+                @if (selected.MissingValueBehavior == "Default") { <p class="field-hint">Edit the default text in selected field settings below.</p> }
+                <label><input type="checkbox" aria-label="Visual use first occurrence of a repeating source" checked="@selected.FirstOccurrence" @onchange="e => ChangeFirstOccurrence.InvokeAsync((selected, e.Value is true))" /> Use the first occurrence when the source repeats</label>
             }
             else
             {
@@ -97,7 +145,29 @@
             }
             @if (selected.Operations.Count > 0)
             {
-                <p>Ordered operations:</p><ol>@foreach (var operation in selected.Operations) { <li>@operation.Kind@if (operation.Argument is not null) { <text>: </text><code>@operation.Argument</code> }</li> }</ol>
+                <p>Ordered operations:</p>
+                <ol>
+                    @foreach (var operation in selected.Operations)
+                    {
+                        var position = selected.Operations.IndexOf(operation) + 1;
+                        <li @key="operation">
+                            <label>Operation @position
+                                <select @key='(operation, "visual-kind", OperationSelectRevision)' class="selector" aria-label="@($"Operation {position} for {selected.TargetPath}")" value="@operation.Kind" @onchange="e => ChangeOperationKind.InvokeAsync((selected, operation, e.Value?.ToString()))">
+                                    @foreach (var kind in OperationKinds) { <option value="@kind">@kind</option> }
+                                </select>
+                            </label>
+                            @if (operation.Kind is "Prefix" or "Suffix")
+                            {
+                                <label>Literal text
+                                    <input class="mapping-input" maxlength="4096" aria-label="@($"Operation {position} literal for {selected.TargetPath}")" value="@OperationArgument(operation)" @oninput="e => UpdateOperationArgument.InvokeAsync((selected, operation, e.Value?.ToString()))" @onchange="e => CommitOperationArgument.InvokeAsync((selected, operation, e.Value?.ToString()))" />
+                                </label>
+                            }
+                            <button type="button" class="secondary-button" aria-label="@($"Move operation {position} up for {selected.TargetPath}")" disabled="@(position == 1)" @onclick="() => MoveOperation.InvokeAsync((selected, operation, -1))">Move up</button>
+                            <button type="button" class="secondary-button" aria-label="@($"Move operation {position} down for {selected.TargetPath}")" disabled="@(position == selected.Operations.Count)" @onclick="() => MoveOperation.InvokeAsync((selected, operation, 1))">Move down</button>
+                            <button type="button" class="secondary-button" aria-label="@($"Remove operation {position} for {selected.TargetPath}")" @onclick="() => RemoveOperation.InvokeAsync((selected, operation))">Remove</button>
+                        </li>
+                    }
+                </ol>
             }
             <button type="button" class="secondary-button" @onclick="() => Selected.InvokeAsync(selected)">Edit selected field settings</button>
             @if (selected.TargetPath.LastIndexOf('/') > 0)
@@ -120,6 +190,7 @@
             <button class="secondary-button" disabled="@string.IsNullOrWhiteSpace(ManualSource) || string.IsNullOrWhiteSpace(ManualTarget)" @onclick="ConnectManuallyAsync">Connect these named paths</button>
             @if (Inputs.Get(_manualSourceKey) is not null || Inputs.Get(_manualTargetKey) is not null)
             {
+                <p class="field-hint" role="status">These paths are unapplied session drafts. Connect them or discard them before saving.</p>
                 <button type="button" class="secondary-button" @onclick='() => DiscardManualInputs("connect")'>Discard manual connection inputs</button>
             }
         </fieldset>
@@ -143,6 +214,7 @@
                 }
                 @if (Inputs.Get(_replacementSourceKey) is not null || Inputs.Get(_replacementTargetKey) is not null)
                 {
+                    <p class="field-hint" role="status">These paths remain unapplied until the reviewed change is confirmed, or you discard them.</p>
                     <button type="button" class="secondary-button" @onclick='() => DiscardManualInputs("replace")'>Discard manual replacement inputs</button>
                 }
             </fieldset>
@@ -294,6 +366,29 @@
     [Parameter] public XmlSchemaTreeViewModel? SourceTree { get; set; }
     [Parameter] public XmlSchemaTreeViewModel? TargetTree { get; set; }
     [Parameter] public XmlFieldMappingViewModel? SelectedField { get; set; }
+    [Parameter] public XmlRepeatMappingViewModel? SelectedRepeat { get; set; }
+    [Parameter] public XmlRecordConditionViewModel? SelectedRecordCondition { get; set; }
+    [Parameter] public int PolicySelectRevision { get; set; }
+    [Parameter] public int ConditionRevision { get; set; }
+    [Parameter] public Func<XmlFieldMappingViewModel, string> VisualCondition { get; set; } = field => field.Condition is null ? string.Empty : XmlFormula.Format(field.Condition);
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> UpdateVisualCondition { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> CommitVisualCondition { get; set; }
+    [Parameter] public int OperationSelectRevision { get; set; }
+    [Parameter] public IReadOnlyList<string> OperationKinds { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> WrapperFunctions { get; set; } = [];
+    [Parameter] public string WrapFunction { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string?> ChangeWrapFunction { get; set; }
+    [Parameter] public Func<XmlFieldMappingViewModel, string> LiteralArgument { get; set; } = _ => string.Empty;
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> UpdateLiteralArgument { get; set; }
+    [Parameter] public EventCallback<XmlFieldMappingViewModel> WrapFormula { get; set; }
+    [Parameter] public EventCallback<XmlFieldMappingViewModel> AppendLiteral { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlValueExpressionViewModel Argument, int Direction)> EditFormulaArgument { get; set; }
+    [Parameter] public Func<XmlStringOperationViewModel, string> OperationArgument { get; set; } = operation => operation.Argument ?? string.Empty;
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Kind)> ChangeOperationKind { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Text)> UpdateOperationArgument { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, string? Text)> CommitOperationArgument { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Behavior)> ChangeMissingBehavior { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, bool Value)> ChangeFirstOccurrence { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> Connected { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> CreateRepeat { get; set; }
     /// <summary>Asks the owner to review and, once confirmed, replace only the source of the field occupying the selected target.</summary>
@@ -305,8 +400,15 @@
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation)> RemoveOperation { get; set; }
     [Parameter] public EventCallback<XmlFieldMappingViewModel> Removed { get; set; }
     [Parameter] public EventCallback EditRepeats { get; set; }
+    [Parameter] public EventCallback<XmlRepeatMappingViewModel> EditRepeat { get; set; }
     [Parameter] public EventCallback EditRecordConditions { get; set; }
+    [Parameter] public EventCallback<XmlRecordConditionViewModel> EditRecordCondition { get; set; }
     [Parameter] public EventCallback<XmlFieldMappingViewModel> AddParentCondition { get; set; }
+    private string SelectionStatus => SelectedRepeat is null && SelectedRecordCondition is null
+        ? "Select a repeat or condition to show its settings below the canvas."
+        : $"Settings below the canvas: {(SelectedRepeat is null ? "all repeats" : "repeat " + SelectedRepeat.TargetPath)}; {(SelectedRecordCondition is null ? "all conditions" : "condition for " + SelectedRecordCondition.TargetPath)}.";
+    private Task SelectRepeatAsync(XmlRepeatMappingViewModel repeat) => EditRepeat.InvokeAsync(repeat);
+    private Task SelectRecordConditionAsync(XmlRecordConditionViewModel record) => EditRecordCondition.InvokeAsync(record);
     private XmlSchemaSelectionViewModel? _source;
     private XmlSchemaSelectionViewModel? _target;
     private XmlSchemaTreeViewModel? _savedSource;
@@ -345,8 +447,10 @@
         if (!ReferenceEquals(pair.ManualInputOwner, this)) return;
         var source = pair.ManualInputKind == "connect" ? ManualSource : ReplacementSource;
         var target = pair.ManualInputKind == "connect" ? ManualTarget : ReplacementTarget;
-        if (source?.Trim() == pair.Source.Field.Path && target?.Trim() == pair.Target.Field.LocalPath)
-            DiscardManualInputs(pair.ManualInputKind ?? string.Empty);
+        if (source?.Trim() != pair.Source.Field.Path || target?.Trim() != pair.Target.Field.LocalPath) return;
+        if (pair.ManualInputKind == "connect") { _manualSourcePath = source; _manualTargetPath = target; }
+        else if (pair.ManualInputKind == "replace") { _replacementSourcePath = source; _replacementTargetPath = target; }
+        DiscardManualInputs(pair.ManualInputKind ?? string.Empty);
     }
     private readonly HashSet<string> _collapsedSource = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedTarget = new(StringComparer.Ordinal);
@@ -429,7 +533,7 @@
 
     private async Task AppendAsync()
     {
-        if (!CanConnectSimple || !SelectedTargetCanAppend) { _error = "Select a supported scalar source and a formula target with an available append argument."; return; }
+        if (!CanConnectSelected || !SelectedTargetCanAppend) { _error = "Select supported scalar fields outside repeats or within matching repeat scopes, and a formula target with an available append argument."; return; }
         _error = null;
         await AppendSource.InvokeAsync(new(_source!, _target!));
     }
