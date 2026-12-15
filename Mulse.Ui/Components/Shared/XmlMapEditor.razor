@@ -4,38 +4,30 @@
 <section aria-label="Unified XML map editor">
     @if (Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase))
     {
-        <p class="field-hint">Visual map: the saved mapping definition is authoritative. Generated XSLT is read-only and regenerated from this same definition, never saved as a competing copy. It can require Mulse extension functions and is not guaranteed to run in another XSLT host.</p>
-        <div class="action-row" role="group" aria-label="Map representation">
-            <button type="button" class="secondary-button" aria-pressed="@(!_showXslt ? "true" : "false")" @onclick="() => _showXslt = false">Visual mapping</button>
-            <button type="button" class="secondary-button" aria-pressed="@(_showXslt ? "true" : "false")" disabled="@_busy" @onclick="ShowXsltAsync">Generated XSLT (read-only)</button>
+        <div class="map-tabs" role="group" aria-label="Map representation">
+            <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
+            <button type="button" aria-pressed="@(_view == MapView.Xslt ? "true" : "false")" disabled="@_busy" @onclick="ShowXsltAsync">XSLT</button>
+            <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
         </div>
-        <div hidden="@_showXslt">
+        <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
+            <p class="field-hint">The native mapping definition is authoritative.</p>
             <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" />
         </div>
-        @if (_showXslt)
-        {
+        <div hidden="@(_view != MapView.Xslt)" aria-label="XSLT source view">
+            <p class="field-hint">Generated XSLT is read-only, may require Mulse extension functions, and is not guaranteed to run in another host.</p>
             @if (_busy) { <p role="status">Generating XSLT...</p> }
             @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
             @if (_xslt is not null) { <pre aria-label="Generated map XSLT">@_xslt</pre> }
-            else if (!_busy && _error is null) { <p role="status">The map changed. Choose Generated XSLT again to regenerate.</p> }
-        }
+            else if (!_busy && _error is null) { <p role="status">The map changed. Choose XSLT again to regenerate.</p> }
+        </div>
+        <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
+            <XmlMapPreview Module="@Module" Settings="Settings" Expanded="true" />
+        </div>
     }
     else
     {
-        <p class="field-hint">Custom XSLT: the original inline text, path and parameters remain authoritative. Arbitrary XSLT cannot be safely converted to visual fields. Analyze the supported subset below for an explicit visual edit proposal; opening this editor never converts or overwrites it.</p>
-        <p class="field-hint">Use exactly one of path or inline text. Paths are read by the Service at runtime, not by your browser or this preview.</p>
-        <label class="field-label">XSLT path</label>
-        <ReferenceInput Label="XSLT path" SettingKey="xsltPath" Value="@Settings.GetValueOrDefault("xsltPath", "")" ValueChanged='value => Set("xsltPath", value)' References="References" />
-        <label class="field-label">XSLT text</label>
-        <ReferenceInput Label="XSLT text" SettingKey="xsltText" InputKind="TextArea" Value="@Settings.GetValueOrDefault("xsltText", "")" ValueChanged='value => Set("xsltText", value)' References="References" />
-        <label class="field-label">Parameters JSON</label>
-        <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => Set("parametersJson", value)' References="References" />
-        <label class="field-label">Output extension</label>
-        <ReferenceInput Label="Output extension" SettingKey="outputExtension" Value="@Settings.GetValueOrDefault("outputExtension", ".xml")" ValueChanged='value => Set("outputExtension", value)' References="References" />
-        <XsltVisualProposalEditor Settings="Settings" Changed="OnVisualProposalChangedAsync" />
-        <p class="field-hint">Inline XSLT 1.0 preview supports named/recursive templates, apply-templates with modes, parameters, sorting, keys and grouping. It stops at 64 nested template calls or 10,000 execution checkpoints, with cancellation and a cooperative 5-second deadline; XML nesting is limited to 128 elements. These are cooperative limits, not a process sandbox or a hard timeout. Imports/includes, apply-imports, scripts and document() remain blocked; original maps stay unchanged. Runtime compatibility is a separate check.</p>
+        <XsltVisualProposalEditor Settings="Settings" References="References" Changed="OnVisualProposalChangedAsync" Tabbed="true" AutoAnalyze="true" Active="@(MappingEditorActive ?? true)" />
     }
-    <XmlMapPreview Module="@Module" Settings="Settings" />
 </section>
 
 @code {
@@ -43,11 +35,14 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+    private enum MapView { Graphical, Xslt, Test }
+    private MapView _view;
     private readonly CancellationTokenSource _lifetime = new();
     private string? _xslt, _error, _mappingJson, _module;
     private Dictionary<string, string>? _ownerSettings;
     private int _revision;
-    private bool _showXslt, _busy;
+    private bool _busy;
     protected override void OnParametersSet()
     {
         var json = Settings.GetValueOrDefault("mappingJson", "");
@@ -60,7 +55,7 @@
     }
     private async Task ShowXsltAsync()
     {
-        _showXslt = true;
+        _view = MapView.Xslt;
         _busy = true;
         _xslt = _error = null;
         var json = Settings.GetValueOrDefault("mappingJson", "");

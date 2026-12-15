@@ -1,0 +1,229 @@
+@using Mulse.Ui.Models
+
+<section class="xslt-mapping-designer" aria-label="Graphical XSLT mapping designer">
+    <h4>Graphical XSLT mapping</h4>
+    <p class="field-hint">Select a value, connection, output or control node to inspect it. Solid lines bind values to their exact source-backed node; dashed lines show XML nesting, not execution order. Relative XPath uses the enclosing template/repeat context. This is not an inferred source schema.</p>
+    @if (!Editable)
+    {
+        <p role="status">Read-only canvas: this stylesheet contains unsupported logic. No graphical edits or partial conversion are allowed.</p>
+    }
+    <div class="canvas-toolbar" role="group" aria-label="XSLT canvas navigation">
+        <label>Search nodes and values
+            <input class="mapping-input" type="search" aria-label="Search XSLT canvas nodes" maxlength="2048" value="@_search" @oninput="e => _search = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <button type="button" class="secondary-button" aria-label="Show only edited XSLT nodes" aria-pressed="@(_editedOnly ? "true" : "false")" @onclick="() => _editedOnly = !_editedOnly">Edited nodes only</button>
+        <button type="button" class="secondary-button" @onclick="ClearFinder">Clear node search</button>
+        <label>Find output or control node
+            <select class="selector" aria-label="Find XSLT canvas node" value="@(_selectedIndex?.ToString() ?? string.Empty)" @onchange="FindNode">
+                <option value="">Select a node</option>
+                @if (_selectedIndex is { } selectedIndex && !MatchesFinder(_nodes[selectedIndex]))
+                {
+                    <option value="@selectedIndex">Selected (outside search): @_nodes[selectedIndex].Label (node @(selectedIndex + 1))</option>
+                }
+                @foreach (var node in _nodes.Where(MatchesFinder))
+                {
+                    <option value="@node.Index">Line @node.Line: @node.Label (node @(node.Index + 1)) @NodeSummary(node)</option>
+                }
+            </select>
+        </label>
+        <p role="status" aria-label="XSLT node search results">@_nodes.Count(MatchesFinder) of @_nodes.Count nodes match. Search filters this selector only; the graph and selected properties stay visible.</p>
+        <a href="@($"#{_canvasId}-properties")" data-enhance-nav="false">Skip canvas to node properties</a>
+        <button type="button" class="secondary-button" aria-label="Zoom out XSLT canvas" disabled="@(_zoom <= 50)" @onclick="() => _zoom -= 25">Zoom out</button>
+        <span role="status">@_zoom%</span>
+        <button type="button" class="secondary-button" aria-label="Zoom in XSLT canvas" disabled="@(_zoom >= 150)" @onclick="() => _zoom += 25">Zoom in</button>
+        <button type="button" class="secondary-button" @onclick="() => _zoom = 100">Reset canvas zoom</button>
+        <button type="button" class="secondary-button" disabled="@(_selectedIndex is null || _focusIndex == _selectedIndex)" @onclick="() => SetFocus(_selectedIndex)">Focus selected branch</button>
+        <button type="button" class="secondary-button" aria-label="Show entire map" disabled="@(_focusIndex is null)" @onclick="() => SetFocus(null)">Show entire map</button>
+        @if (_focusIndex is { } focus)
+        {
+            <p role="status" aria-label="XSLT focused branch">Focused on @_nodes[focus].Label (node @(focus + 1)). Showing @_visibleNodes.Count of @_nodes.Count nodes, including ancestor context. @HiddenEditedFields() edited field(s) outside this view. Focusing does not edit or remove hidden branches; all branches remain part of the full proposal and comparison. Selecting a hidden node restores the entire map.</p>
+        }
+    </div>
+    <div class="canvas-workbench">
+        <div class="canvas-scroll" tabindex="0" role="region" aria-label="Scrollable XSLT mapping canvas">
+            <div class="canvas-size" style="width: @(XsltMappingGraph.Width * _zoom / 100)px; height: @(CanvasHeight * _zoom / 100)px">
+                <div class="xslt-canvas" style="width: @(XsltMappingGraph.Width)px; height: @(CanvasHeight)px; transform: scale(@Scale)">
+                    <h5 class="values-heading">Source paths, tests and constants</h5>
+                    <h5 class="outputs-heading">Output and control structure</h5>
+                    <svg class="canvas-links" width="@XsltMappingGraph.Width" height="@CanvasHeight" aria-hidden="true">
+                        @foreach (var node in _visibleNodes)
+                        {
+                            if (node.ParentIndex is { } parentIndex)
+                            {
+                                var parent = _visibleByIndex[parentIndex];
+                                <path class="structure-link @(_ancestors.Contains(node.Index) ? "highlighted" : null)" d="@($"M {parent.X + 8} {parent.Y + parent.Height} V {node.Y - 10} H {node.X + 8} V {node.Y}")" />
+                            }
+                            @for (var index = 0; index < node.Fields.Count; index++)
+                            {
+                                var field = node.Fields[index];
+                                var y = node.Y + index * 72 + 32;
+                                var path = $"M 376 {y} C 456 {y}, {node.X - 80} {node.Y + node.Height / 2}, {node.X} {node.Y + node.Height / 2}";
+                                <path class="value-link @(FieldSelected(node.Index, field.Id) ? "highlighted" : null)" d="@path" />
+                                <path class="connection-hit" data-field-id="@field.Id" d="@path" @onclick="() => SelectField(node.Index, field.Id)" />
+                            }
+                        }
+                    </svg>
+                    @foreach (var node in _visibleNodes)
+                    {
+                        @for (var index = 0; index < node.Fields.Count; index++)
+                        {
+                            var field = node.Fields[index];
+                            <button @key="field.Id" type="button" class="value-node @(FieldSelected(node.Index, field.Id) ? "selected" : null)" style="top: @(node.Y + index * 72)px" aria-label="@($"Select XSLT value {field.Id}: {field.Label}")" aria-pressed="@(FieldSelected(node.Index, field.Id) ? "true" : "false")" title="@Value(field)" @onclick="() => SelectField(node.Index, field.Id)">
+                                <span class="node-kind">@field.Label @if (Value(field) != field.Value) { <strong>(edited)</strong> }</span>
+                                <span class="node-value">@DisplayValue(field)</span>
+                            </button>
+                        }
+                        <button @key="node.Index" id="@NodeId(node.Index)" type="button" class="output-node @(node.Label.StartsWith("Output ", StringComparison.Ordinal) ? "literal-node" : "control-node") @(_selectedIndex == node.Index ? "selected" : null)" style="left: @(node.X)px; top: @(node.Y)px; height: @(node.Height)px" aria-label="@($"Select XSLT node {node.Index}: {node.Label}")" aria-pressed="@(_selectedIndex == node.Index ? "true" : "false")" title="@node.Label" @onclick="() => SelectNode(node.Index)">
+                            <span class="node-kind">@Kind(node) / line @node.Line / level @node.Depth</span>
+                            <strong class="node-value">@node.Label</strong>
+                            <span>@(node.Fields.Count == 0 ? "Structure" : $"{node.Fields.Count} value(s)")</span>
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+        <aside id="@($"{_canvasId}-properties")" class="node-properties" tabindex="-1" aria-label="Selected XSLT node properties">
+            @if (_selectedIndex is { } selected && selected < _nodes.Count)
+            {
+                var node = _nodes[selected];
+                <h5>@node.Label</h5>
+                <p role="status">Source line @node.Line. Node @(node.Index + 1). @(Editable ? "Edits are proposals, not saved source." : "Read-only.")</p>
+                <a href="@($"#{NodeId(node.Index)}")" data-enhance-nav="false">Show selected node on canvas</a>
+                @if (_ancestors.Any(index => index != selected && IsScope(_nodes[index])))
+                {
+                    <h6>Enclosing repeat / condition scopes</h6>
+                    <ul aria-label="Selected XSLT enclosing scopes">
+                        @foreach (var index in _ancestors.Where(index => index != selected && IsScope(_nodes[index])).Order())
+                        {
+                            var scope = _nodes[index];
+                            <li><button type="button" class="secondary-button" @onclick="() => SelectNode(index)">@scope.Label: @string.Join("; ", scope.Fields.Select(Value))</button></li>
+                        }
+                    </ul>
+                }
+                @if (node.ParentIndex is { } parentIndex)
+                {
+                    <button type="button" class="secondary-button" @onclick="() => SelectNode(parentIndex)">Select enclosing node</button>
+                }
+                @if (_nodes.Any(child => child.ParentIndex == selected))
+                {
+                    <h6>Child outputs / controls</h6>
+                    <ul aria-label="Selected XSLT child nodes">
+                        @foreach (var child in _nodes.Where(child => child.ParentIndex == selected))
+                        {
+                            <li><button type="button" class="secondary-button" aria-label="@($"Select XSLT child node {child.Index}: {child.Label}")" @onclick="() => SelectNode(child.Index)">@child.Label @NodeSummary(child)</button></li>
+                        }
+                    </ul>
+                }
+                @if (node.Fields.Count == 0)
+                {
+                    <p>This node has no editable values in the supported subset. Select a child or connected value node to edit a path, test or constant. Adding, removing and reordering structure are not supported.</p>
+                }
+                @if (_selectedFieldId is not null && node.Fields.Count > 1)
+                {
+                    <p role="status">Showing the selected value only.</p>
+                    <button type="button" class="secondary-button" @onclick="() => _selectedFieldId = null">Show all node properties</button>
+                }
+                @foreach (var field in node.Fields.Where(field => _selectedFieldId is null || field.Id == _selectedFieldId))
+                {
+                    <label class="field-label" @key="field.Id">@field.Label
+                        <textarea class="mapping-input" rows="3" spellcheck="false" maxlength="65536" aria-label="@($"Canvas XSLT field {field.Id}: {field.Label}")" disabled="@(!Editable || Disabled)" value="@Value(field)" @oninput="e => ChangeFieldAsync(field, e.Value?.ToString() ?? string.Empty)"></textarea>
+                    </label>
+                    @if (Value(field) != field.Value)
+                    {
+                        <p class="field-hint">Original: <code>@field.Value</code></p>
+                        <button type="button" class="secondary-button" disabled="@Disabled" aria-label="@($"Revert XSLT canvas field {field.Id}")" @onclick="() => ChangeFieldAsync(field, field.Value)">Revert this field</button>
+                    }
+                }
+            }
+            else
+            {
+                <h5>Node properties</h5>
+                <p>Select a canvas node or use Find output or control node. Edit its values here, then build the proposed XSLT below.</p>
+            }
+        </aside>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public XsltVisualProposalResponseViewModel Analysis { get; set; } = null!;
+    [Parameter, EditorRequired] public IReadOnlyDictionary<string, string> Values { get; set; } = new Dictionary<string, string>();
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<XsltVisualEditViewModel> FieldChanged { get; set; }
+    private XsltVisualProposalResponseViewModel? _owner;
+    private IReadOnlyList<XsltMappingCanvasNode> _nodes = [];
+    private IReadOnlyList<XsltMappingCanvasNode> _visibleNodes = [];
+    private IReadOnlyDictionary<int, XsltMappingCanvasNode> _visibleByIndex = new Dictionary<int, XsltMappingCanvasNode>();
+    private int? _focusIndex;
+    private IReadOnlySet<int> _ancestors = new HashSet<int>();
+    private int? _selectedIndex;
+    private string? _selectedFieldId;
+    private string _search = "";
+    private bool _editedOnly;
+    private bool FieldSelected(int index, string id) => _selectedIndex == index && (_selectedFieldId is null || _selectedFieldId == id);
+    private bool MatchesFinder(XsltMappingCanvasNode node)
+        => (!_editedOnly || node.Fields.Any(field => Value(field) != field.Value))
+            && (string.IsNullOrWhiteSpace(_search) || node.Label.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                || node.Fields.Any(field => field.Label.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || Value(field).Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || field.Value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)));
+    private string NodeSummary(XsltMappingCanvasNode node)
+    {
+        var summary = string.Join("; ", node.Fields.Select(field => Value(field).Length > 80 ? Value(field)[..80] + "..." : DisplayValue(field)));
+        return summary.Length > 160 ? summary[..160] + "..." : summary;
+    }
+    private void ClearFinder() { _search = ""; _editedOnly = false; }
+    private readonly string _canvasId = "xslt-canvas-" + Guid.NewGuid().ToString("N");
+    private string NodeId(int index) => $"{_canvasId}-{index}";
+    private static bool IsScope(XsltMappingCanvasNode node) => node.Label is "xsl:for-each" or "xsl:if" or "xsl:choose" or "xsl:when" or "xsl:otherwise";
+    private static string Kind(XsltMappingCanvasNode node) => node.Label switch
+    {
+        "xsl:for-each" => "Repeat", "xsl:if" => "Condition", "xsl:choose" => "Choose branches",
+        "xsl:when" => "When branch", "xsl:otherwise" => "Otherwise branch", "xsl:value-of" => "Source value",
+        "xsl:text" => "Constant text", "xsl:template" => "Template context",
+        _ => node.Label.StartsWith("Output ", StringComparison.Ordinal) ? "Literal output" : "Stylesheet setup"
+    };
+    private int _zoom = 100;
+    private bool Editable => Analysis.Classification == "FullySupported";
+    private int CanvasHeight => _visibleNodes.Count == 0 ? 160 : _visibleNodes[^1].Y + _visibleNodes[^1].Height + 24;
+    private int HiddenEditedFields() => _nodes.Where(node => !_visibleByIndex.ContainsKey(node.Index)).Sum(node => node.Fields.Count(item => Value(item) != item.Value));
+    private void SetFocus(int? index)
+    {
+        _focusIndex = index;
+        _visibleNodes = XsltMappingGraph.Focus(_nodes, index);
+        _visibleByIndex = _visibleNodes.ToDictionary(node => node.Index);
+    }
+    private string Scale => (_zoom / 100m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_owner, Analysis)) return;
+        _owner = Analysis;
+        _nodes = XsltMappingGraph.Build(Analysis);
+        SetFocus(null);
+        _selectedIndex = null;
+        _selectedFieldId = null;
+        _ancestors = new HashSet<int>();
+        ClearFinder();
+        _zoom = 100;
+    }
+    private void SelectNode(int index)
+    {
+        if (!_visibleByIndex.ContainsKey(index)) SetFocus(null);
+        _selectedIndex = index;
+        _selectedFieldId = null;
+        _ancestors = XsltMappingGraph.Ancestors(_nodes, index);
+    }
+    private void SelectField(int index, string id)
+    {
+        SelectNode(index);
+        _selectedFieldId = id;
+    }
+    private void FindNode(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _nodes.Count) SelectNode(index);
+        else { _selectedIndex = null; _selectedFieldId = null; _ancestors = new HashSet<int>(); }
+    }
+    private string Value(XsltVisualFieldViewModel field) => Values.GetValueOrDefault(field.Id, field.Value);
+    private string DisplayValue(XsltVisualFieldViewModel field) => Value(field).Length == 0 ? "(empty text)" : Value(field);
+    private Task ChangeFieldAsync(XsltVisualFieldViewModel field, string value)
+        => Editable && !Disabled ? FieldChanged.InvokeAsync(new(field.Id, value)) : Task.CompletedTask;
+}

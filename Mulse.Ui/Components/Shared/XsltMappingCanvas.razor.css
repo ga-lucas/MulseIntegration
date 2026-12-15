@@ -1,0 +1,39 @@
+.xslt-mapping-designer { min-width: 0; margin: 1rem 0; }
+.canvas-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .75rem; }
+.canvas-toolbar label { display: grid; gap: .3rem; max-width: 100%; }
+.canvas-toolbar select { max-width: min(34rem, 100%); }
+.canvas-toolbar input { box-sizing: border-box; max-width: 100%; }
+.canvas-toolbar p { flex-basis: 100%; margin: 0; font-size: .85rem; }
+.canvas-toolbar button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-soft-ink); }
+.canvas-workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); gap: .75rem; align-items: start; }
+.canvas-scroll { max-height: 65vh; min-height: 20rem; overflow: auto; border: 1px solid var(--border-subtle); border-radius: .5rem; background: var(--surface-preview); }
+.canvas-size { position: relative; }
+.xslt-canvas { position: absolute; transform-origin: top left; background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px); background-size: 16px 16px; }
+.values-heading, .outputs-heading { position: absolute; top: 12px; margin: 0; font-size: .9rem; }
+.values-heading { left: 16px; }
+.outputs-heading { left: 560px; }
+.canvas-links { position: absolute; inset: 0; pointer-events: none; }
+.canvas-links path { fill: none; }
+.structure-link { stroke: var(--text-muted); stroke-width: 2; stroke-dasharray: 4 3; }
+.value-link { stroke: var(--accent); stroke-width: 2; }
+.structure-link.highlighted, .value-link.highlighted { stroke: var(--accent); stroke-width: 4; }
+.connection-hit { stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+.value-node, .output-node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: .25rem; box-sizing: border-box; border: 2px solid var(--border-subtle); border-radius: .5rem; background: var(--surface-panel); color: var(--text-primary); padding: .5rem .75rem; text-align: left; cursor: pointer; }
+.value-node { left: 16px; width: 360px; height: 64px; }
+.output-node { width: 350px; }
+.control-node { border-style: dashed; background: var(--surface-card); }
+.literal-node { border-left-width: 6px; }
+.value-node.selected, .output-node.selected { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+.node-kind { font-size: .75rem; }
+.node-value { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: monospace; }
+.node-properties { position: sticky; top: .5rem; border: 1px solid var(--border-subtle); border-radius: .5rem; padding: .75rem; min-width: 0; max-height: 65vh; overflow: auto; overflow-wrap: anywhere; }
+.node-properties h5 { margin-top: 0; font-size: 1rem; }
+.node-properties ul { padding-left: 1.25rem; }
+.node-properties li { margin: .35rem 0; }
+.node-properties li button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.node-properties textarea { box-sizing: border-box; width: 100%; min-height: 5rem; resize: vertical; font-family: monospace; }
+.node-properties .field-label { margin-top: .75rem; }
+.node-properties code { white-space: pre-wrap; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, .canvas-scroll:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 1000px) { .canvas-workbench { grid-template-columns: minmax(0, 1fr); } .node-properties { position: static; max-height: none; } }
+@media (forced-colors: active) { .canvas-links path { stroke: CanvasText; } .canvas-links .connection-hit { stroke: transparent; } .value-node.selected, .output-node.selected { outline: 3px solid Highlight; } }

@@ -56,6 +56,7 @@
                 }
                 <button type="button" class="secondary-button" @onclick="() => _selectedChoice = choice">Edit map for choice @choice.Value</button>
                 <div hidden="@(_selectedChoice != choice)">
+                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)((MappingEditorActive ?? true) && _selectedChoice == choice))">
                     @if (descriptor is not null)
                     {
                         @if (choice.Module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase))
@@ -71,6 +72,7 @@
                     {
                         <p role="alert">Renderer @choice.Module is not loaded. Its settings are preserved in the advanced choices JSON.</p>
                     }
+                    </CascadingValue>
                 </div>
                 <button class="secondary-button" @onclick="() => RequestRemove(choice)">Remove renderer choice</button>
                 @if (ReferenceEquals(_pendingRemoval, choice))
@@ -101,6 +103,7 @@
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool OdxMode { get; set; }
     [Parameter] public bool NativeSelectionMode { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public string SettingsModule { get; set; } = "render-dispatch";
     private RendererChoice? _selectedChoice, _pendingChoice, _pendingRemoval;

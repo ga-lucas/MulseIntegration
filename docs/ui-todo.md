@@ -105,15 +105,17 @@ Design decisions:
 
 ## Unified mapping and map selection
 
-**Status:** The Mapping workspace supports native visual maps, XSLT, selections, pipelines and embedded maps. Schema browsing, synthetic previews, draft recovery and scoped undo/redo are available for supported workflows.
+**Goal:** A graphical/canvas-based mapping tool, embedded in the flow designer or reusable in a separate designer. Source and target trees connect through visible, selectable transformation, condition and repeat nodes; editing happens from the canvas with sample preview and undo. Limited supported XSLT must eventually round-trip through that same graphical experience without losing source logic. An editable source-backed outline is an advanced aid, not the primary visual editor or completion of this goal.
 
-Native mapping JSON remains authoritative; handwritten XSLT remains source-authoritative. Limited XSLT visual edits require source review, synthetic comparison and explicit application; unsupported stylesheets remain read-only. Fixture matches do not prove equivalence, and preview limits are cooperative rather than a sandbox. See [Feature reference](feature-reference.md) for details.
+**Status:** Mapping opens on **Graphical**, with **XSLT** and **Test** views. Native mapping has a canvas, schema browsing, previews, draft recovery and undo/redo. Supported inline XSLT is analyzed automatically for the visible map and has connected values/output/control nodes, exact-field properties, navigation, search, branch focus, zoom and draft field undo/redo. Source review, comparison/apply and exact-source undo retain draft safeguards, including hidden-branch edits. Native and XSLT canvases remain separate; unified structural editing is incomplete.
+
+Native mapping JSON remains authoritative; handwritten XSLT remains source-authoritative. Limited XSLT visual edits require source review, synthetic comparison and explicit application; unsupported stylesheets remain read-only. Fixture matches do not prove equivalence, and preview limits are cooperative rather than a sandbox. See [Technical reference](technical-reference.md#unified-xml-mapping-and-map-selection) for details.
 
 ### Potential work
 
 - [ ] Continue editing safeguards for remaining inputs and destructive actions. XML and parsed-data drafts have session recovery; raw JSON, import proposals, validation schema replacement and configured value removal require review.
 - [ ] Expand direct visual editing of repeat and condition structure, policies and transformation chains. Individual repeats and record conditions open focused settings; field conditions, source policies and ordered operations are editable on the surface. Initial repeats and parent conditions require review; scalar links work within matching repeats, and supported formulas offer reviewed argument edits and unary wrappers.
-- [ ] Incrementally expand source-backed XSLT editing, including structure and richer expressions, only where source preservation can be demonstrated and tested. Keep unsupported constructs read-only.
+- [ ] Unify native and source-backed XSLT canvas interactions; add schema-assisted source/target browsing and reviewed structural edits. Existing XSLT paths, tests and constants are editable through connected nodes; adding/removing/reordering nodes remains source-only. Expand only with demonstrated source preservation; never silently convert XSLT to native semantics.
 - [ ] Improve synthetic preview diagnostics, fixture comparison and navigation between mappings and results. Evaluate isolated named-message multi-input preview without inventing runtime parity.
 - [ ] Coordinate stronger preview containment with `flow-isolation-clean`; evaluate include/import assets and newer XSLT engines separately.
 - [ ] Improve accessibility, responsive layout and large-map performance; verify in a real browser with keyboard, screen reader and narrow screens.

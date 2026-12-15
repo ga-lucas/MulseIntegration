@@ -946,6 +946,32 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal(3, XmlMappingGraph.Key("/s:Root/s:Id", new Dictionary<string, string> { ["s"] = "urn:x}/{}Name" }).Split('/').Length);
     }
 
+    [Fact]
+    public async Task CanvasCards_ShowOnlyEnclosingScopesAndReserveSpaceForTheirNodes()
+    {
+        var map = new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out",
+            Repeats = [new() { SourcePath = "/In/Item", TargetPath = "Row" }],
+            RecordConditions = [new() { TargetPath = "Row", Condition = new() { Kind = "Constant", Constant = "true" } }],
+            Fields =
+            [
+                new() { TargetPath = "Row/Value", Expression = XmlFormula.Starter(), Condition = new() { Kind = "Constant", Constant = "true" }, Operations = [new() { Kind = "Trim" }] },
+                new() { TargetPath = "RowOther/Value", Constant = "unchanged" }
+            ]
+        };
+        var html = await Render(map, new SchemaHandler());
+        var canvas = html[html.IndexOf("class=\"visual-canvas\"", StringComparison.Ordinal)..];
+        Assert.Contains("Edit canvas repeat Row for Row/Value", canvas);
+        Assert.Contains("Edit canvas record condition Row for Row/Value", canvas);
+        Assert.Contains("Edit canvas field condition for Row/Value", canvas);
+        Assert.DoesNotContain("Edit canvas repeat Row for RowOther/Value", canvas);
+        Assert.DoesNotContain("Edit canvas record condition Row for RowOther/Value", canvas);
+        Assert.DoesNotContain("Edit canvas field condition for RowOther/Value", canvas);
+        Assert.Contains("style=\"top: 276px\"", canvas);
+        Assert.Contains("class=\"operation-node\"", canvas);
+    }
+
     private static async Task<string> Render(XmlMappingViewModel map, SchemaHandler handler)
     {
         using var http = new HttpClient(handler) { BaseAddress = new("http://localhost/") };

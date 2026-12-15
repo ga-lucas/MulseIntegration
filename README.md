@@ -14,7 +14,7 @@ See the [screenshot gallery](docs/screenshots.md) for the flow designer, BizTalk
 
 ## Run locally
 
-Install the **.NET 11 SDK** and start Docker in **Linux container mode**. Follow the [one-time Aspire setup](docs/feature-reference.md#run-with-aspire), including the instructions to [reuse an existing Keycloak database](docs/feature-reference.md#reuse-the-compose-keycloak-database) if you already use `compose.auth.yml`.
+Install the **.NET 11 SDK** and start Docker in **Linux container mode**. Follow the [one-time Aspire setup](docs/technical-reference.md#run-with-aspire), including the instructions to [reuse an existing Keycloak database](docs/technical-reference.md#reuse-the-compose-keycloak-database) if you already use `compose.auth.yml`.
 
 Select **Mulse (Aspire)** in Visual Studio's startup dropdown and press **F5**, or run this from the repository root:
 
@@ -22,9 +22,9 @@ Select **Mulse (Aspire)** in Visual Studio's startup dropdown and press **F5**, 
 dotnet run --project .\Mulse.AppHost\Mulse.AppHost.csproj
 ```
 
-Aspire starts Service, UI, Keycloak, and Keycloak's PostgreSQL database. Open [Mulse](https://localhost:7021) or the [Keycloak admin console](http://localhost:8081). On a fresh database, [configure the Mulse realm and OIDC clients](docs/feature-reference.md#mulse-oidc-authentication) before signing into Mulse. Mulse itself still uses SQLite by default.
+Aspire starts Service, UI, Keycloak, and Keycloak's PostgreSQL database. Open [Mulse](https://localhost:7021) or the [Keycloak admin console](http://localhost:8081). On a fresh database, [configure the Mulse realm and OIDC clients](docs/technical-reference.md#mulse-oidc-authentication) before signing into Mulse. Mulse itself still uses SQLite by default.
 
-For faster restarts, [keep Keycloak running in Docker](docs/feature-reference.md#run-with-an-existing-keycloak) and use **Mulse (Aspire, existing Keycloak)**. This profile starts only Service and UI.
+For faster restarts, [keep Keycloak running in Docker](docs/technical-reference.md#run-with-an-existing-keycloak) and use **Mulse (Aspire, existing Keycloak)**. This profile starts only Service and UI.
 
 ## Run with Docker Compose
 
@@ -33,7 +33,8 @@ For faster restarts, [keep Keycloak running in Docker](docs/feature-reference.md
 ## Documentation
 
 - [Screenshot gallery](docs/screenshots.md) - dashboard, designer, and administration views
-- [Feature reference](docs/feature-reference.md) - flow design, execution, storage, and API behavior
+- [Feature overview](docs/feature-reference.md) - capabilities and a concise technical summary
+- [Technical reference](docs/technical-reference.md) - setup, execution, storage, recovery, and API behavior
 - [Module developer guide](Module-Developer-Guide.md) - build and load custom modules
 - [Copilot missing-transform exercise](samples/missing-transform/README.md) - prepare a prompt, test a mock, and build a plugin
 - [SpaceTrax BizTalk production evidence and native import guide](docs/biztalk-production-evidence-and-import.md) - collect production evidence and create native migration drafts safely

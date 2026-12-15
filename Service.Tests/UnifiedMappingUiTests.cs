@@ -322,11 +322,15 @@ public sealed class UnifiedMappingUiTests
             Assert.Contains("named/recursive templates", html);
             Assert.Contains("64 nested template calls", html);
             Assert.Contains("not a process sandbox or a hard timeout", html);
-            Assert.DoesNotContain("Visual mapping designer", html);
+            Assert.Contains("aria-label=\"Mapping views\"", html);
+            Assert.Matches("aria-pressed=\"true\"[^>]*>Graphical</button>", html);
+            Assert.Contains("aria-label=\"XSLT source view\"", html);
+            Assert.Contains("aria-label=\"Test mapping view\"", html);
             var visual = await renderer.RenderComponentAsync<XmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
             { ["Module"] = "xml-mapping-render", ["Settings"] = new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() } }));
             Assert.Contains("aria-label=\"Map representation\"", visual.ToHtmlString());
-            Assert.Contains("Generated XSLT (read-only)", visual.ToHtmlString());
+            Assert.Matches("aria-pressed=\"true\"[^>]*>Graphical</button>", visual.ToHtmlString());
+            Assert.Contains("Generated XSLT is read-only", visual.ToHtmlString());
             Assert.Contains("XML mapping editor", visual.ToHtmlString());
         });
     }

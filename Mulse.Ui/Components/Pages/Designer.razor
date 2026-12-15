@@ -1399,6 +1399,7 @@
                 @foreach (var mapNode in MappingNodes)
                 {
                     <div @key="mapNode.Id" hidden="@(mapNode.Id != ActiveMappingNodeId)">
+                        <CascadingValue Name="MappingEditorActive" Value="@((bool?)(_showMappingDesigner && mapNode.Id == ActiveMappingNodeId))">
                         <h3>@NodeHeading(mapNode) (@mapNode.ModuleId)</h3>
                         <button type="button" class="secondary-button" @onclick="() => { SelectNode(mapNode); SetMappingWorkspace(false); }">Back to this step in Flow</button>
                         @if (IsParsedMappingNode(mapNode))
@@ -1426,6 +1427,7 @@
                         {
                             <XmlMapEditor Module="@mapNode.ModuleId" Settings="mapNode.Settings" References="_configReferences" />
                         }
+                        </CascadingValue>
                     </div>
                 }
                 @foreach (var join in AugmentNodes.Where(IsJoinNode))

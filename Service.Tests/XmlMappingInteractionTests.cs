@@ -156,6 +156,37 @@ public sealed class XmlMappingInteractionTests
         });
     }
 
+    [Fact]
+    public async Task CanvasScopeNodes_OpenTheirExactRepeatRecordAndFieldWithoutChangingMap()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out",
+            Repeats = [new() { SourcePath = "/In/Item", TargetPath = "Row" }, new() { SourcePath = "/In/Other", TargetPath = "Other" }],
+            RecordConditions = [new() { TargetPath = "Row", Condition = new() { Kind = "Constant", Constant = "true" } }, new() { TargetPath = "Other", Condition = new() { Kind = "Constant", Constant = "false" } }],
+            Fields = [new() { TargetPath = "Row/Value", Expression = XmlFormula.Starter(), Condition = new() { Kind = "Constant", Constant = "true" } }, new() { SourcePath = "/In/Other/Value", TargetPath = "Other/Value" }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using var http = new HttpClient(new NoRequests()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new MappingRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.MountAsync(json);
+            await renderer.DispatchAsync(root, "aria-label", "Edit canvas repeat Row for Row/Value", "onclick", new MouseEventArgs());
+            Assert.Equal("Row", renderer.Value(root, "XML repeat target path"));
+            await renderer.DispatchAsync(root, "aria-label", "Edit canvas repeat Other for Other/Value", "onclick", new MouseEventArgs());
+            Assert.Equal("Other", renderer.Value(root, "XML repeat target path"));
+            await renderer.DispatchAsync(root, "aria-label", "Edit canvas record condition Row for Row/Value", "onclick", new MouseEventArgs());
+            Assert.Equal("Row", renderer.Value(root, "XML conditional record target path"));
+            await renderer.DispatchAsync(root, "aria-label", "Edit canvas record condition Other for Other/Value", "onclick", new MouseEventArgs());
+            Assert.Equal("Other", renderer.Value(root, "XML conditional record target path"));
+            await renderer.DispatchAsync(root, "aria-label", "Edit canvas field condition for Row/Value", "onclick", new MouseEventArgs());
+            Assert.Equal("'true'", renderer.Value(root, "Visual XML mapping condition"));
+            Assert.Equal(json, renderer.Editor.Value);
+        });
+    }
+
     private sealed class MappingRenderer(IServiceProvider services) : Renderer(services, services.GetRequiredService<ILoggerFactory>())
     {
         public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();

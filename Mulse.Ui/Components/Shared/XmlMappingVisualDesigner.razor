@@ -44,7 +44,14 @@
         var sources = XmlMappingGraph.VisibleNodes(allSources, _sourceSearch, _collapsedSource);
         var targets = XmlMappingGraph.VisibleNodes(allTargets, _targetSearch, _collapsedTarget);
         var top = 44;
-        var cards = Map.Fields.Select(field => { var y = top; top += 104 + field.Operations.Count * 32; return (Field: field, Y: y); }).ToArray();
+        var cards = Map.Fields.Select(field =>
+        {
+            var repeats = Map.Repeats.Where(repeat => XmlMappingGraph.TargetWithinScope(Map, field.TargetPath, repeat.TargetPath)).ToArray();
+            var conditions = Map.RecordConditions.Where(record => XmlMappingGraph.TargetWithinScope(Map, field.TargetPath, record.TargetPath)).ToArray();
+            var y = top;
+            top += 104 + field.Operations.Count * 32 + (repeats.Length + conditions.Length + (field.Condition is null ? 0 : 1)) * 32;
+            return (Field: field, Y: y, Repeats: repeats, Conditions: conditions);
+        }).ToArray();
         var rowCount = Math.Max(sources.Count, targets.Count);
         var height = Math.Max(220, Math.Max(top, 80 + rowCount * 42));
     }
@@ -339,7 +346,19 @@
             @foreach (var card in cards)
             {
                 <div @key="card.Field" class="connection-node @(ReferenceEquals(SelectedField, card.Field) ? "chosen" : null)" style="top: @(card.Y)px" aria-label="@($"Mapping connection to {card.Field.TargetPath}")">
-                    <button class="connection-title" @onclick="() => Selected.InvokeAsync(card.Field)">@(card.Field.Expression is not null ? "Formula: " + XmlFormula.Format(card.Field.Expression) : card.Field.Constant is null ? card.Field.SourcePath : "Constant: " + card.Field.Constant) to @card.Field.TargetPath</button>
+                    <button class="connection-title" aria-pressed="@(ReferenceEquals(SelectedField, card.Field) ? "true" : "false")" @onclick="() => Selected.InvokeAsync(card.Field)">@(card.Field.Expression is not null ? "Formula: " + XmlFormula.Format(card.Field.Expression) : card.Field.Constant is null ? card.Field.SourcePath : "Constant: " + card.Field.Constant) to @card.Field.TargetPath</button>
+                    @foreach (var repeat in card.Repeats)
+                    {
+                        <button type="button" class="scope-node repeat-node" title="@($"Repeat {repeat.SourcePath} into {repeat.TargetPath}")" aria-label="@($"Edit canvas repeat {repeat.TargetPath} for {card.Field.TargetPath}")" @onclick="() => SelectRepeatAsync(repeat)">Repeat: @repeat.TargetPath</button>
+                    }
+                    @foreach (var record in card.Conditions)
+                    {
+                        <button type="button" class="scope-node condition-node" title="@(record.Condition is null ? "Missing record condition" : XmlFormula.Format(record.Condition))" aria-label="@($"Edit canvas record condition {record.TargetPath} for {card.Field.TargetPath}")" @onclick="() => SelectRecordConditionAsync(record)">When record: @record.TargetPath</button>
+                    }
+                    @if (card.Field.Condition is not null)
+                    {
+                        <button type="button" class="scope-node condition-node" title="@XmlFormula.Format(card.Field.Condition)" aria-label="@($"Edit canvas field condition for {card.Field.TargetPath}")" @onclick="() => Selected.InvokeAsync(card.Field)">When: @XmlFormula.Format(card.Field.Condition)</button>
+                    }
                     @foreach (var operation in card.Field.Operations)
                     {
                         var position = card.Field.Operations.IndexOf(operation);

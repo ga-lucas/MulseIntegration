@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -54,6 +55,68 @@ public sealed class XsltVisualProposalUiTests
         await Call(editor, "UndoAsync");
         Assert.Equal(original, JsonSerializer.Serialize(settings));
         Assert.Equal(2, notifications);
+    }
+
+    [Fact]
+    public async Task NoOpProposal_ExplainsDisabledApplyAndDoesNotMutateSettings()
+    {
+        using var http = Client(new ProposalHandler());
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var rendered = await renderer.RenderComponentAsync<XsltVisualProposalEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings }));
+            var editor = activator.Editor!;
+            await Call(editor, "AnalyzeAsync");
+            await Call(editor, "BuildProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<b:Billing xmlns:b='urn:billing'/>");
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+            await editor.SetParametersAsync(ParameterView.Empty);
+            var html = rendered.ToHtmlString();
+            Assert.Contains("Outputs match exactly for this sample", html);
+            Assert.Contains("Apply is disabled because the proposed XSLT is identical", html);
+            Assert.Matches("<button[^>]*disabled[^>]*>Apply proposed XSLT to this map</button>", html);
+            await Call(editor, "ApplyAsync");
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Null(Field(editor, "_undo").GetValue(editor));
+            Assert.Contains("identical to the original", (string)Field(editor, "_error").GetValue(editor)!);
+        });
+    }
+
+    [Fact]
+    public async Task ChangedProposal_WithMatchingSampleOutputCanBeAppliedAndUndone()
+    {
+        using var http = Client(new ProposalHandler());
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var rendered = await renderer.RenderComponentAsync<XsltVisualProposalEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings }));
+            var editor = activator.Editor!;
+            await Call(editor, "AnalyzeAsync");
+            var field = Analysis(editor).Fields.Single(item => item.Value == "b:Details/b:CaseId");
+            Invoke(editor, "Edit", field.Id, "b:Details/b:Other");
+            await Call(editor, "BuildProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<b:Billing xmlns:b='urn:billing'/>");
+            await Call(editor, "CompareAsync");
+            Assert.Equal(Field(editor, "_before").GetValue(editor), Field(editor, "_after").GetValue(editor));
+            Field(editor, "_approved").SetValue(editor, true);
+            await editor.SetParametersAsync(ParameterView.Empty);
+            var html = rendered.ToHtmlString();
+            Assert.Contains("Matching outputs do not prevent applying a changed stylesheet", html);
+            Assert.Matches("<button(?![^>]*disabled)[^>]*>Apply proposed XSLT to this map</button>", html);
+            await Call(editor, "ApplyAsync");
+            Assert.Contains("b:Details/b:Other", settings["xsltText"]);
+            await Call(editor, "UndoAsync");
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
     }
 
     [Theory]
@@ -199,14 +262,18 @@ public sealed class XsltVisualProposalUiTests
             Assert.Contains("aria-label=\"XSLT visual outline\"", html);
             Assert.Contains("aria-label=\"XSLT visual field", html);
             Assert.Contains("FullySupported", html);
+            Assert.Contains("aria-label=\"Graphical XSLT mapping designer\"", html);
+            Assert.Contains("class=\"value-link", html);
+            Assert.Contains("class=\"structure-link", html);
             Assert.Contains("rows=\"2\"", html);
             var category = Analysis(editor).Fields.Single(field => field.Value == "demo");
             var value = Analysis(editor).Fields.Single(field => field.Value == "b:Details/b:CaseId");
-            var summary = html.IndexOf("Output Summary", StringComparison.Ordinal);
-            var categoryInput = html.IndexOf($"XSLT visual field {category.Id}:", StringComparison.Ordinal);
-            var caseNode = html.IndexOf("Output Case", StringComparison.Ordinal);
-            var valueInput = html.IndexOf($"XSLT visual field {value.Id}:", StringComparison.Ordinal);
-            var noteNode = html.IndexOf("Output Note", StringComparison.Ordinal);
+            var outline = html[html.IndexOf("<ul class=\"xslt-outline\"", StringComparison.Ordinal)..];
+            var summary = outline.IndexOf("Output Summary", StringComparison.Ordinal);
+            var categoryInput = outline.IndexOf($"XSLT visual field {category.Id}:", StringComparison.Ordinal);
+            var caseNode = outline.IndexOf("Output Case", StringComparison.Ordinal);
+            var valueInput = outline.IndexOf($"XSLT visual field {value.Id}:", StringComparison.Ordinal);
+            var noteNode = outline.IndexOf("Output Note", StringComparison.Ordinal);
             Assert.True(summary < categoryInput && categoryInput < caseNode && caseNode < valueInput && valueInput < noteNode);
             Assert.DoesNotContain("Apply proposed XSLT to this map", html);
             await Prepare(editor);
@@ -231,6 +298,8 @@ public sealed class XsltVisualProposalUiTests
             Assert.Contains("xsl:param", html);
             Assert.DoesNotContain("Build proposed XSLT", html);
             Assert.DoesNotContain("aria-label=\"XSLT visual field", html);
+            Assert.Contains("Read-only canvas", html);
+            Assert.DoesNotContain("aria-label=\"Canvas XSLT field", html);
         });
     }
 
@@ -381,6 +450,585 @@ public sealed class XsltVisualProposalUiTests
         });
     }
 
+    [Fact]
+    public async Task CanvasEvents_EditCompareInvalidateApplyAndUndoWithoutChangingOtherSettings()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing, ["outputExtension"] = ".custom", ["unknown-setting"] = "keep", ["parametersJson"] = "{\"unused\":\"retained\"}" };
+            var original = JsonSerializer.Serialize(settings);
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(field => field.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Graphical review" });
+            Assert.Equal("Graphical review", renderer.Value(root, input));
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            Assert.Equal("Graphical review", Assert.Single(pending.Entries).Text);
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            Assert.True((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "New graphical review" });
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Null(Field(renderer.Editor, "_after").GetValue(renderer.Editor));
+            Assert.False((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            Assert.Contains("<Note>New graphical review</Note>", (string)Field(renderer.Editor, "_after").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Contains("New graphical review", settings["xsltText"]);
+            Assert.False(pending.HasEntries);
+            Assert.Equal(".custom", settings["outputExtension"]);
+            Assert.Equal("keep", settings["unknown-setting"]);
+            Assert.Equal("{\"unused\":\"retained\"}", settings["parametersJson"]);
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+        });
+    }
+
+    [Fact]
+    public async Task CanvasSelection_RevertZoomAndOwnerSwitchPreserveDraftIsolation()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(field => field.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = field.NodeIndex.ToString() });
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            Assert.Equal("A & B", renderer.Value(root, input));
+            await renderer.EventAsync(root, "aria-label", "Zoom out XSLT canvas", "onclick", new MouseEventArgs());
+            await renderer.ButtonAsync(root, "Reset canvas zoom");
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Draft" });
+            await renderer.EventAsync(root, "aria-label", $"Revert XSLT canvas field {field.Id}", "onclick", new MouseEventArgs());
+            Assert.Equal("A & B", renderer.Value(root, input));
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            Assert.False(pending.HasEntries);
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Recover this canvas draft" });
+            var other = new Dictionary<string, string>(settings);
+            await renderer.ReplaceAsync(root, other);
+            Assert.Equal("Recover this canvas draft", Assert.Single(pending.Entries).Text);
+            Assert.Null(Field(renderer.Editor, "_analysis").GetValue(renderer.Editor));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Equal(settings["xsltText"], other["xsltText"]);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = field.NodeIndex.ToString() });
+            Assert.Equal("A & B", renderer.Value(root, input));
+        });
+    }
+
+    [Fact]
+    public async Task CanvasNestedControlProperties_ValidatePathsAndCompareChangedConditionalBehavior()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:s='urn:source' exclude-result-prefixes='s'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/s:In'><Out><xsl:for-each select='s:Item'><xsl:choose><xsl:when test=\"s:Flag = 'yes'\"><Row><xsl:value-of select='s:Value'/></Row></xsl:when><xsl:otherwise><Skipped/></xsl:otherwise></xsl:choose></xsl:for-each></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(field => field.Value == "s:Value");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            await renderer.ButtonAsync(root, "Select enclosing node");
+            await renderer.ButtonAsync(root, "Select enclosing node");
+            var condition = Analysis(renderer.Editor).Fields.Single(field => field.Label == "Condition XPath");
+            var input = $"Canvas XSLT field {condition.Id}: {condition.Label}";
+            Assert.Equal("s:Flag = 'yes'", renderer.Value(root, input));
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "//s:Flag" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Contains("Unable to build proposal", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            Assert.Equal(source, settings["xsltText"]);
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "s:Flag = 'no'" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<In xmlns='urn:source'><Item><Flag>yes</Flag><Value>First</Value></Item><Item><Flag>no</Flag><Value>Second</Value></Item></In>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            Assert.Equal("<Out><Row>First</Row><Skipped /></Out>", (string)Field(renderer.Editor, "_before").GetValue(renderer.Editor)!);
+            Assert.Equal("<Out><Skipped /><Row>Second</Row></Out>", (string)Field(renderer.Editor, "_after").GetValue(renderer.Editor)!);
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task CanvasMultiValueNodes_SelectExactAttributeAndConnectionWithoutEditingSiblings()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Out first='one' second='two'>text</Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var fields = Analysis(renderer.Editor).Fields;
+            var first = fields.Single(field => field.Value == "one");
+            var second = fields.Single(field => field.Value == "two");
+            Assert.Equal(first.NodeIndex, second.NodeIndex);
+            string Label(XsltVisualFieldViewModel field) => $"Canvas XSLT field {field.Id}: {field.Label}";
+            string ValueLabel(XsltVisualFieldViewModel field) => $"Select XSLT value {field.Id}: {field.Label}";
+            await renderer.EventAsync(root, "aria-label", ValueLabel(second), "onclick", new MouseEventArgs());
+            Assert.Equal("two", renderer.Value(root, Label(second)));
+            Assert.DoesNotContain(Label(first), renderer.AriaLabels(root));
+            Assert.Equal("true", renderer.AttributeValue(root, ValueLabel(second), "aria-pressed"));
+            Assert.Equal("false", renderer.AttributeValue(root, ValueLabel(first), "aria-pressed"));
+            await renderer.EventAsync(root, "aria-label", Label(second), "oninput", new ChangeEventArgs { Value = "changed" });
+            await renderer.ButtonAsync(root, "Show all node properties");
+            Assert.Equal("one", renderer.Value(root, Label(first)));
+            Assert.Equal("changed", renderer.Value(root, Label(second)));
+            await renderer.EventAsync(root, "data-field-id", first.Id, "onclick", new MouseEventArgs());
+            Assert.Equal("one", renderer.Value(root, Label(first)));
+            Assert.DoesNotContain(Label(second), renderer.AriaLabels(root));
+            Assert.Equal("false", renderer.AttributeValue(root, ValueLabel(second), "aria-pressed"));
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            Assert.Contains("first=\"one\" second=\"changed\"", (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!);
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task CanvasFinder_SearchesOriginalAndEditedValuesWithoutLosingSelectionOrReview()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(field => field.Value == "A & B");
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            var nodeIndex = field.NodeIndex.ToString();
+            await renderer.EventAsync(root, "aria-label", "Search XSLT canvas nodes", "oninput", new ChangeEventArgs { Value = "  TEXT IN NOTE  " });
+            Assert.Equal(new[] { "", nodeIndex }, renderer.OptionValues(root));
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = nodeIndex });
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Find this draft" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            foreach (var query in new[] { "find THIS draft", "a & b" })
+            {
+                await renderer.EventAsync(root, "aria-label", "Search XSLT canvas nodes", "oninput", new ChangeEventArgs { Value = query });
+                Assert.Equal(new[] { "", nodeIndex }, renderer.OptionValues(root));
+                Assert.Equal("Find this draft", renderer.Value(root, input));
+            }
+            await renderer.EventAsync(root, "aria-label", "Show only edited XSLT nodes", "onclick", new MouseEventArgs());
+            Assert.Equal(new[] { "", nodeIndex }, renderer.OptionValues(root));
+            await renderer.EventAsync(root, "aria-label", "Search XSLT canvas nodes", "oninput", new ChangeEventArgs { Value = "no matches" });
+            Assert.Equal(new[] { "", nodeIndex }, renderer.OptionValues(root)); // Selected node stays available outside the filter.
+            Assert.True((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            Assert.NotNull(Field(renderer.Editor, "_after").GetValue(renderer.Editor));
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = "" });
+            Assert.Equal(new[] { "" }, renderer.OptionValues(root));
+            await renderer.ButtonAsync(root, "Clear node search");
+            Assert.Equal(Analysis(renderer.Editor).Outline.Count + 1, renderer.OptionValues(root).Count);
+            Assert.Equal("false", renderer.AttributeValue(root, "Show only edited XSLT nodes", "aria-pressed"));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task CanvasChildNavigation_DisambiguatesRepeatedValuePathsByTheirOutputParent()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Out><First><xsl:value-of select='/In/Value'/></First><Second><xsl:value-of select='/In/Value'/></Second></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var analysis = Analysis(renderer.Editor);
+            var secondOutput = analysis.Outline.Select((node, index) => (node, index)).Single(item => item.node.Label == "Output Second");
+            var fields = analysis.Fields.Where(field => field.Value == "/In/Value").ToArray();
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = secondOutput.index.ToString() });
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT child node {fields[1].NodeIndex}: xsl:value-of", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {fields[1].Id}: {fields[1].Label}";
+            Assert.Equal("/In/Value", renderer.Value(root, input));
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "/In/Other" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
+            Assert.Equal("<Out><First>A</First><Second>B</Second></Out>", XsltVisualProposalTests.Preview(proposed, "<In><Value>A</Value><Other>B</Other></In>"));
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task Reanalysis_ProtectsActiveFieldRecoveryAndReviewUntilExplicitRevert()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var analysis = Analysis(renderer.Editor);
+            var field = analysis.Fields.Single(field => field.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Keep draft" });
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            var key = Assert.Single(pending.Entries).Key;
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            var proposed = Field(renderer.Editor, "_proposed").GetValue(renderer.Editor);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            Assert.Same(analysis, Analysis(renderer.Editor));
+            Assert.Equal(proposed, Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal("Keep draft", renderer.Value(root, input));
+            Assert.Same(key, Assert.Single(pending.Entries).Key);
+            Assert.Contains("protect unapplied visual edits", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "aria-label", $"Revert XSLT canvas field {field.Id}", "onclick", new MouseEventArgs());
+            Assert.False(pending.HasEntries);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            Assert.NotSame(analysis, Analysis(renderer.Editor));
+            Assert.Null(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task FieldDraftHistory_CoalescesTypingRestoresRecoveryAndClearsRedoAfterNewEdit()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var note = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            var category = Analysis(renderer.Editor).Fields.Single(item => item.Value == "demo");
+            async Task EditField(XsltVisualFieldViewModel field, string text)
+            {
+                await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+                await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = text });
+            }
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            await EditField(note, "First");
+            await EditField(note, "First complete");
+            await EditField(category, "changed");
+            Assert.Equal(2, pending.Entries.Count);
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.Equal("demo", renderer.Value(root, $"Canvas XSLT field {category.Id}: {category.Label}"));
+            Assert.Equal("First complete", Assert.Single(pending.Entries).Text);
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.False(pending.HasEntries);
+            Assert.NotNull(renderer.AttributeValue(root, "Undo XSLT field edit", "disabled"));
+            await renderer.ButtonAsync(root, "Redo field edit");
+            Assert.Equal("First complete", Assert.Single(pending.Entries).Text);
+            await renderer.ButtonAsync(root, "Redo field edit");
+            Assert.Equal(2, pending.Entries.Count);
+            await renderer.ButtonAsync(root, "Undo field edit");
+            await EditField(note, "Replacement");
+            Assert.NotNull(renderer.AttributeValue(root, "Redo XSLT field edit", "disabled"));
+            await renderer.ButtonAsync(root, "Redo field edit");
+            Assert.Equal("Replacement", Assert.Single(pending.Entries).Text);
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task FieldDraftHistory_InvalidatesReviewButUnchangedInputDoesNot()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var note = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {note.Id}: {note.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {note.Id}: {note.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Reviewed" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Reviewed" });
+            Assert.True((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            Assert.NotNull(Field(renderer.Editor, "_after").GetValue(renderer.Editor));
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.Equal("A & B", renderer.Value(root, input));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Null(Field(renderer.Editor, "_after").GetValue(renderer.Editor));
+            Assert.False((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            await renderer.ButtonAsync(root, "Redo field edit");
+            Assert.Equal("Reviewed", renderer.Value(root, input));
+            await Call(renderer.Editor, "ApplyAsync");
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task FieldDraftHistory_DiscardAndOwnerChangeCannotResurrectOldInput()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var note = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {note.Id}: {note.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {note.Id}: {note.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Discard me" });
+            await renderer.ButtonAsync(root, "Discard this unapplied text");
+            Assert.Equal("A & B", renderer.Value(root, input));
+            Assert.NotNull(renderer.AttributeValue(root, "Undo XSLT field edit", "disabled"));
+            Assert.NotNull(renderer.AttributeValue(root, "Redo XSLT field edit", "disabled"));
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.Equal("A & B", renderer.Value(root, input));
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Other owner recovery" });
+            await renderer.ReplaceAsync(root, new Dictionary<string, string>(settings));
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            Assert.NotNull(renderer.AttributeValue(root, "Undo XSLT field edit", "disabled"));
+            Assert.NotNull(renderer.AttributeValue(root, "Redo XSLT field edit", "disabled"));
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            Assert.Equal("Other owner recovery", Assert.Single(pending.Entries).Text);
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task UndoAppliedStylesheet_ProtectsNewerGraphicalDraftUntilFieldUndo()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings);
+            await Prepare(renderer.Editor);
+            await Call(renderer.Editor, "CompareAsync");
+            Field(renderer.Editor, "_approved").SetValue(renderer.Editor, true);
+            await Call(renderer.Editor, "ApplyAsync");
+            var applied = settings["xsltText"];
+            await renderer.ReplaceAsync(root, settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var note = Analysis(renderer.Editor).Fields.Single(item => item.Value == "Reviewed");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {note.Id}: {note.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {note.Id}: {note.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "New work" });
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(applied, settings["xsltText"]);
+            Assert.Equal("New work", renderer.Value(root, input));
+            Assert.Contains("protect unapplied visual edits", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            var pending = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            Assert.Equal("New work", Assert.Single(pending.Entries).Text);
+            await renderer.ButtonAsync(root, "Undo field edit");
+            Assert.False(pending.HasEntries);
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task CanvasBranchFocus_CompactsGraphAndPreservesHiddenEditsInFullProposal()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Out><First>one</First><Second><Value>two</Value></Second></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var analysis = Analysis(renderer.Editor);
+            var first = analysis.Fields.Single(item => item.Value == "one");
+            var value = analysis.Fields.Single(item => item.Value == "two");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {first.Id}: {first.Label}", "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {first.Id}: {first.Label}", "oninput", new ChangeEventArgs { Value = "hidden draft" });
+            var second = analysis.Outline.Select((node, index) => (node, index)).Single(item => item.node.Label == "Output Second");
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = second.index.ToString() });
+            await renderer.ButtonAsync(root, "Focus selected branch");
+            Assert.DoesNotContain($"Select XSLT node {first.NodeIndex}: Output First", renderer.AriaLabels(root));
+            Assert.Contains($"Select XSLT node {value.NodeIndex}: Output Value", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT child node {value.NodeIndex}: Output Value", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {value.Id}: {value.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "visible draft" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
+            Assert.Equal("<Out><First>hidden draft</First><Second><Value>visible draft</Value></Second></Out>", XsltVisualProposalTests.Preview(proposed, "<In/>"));
+            await renderer.ButtonAsync(root, "Show entire map");
+            Assert.Equal("visible draft", renderer.Value(root, input));
+            Assert.Contains($"Select XSLT node {first.NodeIndex}: Output First", renderer.AriaLabels(root));
+            Assert.NotNull(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await renderer.ButtonAsync(root, "Focus selected branch");
+            await renderer.EventAsync(root, "aria-label", "Find XSLT canvas node", "onchange", new ChangeEventArgs { Value = first.NodeIndex.ToString() });
+            Assert.NotNull(renderer.AttributeValue(root, "Show entire map", "disabled"));
+            Assert.Contains($"Select XSLT node {value.NodeIndex}: Output Value", renderer.AriaLabels(root));
+            await renderer.ReplaceAsync(root, new Dictionary<string, string>(settings));
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            Assert.Contains($"Select XSLT node {first.NodeIndex}: Output First", renderer.AriaLabels(root));
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task TabbedEditor_AutomaticallyAnalyzesOnlyWhenActiveAndPreservesReviewAcrossViews()
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings, tabbed: true, autoAnalyze: true, active: false);
+            Assert.Equal(0, handler.AnalysisRequests);
+            await renderer.SetActiveAsync(root, true);
+            Assert.Equal(1, handler.AnalysisRequests);
+            var field = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Reviewed" });
+            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Test");
+            await renderer.ButtonAsync(root, "Graphical");
+            Assert.Equal("Reviewed", renderer.Value(root, input));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Equal(1, handler.AnalysisRequests);
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            Assert.Equal("Test", Field(renderer.Editor, "_view").GetValue(renderer.Editor)!.ToString());
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Graphical");
+            await renderer.ButtonAsync(root, "Test");
+            Assert.True((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Contains("Reviewed", settings["xsltText"]);
+            await renderer.ButtonAsync(root, "Graphical");
+            Assert.Contains(Analysis(renderer.Editor).Fields, item => item.Value == "Reviewed");
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Contains(Analysis(renderer.Editor).Fields, item => item.Value == "A & B");
+        });
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("<xsl:stylesheet />", "C:\\maps\\billing.xslt")]
+    public async Task TabbedEditor_EmptyAndPathBackedMapsDoNotAutoAnalyze(string text, string path)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = text, ["xsltPath"] = path };
+            var root = await renderer.MountAsync(settings, tabbed: true, autoAnalyze: true);
+            Assert.Equal(0, handler.AnalysisRequests);
+            Assert.Null(Field(renderer.Editor, "_analysis").GetValue(renderer.Editor));
+            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Test");
+            Assert.Equal(text, settings["xsltText"]);
+            Assert.Equal(path, settings["xsltPath"]);
+        });
+    }
+
+#pragma warning disable BL0006 // Dispatch real canvas events, including nested components.
+    private sealed class CanvasRenderer(IServiceProvider services) : Renderer(services, services.GetRequiredService<ILoggerFactory>())
+    {
+        public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
+        public XsltVisualProposalEditor Editor { get; private set; } = null!;
+        protected override void HandleException(Exception exception) => throw new InvalidOperationException("XSLT canvas rendering failed.", exception);
+        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
+        public async Task<int> MountAsync(Dictionary<string, string> settings, bool tabbed = false, bool autoAnalyze = false, bool active = true)
+        {
+            Editor = (XsltVisualProposalEditor)InstantiateComponent(typeof(XsltVisualProposalEditor));
+            var root = AssignRootComponentId(Editor);
+            await RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?>
+                { ["Settings"] = settings, ["Tabbed"] = tabbed, ["AutoAnalyze"] = autoAnalyze, ["Active"] = active }));
+            return root;
+        }
+        public Task ReplaceAsync(int root, Dictionary<string, string> settings)
+            => RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings }));
+        public Task SetActiveAsync(int root, bool active)
+            => RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?> { ["Active"] = active }));
+        public string? Value(int root, string label) => AttributeValue(root, label, "value");
+        public string? AttributeValue(int root, string label, string attribute) => Element(root, frames => Attribute(frames, "aria-label", label))
+            .FirstOrDefault(frame => frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == attribute).AttributeValue?.ToString();
+        public IReadOnlyList<string> AriaLabels(int root) => Attributes(root, null, "aria-label");
+        public IReadOnlyList<string> OptionValues(int root) => Attributes(root, "option", "value");
+        private IReadOnlyList<string> Attributes(int root, string? elementName, string attribute)
+        {
+            var values = new List<string>();
+            foreach (var id in Components(root))
+            {
+                var frames = GetCurrentRenderTreeFrames(id);
+                for (var index = 0; index < frames.Count; index++)
+                {
+                    var frame = frames.Array[index];
+                    if (frame.FrameType != RenderTreeFrameType.Element || elementName is not null && frame.ElementName != elementName) continue;
+                    values.AddRange(frames.Array.Skip(index + 1).TakeWhile(child => child.FrameType == RenderTreeFrameType.Attribute)
+                        .Where(child => child.AttributeName == attribute).Select(child => child.AttributeValue is true ? "" : child.AttributeValue?.ToString() ?? ""));
+                }
+            }
+            return values;
+        }
+        public Task EventAsync(int root, string attribute, string value, string eventName, EventArgs args)
+            => DispatchEventAsync(Element(root, frames => Attribute(frames, attribute, value)).Single(frame => frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == eventName).AttributeEventHandlerId, null, args);
+        public Task ButtonAsync(int root, string text)
+            => DispatchEventAsync(Element(root, frames => frames.Any(frame => frame.FrameType == RenderTreeFrameType.Text && frame.TextContent.Trim() == text))
+                .Single(frame => frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == "onclick").AttributeEventHandlerId, null, new MouseEventArgs());
+        private static bool Attribute(RenderTreeFrame[] frames, string name, string value)
+            => frames.TakeWhile(frame => frame.FrameType == RenderTreeFrameType.Attribute).Any(frame => frame.AttributeName == name && frame.AttributeValue?.ToString() == value);
+        private RenderTreeFrame[] Element(int root, Func<RenderTreeFrame[], bool> matches)
+        {
+            foreach (var id in Components(root))
+            {
+                var frames = GetCurrentRenderTreeFrames(id);
+                for (var index = 0; index < frames.Count; index++)
+                {
+                    var frame = frames.Array[index];
+                    if (frame.FrameType != RenderTreeFrameType.Element) continue;
+                    var children = frames.Array.Skip(index + 1).Take(frame.ElementSubtreeLength - 1).ToArray();
+                    if (matches(children) && children.TakeWhile(child => child.FrameType == RenderTreeFrameType.Attribute).Any(child => child.AttributeName.StartsWith("on", StringComparison.Ordinal) || child.AttributeName == "value")) return children.TakeWhile(child => child.FrameType == RenderTreeFrameType.Attribute).ToArray();
+                }
+            }
+            throw new InvalidOperationException("Requested XSLT canvas element not found.");
+        }
+        private IEnumerable<int> Components(int root)
+        {
+            yield return root;
+            var frames = GetCurrentRenderTreeFrames(root);
+            for (var index = 0; index < frames.Count; index++)
+                if (frames.Array[index].FrameType == RenderTreeFrameType.Component)
+                    foreach (var id in Components(frames.Array[index].ComponentId)) yield return id;
+        }
+    }
+#pragma warning restore BL0006
+
     private static async Task Prepare(XsltVisualProposalEditor editor)
     {
         await Call(editor, "AnalyzeAsync");
@@ -428,17 +1076,19 @@ public sealed class XsltVisualProposalUiTests
     }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {
-        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new NotSupportedException();
-        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new NotSupportedException();
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new Microsoft.JSInterop.JSDisconnectedException("Test renderer has no browser.");
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new Microsoft.JSInterop.JSDisconnectedException("Test renderer has no browser.");
     }
     private sealed class ProposalHandler : HttpMessageHandler
     {
         public TaskCompletionSource<bool>? Pause { get; set; }
         public TaskCompletionSource<bool> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PreviewRequests { get; private set; }
+        public int AnalysisRequests { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/maps/preview", StringComparison.Ordinal)) PreviewRequests++;
+            if (request.RequestUri.AbsolutePath.EndsWith("/visual-proposal", StringComparison.Ordinal)) AnalysisRequests++;
             await request.Content!.LoadIntoBufferAsync(cancellationToken);
             if (Pause is not null) { Entered.TrySetResult(true); await Pause.Task.WaitAsync(cancellationToken); }
             try

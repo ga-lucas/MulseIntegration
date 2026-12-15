@@ -2,7 +2,7 @@
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
-<details>
+<details open="@Expanded">
     <summary>Test map with synthetic XML</summary>
     <p class="field-hint">Samples and expected output are not saved. This never runs a flow or destination, reads Service files, or resolves config/secrets. A matching preview is not production equivalence.</p>
     <p class="field-hint">Ordered pipelines may contain only visual XML maps and inline XSLT. Each stage receives the previous output; only the final stage may return text/HTML. Preview tests one payload, not batch metadata, names/content types, plugin behavior or deliveries. All stages must succeed before any result is shown.</p>
@@ -62,6 +62,7 @@
 @code {
     [Parameter, EditorRequired] public string Module { get; set; } = "";
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public bool Expanded { get; set; }
     private readonly CancellationTokenSource _lifetime = new();
     private string _sample = "", _expected = "", _selection = "", _copy = "", _snapshot = "";
     private bool _busy, _useCopy;
