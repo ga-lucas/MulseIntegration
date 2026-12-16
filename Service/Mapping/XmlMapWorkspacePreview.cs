@@ -169,7 +169,8 @@ public static class XmlMapWorkspacePreview
                 DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1_048_576
             });
             transform.Load(reader, XsltSettings.Default, stylesheetResolver: null);
-            return OutputFormatName(transform.OutputSettings.OutputMethod);
+            var outputSettings = transform.OutputSettings ?? throw new InvalidOperationException("Compiled XSLT has no output settings.");
+            return OutputFormatName(outputSettings.OutputMethod);
         }
         catch (Exception exception) when (exception is XmlException or XsltException)
         {
@@ -202,8 +203,9 @@ public static class XmlMapWorkspacePreview
                 arguments.AddParam(parameter.Key, "", JsonPayloadNavigator.ExtractScalarText(parameter.Value) ?? "");
             using var input = ReadXml(sample).CreateReader();
             using var output = new BoundedWriter(cancellationToken);
-            var outputFormat = OutputFormatName(transform.OutputSettings.OutputMethod);
-            using (var writer = XmlWriter.Create(output, transform.OutputSettings)) transform.Transform(input, arguments, writer);
+            var outputSettings = transform.OutputSettings ?? throw new InvalidOperationException("Compiled XSLT has no output settings.");
+            var outputFormat = OutputFormatName(outputSettings.OutputMethod);
+            using (var writer = XmlWriter.Create(output, outputSettings)) transform.Transform(input, arguments, writer);
             budget.ThrowIfStopped();
             return (output.ToString(), outputFormat);
         }

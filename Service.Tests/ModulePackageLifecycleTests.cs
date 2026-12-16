@@ -343,6 +343,21 @@ public sealed class ModulePackageLifecycleTests : IDisposable
     public async Task CompiledTargetPlugin_InvokesSharedContracts_Reloads_AndUnloads(string framework)
         => await ExerciseExternalTransformAsync(true, framework);
 
+    [Theory]
+    [InlineData("net8.0")]
+    [InlineData("net9.0")]
+    public void CompiledOlderTargetPlugin_DoesNotDependOnUnsupportedDotNet11Packages(string framework)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "plugin-fixtures", "Mulse.SamplePlugin", framework, "Mulse.SamplePlugin.deps.json");
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        var libraries = document.RootElement.GetProperty("libraries").EnumerateObject().Select(property => property.Name).ToArray();
+        foreach (var package in new[] { "Microsoft.Extensions.Http", "System.Memory.Data", "System.Text.Json" })
+        {
+            var entry = Assert.Single(libraries, name => name.StartsWith(package + "/", StringComparison.OrdinalIgnoreCase));
+            Assert.True(Version.Parse(entry[(entry.IndexOf('/') + 1)..]).Major < 11, $"{framework} has an unsupported dependency: {entry}");
+        }
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private async Task ExerciseExternalTransformAsync(bool invoke, string? framework = null)
     {

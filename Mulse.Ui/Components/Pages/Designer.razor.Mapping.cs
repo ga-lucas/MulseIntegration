@@ -7,6 +7,20 @@ public partial class Designer
 {
     private const string ParsedMapModuleId = "parsed-data-map-augment";
     private static bool IsParsedMappingNode(FlowNode node) => node.Stage == NodeStage.Augment && node.ModuleId == ParsedMapModuleId;
+    private static string MappingInventoryDescription(FlowNode node)
+    {
+        if (IsParsedMappingNode(node)) return "graphical parsed-data editor";
+        if (IsNativeAugment(node)) return "native statement and shared-choice owners; message bindings remain in Augment";
+        return node.ModuleId switch
+        {
+            "xml-mapping-render" => "graphical native XML editor",
+            "xslt-render" => "source-authoritative XSLT; supported inline fields require proposal review",
+            "render-dispatch" or "map-dispatch-augment" => "renderer choices and nested maps; preview support depends on the selected backend",
+            "render-pipeline" => "ordered renderer stages and nested maps; preview supports a restricted subset",
+            "odx-program-augment" => "read-only ODX source inventory with configured choice and send-pipeline editors; navigation does not validate bindings",
+            _ => "unsupported mapping module; read-only"
+        };
+    }
     private IReadOnlyList<ParsedMappingSourceViewModel> ParsedMappingSources => ParseNodes
         .Select(node => new ParsedMappingSourceViewModel(node.GraphId, node.ModuleId, node.Settings)).ToArray();
 

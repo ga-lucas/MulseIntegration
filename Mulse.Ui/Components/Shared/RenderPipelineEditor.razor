@@ -67,7 +67,7 @@
     <div hidden="@(_view != PipelineView.Test)" aria-label="Renderer pipeline test view">
         @if (!_loadFailed && _stages.Count > 0)
         {
-            <XmlMapPreview Module="render-pipeline" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' />
+            <XmlMapPreview Module="render-pipeline" Owner="@(Owner ?? this)" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' />
         }
         else
         {

@@ -986,6 +986,10 @@
                     {
                         <p class="status-banner error" role="alert">@joinEditor.Error</p>
                     }
+                    @if (joinEditor.Notice is not null)
+                    {
+                        <p class="status-banner error" role="alert">@joinEditor.Notice</p>
+                    }
                     <fieldset disabled="@(joinEditor.Error is not null)">
                     <legend>Join keys and field mappings</legend>
                     <h3>Join keys</h3>
@@ -1419,19 +1423,11 @@
                     <ul aria-label="Mapping entry-point inventory">
                         @foreach (var mapNode in MappingNodes)
                         {
-                            <li>@NodeHeading(mapNode): @(IsParsedMappingNode(mapNode) ? "graphical parsed-data editor" : mapNode.ModuleId == "xml-mapping-render" ? "graphical native XML editor" : mapNode.ModuleId == "xslt-render" ? "source-authoritative XSLT with supported visual proposal review" : "unsupported mapping module; read-only")</li>
+                            <li>@NodeHeading(mapNode): @MappingInventoryDescription(mapNode)</li>
                         }
                         @foreach (var join in AugmentNodes.Where(IsJoinNode))
                         {
                             <li>@NodeHeading(join): graphical join editor in Flow Properties; joining remains distinct from render mapping.</li>
-                        }
-                        @foreach (var node in AugmentNodes.Where(IsNativeAugment))
-                        {
-                            <li>@NodeHeading(node): native control-flow mapping owner; edit statements in Augment, not by automatic map conversion.</li>
-                        }
-                        @foreach (var node in MappingNodes.Where(node => node.ModuleId == "odx-program-augment"))
-                        {
-                            <li>@NodeHeading(node): ODX source inventory is read-only; exact native choices require review.</li>
                         }
                     </ul>
                 </details>

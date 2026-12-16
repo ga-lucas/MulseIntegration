@@ -33,7 +33,7 @@ public sealed class RoutingQuarantineTests : IDisposable
     private static FakeExecutableModuleCatalog Catalog(Source source, List<IntegrationBatch> delivered)
         => new FakeExecutableModuleCatalog().AddFetch(source).AddParse(DelegateModuleFactory.PassthroughParse("parse"))
             .AddRender(DelegateModuleFactory.PassthroughRender("render")).AddDeliver(DelegateModuleFactory.Deliver("deliver", delivered));
-    private static FlowOrchestrationCheckpoint Held(IRuntimeConfigurationStore store) => Assert.Single(store.GetState().OrchestrationCheckpoints.Where(checkpoint => checkpoint.RoutingQuarantine is not null));
+    private static FlowOrchestrationCheckpoint Held(IRuntimeConfigurationStore store) => Assert.Single(store.GetState().OrchestrationCheckpoints, checkpoint => checkpoint.RoutingQuarantine is not null);
     private static RoutingQuarantineAction Action(FlowOrchestrationCheckpoint checkpoint, string action, string? hash = null)
         => new(action, "Reviewed synthetic batch and destination evidence.", checkpoint.RoutingQuarantine!.Version, hash);
 

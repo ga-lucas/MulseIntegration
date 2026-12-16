@@ -49,7 +49,7 @@ public sealed class MappingSchemaAuthorityTests
     public void XmlSchemaInspection_ExposesNamespaceAndOccurrenceHintsForAuthoring()
     {
         var tree = XmlSchemaInspector.Analyze([SourceSchema], TestContext.Current.CancellationToken);
-        var id = Assert.Single(Assert.Single(tree.Roots).Fields.Where(field => field.LocalPath == "/Order/Id"));
+        var id = Assert.Single(Assert.Single(tree.Roots).Fields, field => field.LocalPath == "/Order/Id");
 
         Assert.Contains("urn:source", tree.Namespaces.Values);
         Assert.True(id.Scalar);

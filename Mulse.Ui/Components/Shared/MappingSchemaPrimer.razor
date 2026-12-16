@@ -5,7 +5,7 @@
 
 <details>
     <summary>Prime XSLT mapping with source and target XSDs</summary>
-    <p class="field-hint">Inspect schemas as read-only structure hints for this stylesheet. This does not attach runtime validation, infer XSLT connections, or change the source. Sample input/output in Test remain separate synthetic evidence.</p>
+    <p class="field-hint">Inspect schemas as read-only structure hints for this stylesheet. This does not attach runtime validation, infer XSLT connections, or change the source. Sample input/output in Test remain separate synthetic evidence. Hints are cleared when the map owner changes.</p>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     <label class="field-label">Source XSD (not saved)
         <textarea class="sample-textarea" aria-label="XSLT source XSD" value="@_sourceSchema" @oninput="e => SetSchema(e.Value?.ToString() ?? string.Empty, true)"></textarea>
@@ -30,7 +30,9 @@
 </details>
 
 @code {
+    [Parameter, EditorRequired] public object Owner { get; set; } = default!;
     private readonly CancellationTokenSource _lifetime = new();
+    private object? _loadedOwner;
     private string _sourceSchema = string.Empty;
     private string _targetSchema = string.Empty;
     private XmlSchemaTreeViewModel? _sourceTree;
@@ -40,6 +42,18 @@
     private string? _error;
     private bool _busy;
     private int _revision;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loadedOwner, Owner)) return;
+        _loadedOwner = Owner;
+        _revision++;
+        _sourceSchema = _targetSchema = string.Empty;
+        _sourceTree = _targetTree = null;
+        _sourceSelection = _targetSelection = null;
+        _error = null;
+        _busy = false;
+    }
 
     private void SetSchema(string value, bool source)
     {

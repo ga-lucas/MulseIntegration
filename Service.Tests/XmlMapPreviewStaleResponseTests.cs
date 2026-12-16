@@ -62,6 +62,70 @@ public sealed class XmlMapPreviewStaleResponseTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnerSwitch_RejectsLatePreviewAndRestoresOnlyOwnersFixtures(bool explicitOwner)
+    {
+        var handler = new GatedPreviewHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = CreatePreview(http);
+        var firstSettings = (Dictionary<string, string>)Property(preview, "Settings").GetValue(preview)!;
+        var firstOwner = explicitOwner ? new object() : firstSettings;
+        var secondSettings = new Dictionary<string, string>(firstSettings);
+        var secondOwner = explicitOwner ? new object() : secondSettings;
+        if (explicitOwner) { Property(preview, "Owner").SetValue(preview, firstOwner); Invoke(preview, "OnParametersSet"); }
+        Field(preview, "_sample").SetValue(preview, "<First />");
+        Field(preview, "_expected").SetValue(preview, "<Expected />");
+        Field(preview, "_selection").SetValue(preview, "first-choice");
+        Field(preview, "_copy").SetValue(preview, "first stylesheet");
+        Field(preview, "_useCopy").SetValue(preview, true);
+        Field(preview, "_partsRootName").SetValue(preview, "FirstRoot");
+        var parts = (System.Collections.IList)Field(preview, "_parts").GetValue(preview)!;
+        Property(parts[0]!, "Content").SetValue(parts[0], "<FirstPart />");
+        var pending = (Task)Invoke(preview, "PreviewAsync")!;
+        await handler.Gates[0].Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Field(preview, "_useMultiInput").SetValue(preview, true);
+        if (explicitOwner)
+        {
+            Property(preview, "Settings").SetValue(preview, new Dictionary<string, string>(firstSettings));
+            Invoke(preview, "OnParametersSet");
+            Assert.True((bool)Field(preview, "_busy").GetValue(preview)!);
+            Assert.Equal("<First />", Field(preview, "_sample").GetValue(preview));
+        }
+        Property(preview, "Settings").SetValue(preview, secondSettings);
+        if (explicitOwner) Property(preview, "Owner").SetValue(preview, secondOwner);
+        Invoke(preview, "OnParametersSet");
+        Assert.False((bool)Field(preview, "_busy").GetValue(preview)!);
+        Assert.Equal("", Field(preview, "_sample").GetValue(preview));
+        Assert.Equal("", Field(preview, "_expected").GetValue(preview));
+        Assert.Equal("", Field(preview, "_copy").GetValue(preview));
+        Assert.False((bool)Field(preview, "_useCopy").GetValue(preview)!);
+        Assert.False((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        Assert.Equal("<Input0 />", Property(parts[0]!, "Content").GetValue(parts[0]));
+        Field(preview, "_sample").SetValue(preview, "<Second />");
+        Property(preview, "Settings").SetValue(preview, firstSettings);
+        if (explicitOwner) Property(preview, "Owner").SetValue(preview, firstOwner);
+        Invoke(preview, "OnParametersSet");
+        handler.Gates[0].Release.TrySetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(preview, "_preview").GetValue(preview));
+        Assert.Null(Field(preview, "_runtimePreview").GetValue(preview));
+        Assert.Equal("<First />", Field(preview, "_sample").GetValue(preview));
+        Assert.Equal("<Expected />", Field(preview, "_expected").GetValue(preview));
+        Assert.Equal("first-choice", Field(preview, "_selection").GetValue(preview));
+        Assert.Equal("first stylesheet", Field(preview, "_copy").GetValue(preview));
+        Assert.True((bool)Field(preview, "_useCopy").GetValue(preview)!);
+        Assert.True((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        Assert.Equal("FirstRoot", Field(preview, "_partsRootName").GetValue(preview));
+        Assert.Equal("<FirstPart />", Property(parts[0]!, "Content").GetValue(parts[0]));
+        Property(preview, "Settings").SetValue(preview, secondSettings);
+        if (explicitOwner) Property(preview, "Owner").SetValue(preview, secondOwner);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal("<Second />", Field(preview, "_sample").GetValue(preview));
+        Assert.Equal(firstSettings, secondSettings);
+    }
+
     [Fact]
     public void JoinSettingsChange_InvalidatesPublishedResultAndPluginConsent()
     {

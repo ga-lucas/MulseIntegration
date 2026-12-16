@@ -18,6 +18,7 @@ public static class MappingOutputComparison
     {
         if (string.IsNullOrWhiteSpace(contentType) || !MediaTypeHeaderValue.TryParse(contentType, out var parsed)) return "Unknown";
         var mediaType = parsed.MediaType;
+        if (string.IsNullOrEmpty(mediaType)) return "Unknown";
         if (mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
             || mediaType.Equals("text/json", StringComparison.OrdinalIgnoreCase)
             || mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase)) return "JSON";

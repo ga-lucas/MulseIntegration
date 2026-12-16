@@ -23,14 +23,14 @@ public sealed class UnifiedMappingUiTests
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
     [Theory]
-    [InlineData("xslt-render", false)]
-    [InlineData("xslt-render", true)]
-    [InlineData("render-dispatch", false)]
-    [InlineData("map-dispatch-augment", false)]
-    [InlineData("render-pipeline", false)]
-    [InlineData("native-control-flow-augment", false)]
-    [InlineData("odx-program-augment", false)]
-    public async Task WorkspaceDiscoveryAndNavigation_PreserveExistingMapsAcrossSaveAndReload(string module, bool usePath)
+    [InlineData("xslt-render", false, "source-authoritative XSLT")]
+    [InlineData("xslt-render", true, "source-authoritative XSLT")]
+    [InlineData("render-dispatch", false, "renderer choices and nested maps")]
+    [InlineData("map-dispatch-augment", false, "renderer choices and nested maps")]
+    [InlineData("render-pipeline", false, "ordered renderer stages and nested maps")]
+    [InlineData("native-control-flow-augment", false, "native statement and shared-choice owners")]
+    [InlineData("odx-program-augment", false, "read-only ODX source inventory")]
+    public async Task WorkspaceDiscoveryAndNavigation_PreserveExistingMapsAcrossSaveAndReload(string module, bool usePath, string inventoryDescription)
     {
         var baseline = XmlMappingTests.Pipeline();
         var xslt = usePath ? new Dictionary<string, string> { ["xsltPath"] = @"C:\maps\original.xslt", ["parametersJson"] = "{}" }
@@ -64,6 +64,8 @@ public sealed class UnifiedMappingUiTests
         Property(designer, "Navigation").SetValue(designer, new TestNavigation());
         Invoke(designer, "BuildFromFlow", View(pipeline));
         var node = Items(Property(designer, "MappingNodes").GetValue(designer)).Single(node => (string)Property(node, "ModuleId").GetValue(node)! == module);
+        var describe = typeof(Designer).GetMethod("MappingInventoryDescription", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Contains(inventoryDescription, Assert.IsType<string>(describe.Invoke(null, [node])));
         Invoke(designer, "OpenMappingDesigner", node);
         Assert.Equal(Property(node, "Id").GetValue(node), Property(designer, "ActiveMappingNodeId").GetValue(designer));
         Invoke(designer, "SetMappingWorkspace", false);
@@ -241,6 +243,38 @@ public sealed class UnifiedMappingUiTests
         Assert.Null(Field(editor, "_error").GetValue(editor));
     }
 
+    [Fact]
+    public async Task Compilation_OldOwnerCompletionCannotUnlockNewOwnerCompilation()
+    {
+        var firstGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new WorkspaceHandler { Pause = firstGate };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var editor = new XmlMapEditor();
+        var first = new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(http));
+        Property(editor, "Module").SetValue(editor, "xml-mapping-render");
+        Property(editor, "Settings").SetValue(editor, first);
+        Invoke(editor, "OnParametersSet");
+        var pendingFirst = (Task)Invoke(editor, "ShowXsltAsync")!;
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Property(editor, "Settings").SetValue(editor, new Dictionary<string, string>(first));
+        Invoke(editor, "OnParametersSet");
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingSecond = (Task)Invoke(editor, "ShowXsltAsync")!;
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        firstGate.TrySetResult(true);
+        await pendingFirst.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.True((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.Null(Field(editor, "_xslt").GetValue(editor));
+        handler.Pause.TrySetResult(true);
+        await pendingSecond.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.NotNull(Field(editor, "_xslt").GetValue(editor));
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+    }
+
     [Theory]
     [InlineData("_sample")]
     [InlineData("_expected")]
@@ -356,8 +390,8 @@ public sealed class UnifiedMappingUiTests
     private sealed class WorkspaceHandler : HttpMessageHandler
     {
         public PipelineDefinition? Saved { get; private set; }
-        public TaskCompletionSource<bool>? Pause { get; init; }
-        public TaskCompletionSource<bool> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool>? Pause { get; set; }
+        public TaskCompletionSource<bool> Entered { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (Pause is not null)

@@ -97,6 +97,30 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task SchemaHints_FollowTheRenderedEditorOwner()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var first = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var second = new Dictionary<string, string>(first);
+            var root = await renderer.MountAsync(first);
+            await renderer.EventAsync(root, "aria-label", "XSLT source XSD", "oninput", new ChangeEventArgs { Value = "source hint" });
+            await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = "target hint" });
+            await renderer.ReplaceAsync(root, first);
+            Assert.Equal("source hint", renderer.Value(root, "XSLT source XSD"));
+            Assert.Equal("target hint", renderer.Value(root, "XSLT target XSD"));
+            await renderer.ReplaceAsync(root, second);
+            Assert.Equal("", renderer.Value(root, "XSLT source XSD"));
+            Assert.Equal("", renderer.Value(root, "XSLT target XSD"));
+            Assert.Equal(first, second);
+        });
+    }
+
+    [Fact]
     public async Task NoOpProposal_ExplainsDisabledApplyAndDoesNotMutateSettings()
     {
         using var http = Client(new ProposalHandler());
@@ -200,6 +224,41 @@ public sealed class XsltVisualProposalUiTests
         Assert.Equal(XsltVisualProposalTests.Billing, Settings(editor)["xsltText"]);
     }
 
+    [Theory]
+    [InlineData("analyze")]
+    [InlineData("proposal")]
+    [InlineData("comparison")]
+    public async Task StaleOperation_CannotUnlockNewOwnerAnalysis(string operation)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        using var editor = Editor(http);
+        if (operation != "analyze") await Prepare(editor);
+        var oldPause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Pause = oldPause;
+        var oldOperation = Call(editor, operation == "analyze" ? "AnalyzeAsync" : operation == "proposal" ? "BuildProposalAsync" : "CompareAsync");
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var second = new Dictionary<string, string>(Settings(editor));
+        Property(editor, "Settings").SetValue(editor, second);
+        Invoke(editor, "OnParametersSet");
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        handler.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newPause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Pause = newPause;
+        var newOperation = Call(editor, "AnalyzeAsync");
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        oldPause.SetResult(true);
+        await oldOperation.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.True((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.Null(Field(editor, "_analysis").GetValue(editor));
+        newPause.SetResult(true);
+        await newOperation.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.NotNull(Field(editor, "_analysis").GetValue(editor));
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+        Assert.Equal(XsltVisualProposalTests.Billing, second["xsltText"]);
+    }
+
     [Fact]
     public async Task VisualAndSampleChanges_InvalidateComparisonAndFailedPreviewCannotApply()
     {
@@ -243,6 +302,7 @@ public sealed class XsltVisualProposalUiTests
             Field(editor, "_sample").SetValue(editor, "<Different/>");
             Invoke(editor, "ClearComparison");
         }
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
         handler.Pause.SetResult(true);
         await pending.WaitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(1, handler.PreviewRequests);
@@ -433,6 +493,31 @@ public sealed class XsltVisualProposalUiTests
         Assert.Null(Field(editor, "_undo").GetValue(editor));
         Assert.Null(Field(editor, "_analysis").GetValue(editor));
         Assert.Null(Field(editor, "_proposed").GetValue(editor));
+    }
+
+    [Fact]
+    public async Task ComparisonFixtures_AreScopedToOwnerAndRestoredOnReturn()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        var first = Settings(editor);
+        var second = new Dictionary<string, string>(first);
+        Field(editor, "_sample").SetValue(editor, "<First />");
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("<First />", Field(editor, "_sample").GetValue(editor));
+        Property(editor, "Settings").SetValue(editor, second);
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("", Field(editor, "_sample").GetValue(editor));
+        await Prepare(editor);
+        Assert.Null(Field(editor, "_before").GetValue(editor));
+        Field(editor, "_sample").SetValue(editor, "<Second />");
+        Property(editor, "Settings").SetValue(editor, first);
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("<First />", Field(editor, "_sample").GetValue(editor));
+        Property(editor, "Settings").SetValue(editor, second);
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("<Second />", Field(editor, "_sample").GetValue(editor));
+        Assert.Equal(first, second);
     }
 
     [Theory]
@@ -1229,7 +1314,7 @@ public sealed class XsltVisualProposalUiTests
     private sealed class ProposalHandler : HttpMessageHandler
     {
         public TaskCompletionSource<bool>? Pause { get; set; }
-        public TaskCompletionSource<bool> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Entered { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PreviewRequests { get; private set; }
         public int AnalysisRequests { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

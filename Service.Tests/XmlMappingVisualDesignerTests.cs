@@ -97,7 +97,7 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal("0..*", repeatedNode.Cardinality);
         Assert.False(repeatedNode.CanConnect);
 
-        var root = Assert.Single(nodes.Where(node => node.Depth == 0));
+        var root = Assert.Single(nodes, node => node.Depth == 0);
         Assert.Equal(new[] { root.Path }, XmlMappingGraph.VisibleNodes(nodes, null, new HashSet<string> { root.Key }).Select(node => node.Path));
         var search = XmlMappingGraph.VisibleNodes(nodes, "RequiredId", new HashSet<string> { root.Key });
         Assert.Contains(search, node => node.Path == root.Path);
@@ -673,7 +673,7 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal("true", saved.Fields[0].Condition!.Constant);
         Assert.Equal("Prefix", Assert.Single(saved.Fields[0].Operations).Kind);
         Assert.Equal("keep", saved.Fields[1].Constant);
-        Assert.Equal("!Joe-Smith", System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In xmlns='urn:source'><First>Joe</First><Last>Smith</Last></In>")).Root!.Element("Value")!.Value);
+        Assert.Equal("!Joe-Smith", System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In xmlns='urn:source'><First>Joe</First><Last>Smith</Last></In>", TestContext.Current.CancellationToken)).Root!.Element("Value")!.Value);
         await (Task)Invoke(editor, "UndoAsync")!;
         Assert.Equal(before, editor.Value);
         await (Task)Invoke(editor, "RedoAsync")!;
@@ -758,7 +758,7 @@ public sealed class XmlMappingVisualDesignerTests
         await (Task)Invoke(visual, "AppendAsync")!;
         Assert.Contains("MathSubtract('10', '1', /s:Order/s:Optional)", (string)GetField(editor, "_pendingDescription")!);
         await (Task)Invoke(editor, "ConfirmChangeAsync")!;
-        Assert.Equal("6", System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Order xmlns='urn:source'><Optional>3</Optional></Order>")).Root!.Element("Number")!.Value);
+        Assert.Equal("6", System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Order xmlns='urn:source'><Optional>3</Optional></Order>", TestContext.Current.CancellationToken)).Root!.Element("Number")!.Value);
 
         var conflict = new XmlMappingEditor();
         map.TargetRoot = "Other";

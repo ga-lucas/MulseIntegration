@@ -1230,6 +1230,7 @@ public partial class Designer : IAsyncDisposable
         public string? KeysSource { get; set; }
         public string? MappingsSource { get; set; }
         public string? Error { get; set; }
+        public string? Notice { get; set; }
     }
 
     private sealed class JoinKeyRow
@@ -1241,22 +1242,22 @@ public partial class Designer : IAsyncDisposable
 
     private sealed record JoinKeyDto
     {
-        public string? LeftPath { get; init; }
+        public string? LeftPath { get; init; } = string.Empty;
 
-        public string? RightPath { get; init; }
+        public string? RightPath { get; init; } = string.Empty;
     }
 
     // Property names mirror Mulse.Modules' WorkflowFieldMappingDefinition / WorkflowTransformInputDefinition so the
     // join/map augment can deserialize exactly what the Designer writes into the 'mappingJson' setting.
     private sealed record JoinMappingDto
     {
-        public string? SourceKind { get; init; }
+        public string? SourceKind { get; init; } = "Left";
 
-        public string? SourcePath { get; init; }
+        public string? SourcePath { get; init; } = string.Empty;
 
-        public string? TargetField { get; init; }
+        public string? TargetField { get; init; } = string.Empty;
 
-        public string? Condition { get; init; }
+        public string? Condition { get; init; } = "Always";
 
         public string? LiteralValue { get; init; }
 
@@ -1269,9 +1270,9 @@ public partial class Designer : IAsyncDisposable
 
     private sealed record TransformInputDto
     {
-        public string? SourceKind { get; init; }
+        public string? SourceKind { get; init; } = "Left";
 
-        public string? SourcePath { get; init; }
+        public string? SourcePath { get; init; } = string.Empty;
 
         public string? LiteralValue { get; init; }
     }
@@ -1287,6 +1288,8 @@ public partial class Designer : IAsyncDisposable
         public string TargetField { get; set; } = string.Empty;
 
         public string LiteralValue { get; set; } = string.Empty;
+
+        public bool HasLiteralValue { get; set; }
 
         /// <summary>Transform rows only: the transform module id to invoke.</summary>
         public string? TransformModule { get; set; }
@@ -1305,5 +1308,7 @@ public partial class Designer : IAsyncDisposable
         public string SourcePath { get; set; } = string.Empty;
 
         public string LiteralValue { get; set; } = string.Empty;
+
+        public bool HasLiteralValue { get; set; }
     }
 }

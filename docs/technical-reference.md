@@ -106,7 +106,10 @@ Service saves those flows as disabled without deleting pending work. After resto
 and re-enable the flows explicitly; loading a plugin does not automatically resume them.
 
 Plugins can target **.NET 8, 9, 10 or 11** on the current .NET 11 host. `Mulse.Modules` provides `net8.0` and
-`net11.0` SDK assets; .NET 9/10 projects use the .NET 8 asset. Use the SDK from the deployed Mulse release.
+`net11.0` SDK assets; .NET 9/10 projects use the .NET 8 asset. Its .NET 8 asset uses the .NET 10 dependency
+line, which supports .NET 8 and 9; the .NET 11 asset retains the host's .NET 11 dependencies. Do not upgrade
+the older asset to packages that exclude its supported targets merely to unify versions. Use the SDK from the
+deployed Mulse release and check your own plugin dependencies for target, host and native compatibility.
 All plugin code runs on the host CLR; no separate older runtime installation is needed. .NET Framework and
 plugins targeting a runtime newer than the host are rejected. OS/native dependencies must remain compatible.
 The sample plugin builds all four targets into `plugins\Mulse.SamplePlugin\<TargetFramework>\`; discovery
@@ -1150,7 +1153,7 @@ characters and 256 versions per export; 2 million policy JSON characters; 512 ru
 Add **Map parsed data** from the Toolbox or **Add tree map (parsed data)** in the Mapping workspace.
 The default **Graphical** tab shows source and target paths as trees with selectable connections. Add paths above the canvas or discover them from samples. Select both paths and choose **Connect selected fields**; select a connection and choose **Edit selected connection** for its properties. **Add object** and **Add repeat** create nested mapping templates, and **Open selected child scope** edits their children. Use **Tree and connection settings** to discover a target sample; use **Test** to discover source paths and preview. Lines display current-scope direct fields and transform inputs only; card summaries and connection settings expose other scopes, conditions and transform chains. Trees show at most 1,024 paths per page, with search and paging across all available paths; the underlying map is not truncated.
 
-**Mapping JSON** exposes this runtime's authoritative mapping document for copying, pasting or loading a UTF-8 JSON file (maximum 262,144 characters). It is not XSLT or a general-purpose JSON transformation language. A replacement requires review and confirmation and can be undone; unapplied JSON must be applied or explicitly discarded before loading a file. Invalid definitions disable the graphical editor but remain available in the JSON tab for correction. Save the flow to persist a confirmed replacement. Other map types retain their existing representations and execution semantics.
+**Mapping JSON** exposes this runtime's authoritative mapping document for copying, pasting or loading a UTF-8 JSON file (maximum 262,144 characters). It is not XSLT or a general-purpose JSON transformation language. A replacement requires review and confirmation and can be undone; unapplied JSON must be applied or explicitly discarded before loading a file. Invalid definitions disable the graphical editor but remain available in the JSON tab for correction. To avoid a lossy rewrite, the graphical editor also rejects duplicate property names case-insensitively, including in transform settings dictionaries; this conservative boundary can block case-distinct dictionary keys that the runtime might otherwise accept. JSON text inside string values is not inspected for duplicate properties. Save the flow to persist a confirmed replacement. Other map types retain their existing representations and execution semantics.
 
 This standalone `parsed-data-map-augment` runs after parsing, in augment order, before rendering;
 it needs no join or second source. Choose a parse-node source or the current working batch.
@@ -1170,8 +1173,16 @@ available. Sample state is cleared when the owner changes; late discovery and pr
    resources it requires; it does not fetch live input, run augments, render or deliver. Config/secret
    references are not resolved for sample parsing. Use trusted parsers and non-sensitive sample data.
 2. Choose **Discover input fields**. Fields are unioned across sample records/payloads, not just the first
-   row. For nested records, set **Record path** (for example `/data/rows`) and discover again. Mulse's
-   `flat-file-parse` wraps its rows in `/records`; Excel/JSON root arrays use an empty record path.
+   row. Discovered source and target paths are transient hints: inspection does not rewrite mapping JSON or
+   add undo history. To retain unmapped palette entries, choose **Add discovered source paths to root** in
+   Test or **Add discovered target paths to this scope** under target discovery. These actions add only missing
+   paths to the mapping draft, support undo and require saving the flow; they do not save sample values or attach
+   a validation schema. Each path list is limited to 256 entries; an over-limit addition is rejected in full.
+   Unadded hints disappear on sample replacement, owner change or reopening. Existing saved paths remain unchanged.
+   A connection made using hints saves its source and target paths as part of the mapping. For nested records, set **Record path**
+   (for example `/data/rows`) and discover again; changing it, replacing the source with a different record path,
+   or supplying invalid source clears the old source hints. Mulse's `flat-file-parse` wraps its rows in `/records`;
+   Excel/JSON root arrays use an empty record path.
    The selected array yields one output record per item; an object/scalar/null yields one. Empty arrays
    remain empty. Samples with several parsed payloads offer a payload selector for preview.
 3. Add output fields manually or discover them from a structured target sample. Click an input (including
@@ -1228,6 +1239,8 @@ This is the first milestone toward an XSLT 1.0-plus visual mapper, not full XSLT
 recursive/reusable named templates, XML mixed-content preservation, sorting/grouping, multiple result
 outputs and full XSLT 3.0 support are not implemented by the parsed-data mapper. Multi-source joins remain
 available through the existing join/map augment. Use the native XML mapper for XML-specific contracts.
+
+Parsed-data sample inputs, expected output and trusted-plugin acknowledgment are cleared when the settings owner changes, including when another map has identical settings. They are transient and are not restored when switching back. An older sample inspection, import or preview cannot replace a newer operation's result or unlock its controls.
 
 The preview orchestrator does not run fetch or delivery stages. Sample parser and mapping transform
 modules (including built-ins) require explicit trusted-plugin acknowledgment before invocation. They run
@@ -1510,14 +1523,26 @@ The product direction is one graphical tree-to-tree mapping experience for all m
 
 This is a goal, not the current implementation. Parsed-data and native XML maps share a tree-and-connection surface, with separate adapters and unchanged runtimes. For native XML, select supported schema fields in the shared trees and use **Connect fields**; compatible first repeating records and source replacement require review, and scalar links inside matching repeat scopes are supported. Select mapped fields, repeats or record conditions to open their settings. Inspect XSDs or infer synthetic sample hints to expose unmapped fields; saved paths without schema or sample information cannot create links on this surface. Cardinality and unsupported-node status are displayed for selections. XML formula value inputs are linked; condition inputs are not represented as value links. The map's saved XML definition remains authoritative, and further XML controls remain under **XML schema and advanced graphical controls**. Supported XSLT maps also use the shared tree surface, with exact-field property editing through the existing reviewed proposal workflow; their original source-structure graph is secondary. Adding/removing/reordering its structure and schema-assisted XSLT connections remain future work. The advanced XSLT outline is not a universal mapper.
 
+XSLT source and target XSD inspection provides transient hints only; it does not attach validation or save schema data. Hints and selections are cleared when the editor switches to a different settings owner, and late inspection responses from the previous owner are discarded. Ordinary rerenders of the same owner retain them; switching back does not restore cleared hints. Synthetic proposal comparison inputs are retained separately for each settings object during the editor session, restored on return to that object, and discarded when the editor is disposed; they are not saved with the flow. Replacing the settings object starts a separate fixture even if its contents are identical.
+
+XML workspace Test inputs, expected output, selection, preview-only XSLT copy and ordered XML parts are retained separately per owner and renderer while the preview component is mounted. Returning to the same owner restores its fixtures, but results are invalidated on owner changes and pending file loads or preview responses from another owner are discarded. Pipeline Test uses its enclosing pipeline owner, not its temporary reconstructed settings. Replacing the owner or disposing the preview component does not preserve fixtures; none are saved with the flow.
+
 In **Flow Designer > Mapping**, choose **Add XML mapping render**. The builder has **Flow / Mapping**
 workspace tabs: Mapping uses the full work area instead of floating over the flow canvas. Choose the mapping
 step from the selector to work on one map at a time. This adds a render-only route (or fills a route missing
 a render); add a deliver node before saving. It works for scratch-built flows and disabled imported drafts.
 Existing native map nodes also offer **Edit XML mapping** in Properties, opening that map in Mapping.
-Existing join field mappings remain in Flow Properties, linked from the Mapping workspace.
-Switching tabs or map selection preserves transient schema inputs, sample XML, previews and toolbox
-positions during the editing session; only **Create flow / Save flow** persists flow/mapping definitions.
+Existing join field mappings remain in Flow Properties, linked from the Mapping workspace. Malformed or unsupported
+join key/mapping JSON disables row editing with a reason and leaves the original settings intact; Source shows the
+settings read-only. Numeric enum forms accepted by the runtime are not supported by this row editor. A stale row
+action after a source change is rejected. Existing absent/null literal values remain absent, while explicitly empty
+literals remain empty when other rows are edited; editing a literal to empty configures an empty string. Other join
+settings and synthetic Test remain separate; this safeguard does not add join-specific undo or review for destructive edits.
+Join Test retains its transient fixtures separately for each settings object during the editor session. Switching owners
+invalidates results and resets trusted-plugin approval, even when settings are identical; returning restores that owner's
+fixtures but requires fresh approval. These inputs are discarded when the editor is disposed. Trusted plugins remain
+in-process and are not sandboxed. Switching tabs preserves the mounted editor's transient state; owner changes follow
+the individual editor's lifecycle. Only **Create flow / Save flow** persists flow/mapping definitions.
 Use Left/Right or Home/End on the workspace tabs to navigate by keyboard.
 
 The shared parsed-data/native XML/supported XSLT trees offer **Find source paths** and **Find target paths** (case-insensitive

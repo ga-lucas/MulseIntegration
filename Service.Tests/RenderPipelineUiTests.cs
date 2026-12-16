@@ -92,6 +92,35 @@ public sealed class RenderPipelineUiTests
     }
 
     [Fact]
+    public async Task PipelinePreview_UsesStableOwnerAcrossReconstructedSettings()
+    {
+        using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
+        var activator = new PreviewActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime, NoJs>()
+            .AddSingleton<Mulse.Ui.Services.IMulseApiClient>(new Mulse.Ui.Services.MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var first = new object();
+            var second = new object();
+            const string stages = "[{\"module\":\"first\",\"settings\":{}}]";
+            await renderer.RenderComponentAsync<RenderPipelineEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+                { ["Owner"] = first, ["Value"] = stages, ["Modules"] = Modules }));
+            var preview = Assert.IsType<XmlMapPreview>(activator.Preview);
+            var sample = typeof(XmlMapPreview).GetField("_sample", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            sample.SetValue(preview, "<First />");
+            await activator.Pipeline!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Owner"] = first }));
+            Assert.Same(preview, activator.Preview);
+            Assert.Equal("<First />", sample.GetValue(preview));
+            await activator.Pipeline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Owner"] = second }));
+            Assert.Equal("", sample.GetValue(preview));
+            await activator.Pipeline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Owner"] = first }));
+            Assert.Equal("<First />", sample.GetValue(preview));
+        });
+    }
+
+    [Fact]
     public async Task VisualSendSelectionUsesSourceNamesExcludesRepliesAndPreservesStagesOnDeliveryChange()
     {
         var settings = new Dictionary<string, string> { ["programJson"] = Source(), ["sendsJson"] = "[]" };
@@ -147,6 +176,18 @@ public sealed class RenderPipelineUiTests
         step.Settings["stagesJson"] = "[{\"module\":\"render-pipeline\",\"settings\":{}}]";
         await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(new("scratch", "run", DateTimeOffset.UtcNow), IntegrationBatch.Empty, step, TestContext.Current.CancellationToken));
         Assert.Single(invoker.Calls);
+    }
+    private sealed class PreviewActivator : IComponentActivator
+    {
+        public RenderPipelineEditor? Pipeline { get; private set; }
+        public XmlMapPreview? Preview { get; private set; }
+        public IComponent CreateInstance(Type type)
+        {
+            var component = (IComponent)Activator.CreateInstance(type)!;
+            if (component is RenderPipelineEditor pipeline) Pipeline = pipeline;
+            if (component is XmlMapPreview preview) Preview = preview;
+            return component;
+        }
     }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {

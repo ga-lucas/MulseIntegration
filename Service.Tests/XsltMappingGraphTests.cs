@@ -114,12 +114,12 @@ public sealed class XsltMappingGraphTests
         var analysis = Analyze("<Out><xsl:for-each select='s:Item'><xsl:if test='s:Enabled'><Row><xsl:for-each select='s:Detail'><Value><xsl:value-of select='s:Value'/></Value></xsl:for-each><Id><xsl:value-of select='@id'/></Id></Row></xsl:if></xsl:for-each></Out>", "/s:In");
         var original = System.Text.Json.JsonSerializer.Serialize(analysis);
         var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
-        var value = Assert.Single(tree.Connections.Where(connection => connection.TargetPath == "/Out/Row/Value"));
+        var value = Assert.Single(tree.Connections, connection => connection.TargetPath == "/Out/Row/Value");
         Assert.Equal(["/{urn:source}In/{urn:source}Item/{urn:source}Detail/{urn:source}Value"], value.SourcePaths);
         Assert.Contains("for-each s:Item", value.Description);
         Assert.Contains("if s:Enabled", value.Description);
         Assert.Contains("for-each s:Detail", value.Description);
-        Assert.Equal(["/{urn:source}In/{urn:source}Item/@id"], Assert.Single(tree.Connections.Where(connection => connection.TargetPath == "/Out/Row/Id")).SourcePaths);
+        Assert.Equal(["/{urn:source}In/{urn:source}Item/@id"], Assert.Single(tree.Connections, connection => connection.TargetPath == "/Out/Row/Id").SourcePaths);
         Assert.All(tree.Connections.Where(connection => connection.Kind is "Condition" or "Repeat context"), connection =>
         {
             Assert.Empty(connection.SourcePaths);
@@ -144,8 +144,8 @@ public sealed class XsltMappingGraphTests
         Assert.Contains("otherwise", branches[1].Description);
         Assert.Contains(root + "/@{https:~1~1example.test~1attr}code", tree.OutputPaths);
         Assert.Contains(root + "/{https:~1~1example.test~1out~0v1}Empty", tree.OutputPaths);
-        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.TargetPath == root + "/@{https:~1~1example.test~1attr}code")).SourcePaths);
-        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.TargetPath == root + "/{https:~1~1example.test~1out~0v1}Empty")).SourcePaths);
+        Assert.Empty(Assert.Single(tree.Connections, connection => connection.TargetPath == root + "/@{https:~1~1example.test~1attr}code").SourcePaths);
+        Assert.Empty(Assert.Single(tree.Connections, connection => connection.TargetPath == root + "/{https:~1~1example.test~1out~0v1}Empty").SourcePaths);
     }
 
     [Fact]
@@ -155,16 +155,16 @@ public sealed class XsltMappingGraphTests
         var repeat = analysis.Fields.Single(field => field.Label == "Repeat source path");
         var values = new Dictionary<string, string> { [repeat.Id] = "s:Other" };
         var changed = XsltTreeMappingProjection.Build(analysis, values);
-        Assert.Equal(["/{urn:source}In/{urn:source}Other/{urn:source}Value"], Assert.Single(changed.Connections.Where(connection => connection.TargetPath == "/Out/Relative")).SourcePaths);
-        Assert.Equal(["/{urn:source}In/{urn:source}Other"], Assert.Single(changed.Connections.Where(connection => connection.TargetPath == "/Out/Self")).SourcePaths);
+        Assert.Equal(["/{urn:source}In/{urn:source}Other/{urn:source}Value"], Assert.Single(changed.Connections, connection => connection.TargetPath == "/Out/Relative").SourcePaths);
+        Assert.Equal(["/{urn:source}In/{urn:source}Other"], Assert.Single(changed.Connections, connection => connection.TargetPath == "/Out/Self").SourcePaths);
         foreach (var invalid in new[] { "//s:Item", "missing:Item", "s:Item[1]" })
         {
             values[repeat.Id] = invalid;
             var unresolved = XsltTreeMappingProjection.Build(analysis, values);
-            var relative = Assert.Single(unresolved.Connections.Where(connection => connection.TargetPath == "/Out/Relative"));
+            var relative = Assert.Single(unresolved.Connections, connection => connection.TargetPath == "/Out/Relative");
             Assert.Empty(relative.SourcePaths);
             Assert.Contains("unresolved draft path/context", relative.Description);
-            Assert.Equal(["/{urn:source}In/{urn:source}Fixed"], Assert.Single(unresolved.Connections.Where(connection => connection.TargetPath == "/Out/Absolute")).SourcePaths);
+            Assert.Equal(["/{urn:source}In/{urn:source}Fixed"], Assert.Single(unresolved.Connections, connection => connection.TargetPath == "/Out/Absolute").SourcePaths);
         }
         Assert.Equal("s:Item", repeat.Value);
         Assert.Equal("s:Item[1]", values[repeat.Id]);

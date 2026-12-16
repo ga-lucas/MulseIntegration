@@ -384,6 +384,177 @@ public sealed class FlowWorkspaceRenderingTests
         }
     }
 
+    [Theory]
+    [InlineData("joinKeysJson", "{")]
+    [InlineData("joinKeysJson", "")]
+    [InlineData("mappingJson", "  ")]
+    [InlineData("joinKeysJson", "[null]")]
+    [InlineData("joinKeysJson", "[{\"leftPath\":\"a\",\"LeftPath\":\"b\"}]")]
+    [InlineData("joinKeysJson", "[{\"leftPath\":null}]")]
+    [InlineData("mappingJson", "null")]
+    [InlineData("mappingJson", "[null]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":null}]")]
+    [InlineData("mappingJson", "[{\"condition\":\"\"}]")]
+    [InlineData("mappingJson", "[{\"sourcePath\":null}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":1}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":\"Left\",\"futureProperty\":42}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":\"Left\",\"transformModule\":\"preserve-me\"}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":\"Transform\",\"transformInputs\":[null]}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":\"Transform\",\"transformInputs\":[{\"sourceKind\":\"Right\",\"extra\":true}]}]")]
+    [InlineData("mappingJson", "[{\"sourceKind\":\"Transform\",\"transformSettings\":{\"x\":\"1\",\"X\":\"2\"}}]")]
+    public async Task Designer_JoinProjectionRejectsUnrepresentableSourceWithoutOverwritingIt(string key, string invalidJson)
+    {
+        using var httpClient = new HttpClient(new WorkspaceHandler(false, false)) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new StaticRenderJsRuntime())
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(httpClient)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            Designer? designer = null;
+            var rendered = await renderer.RenderComponentAsync<DesignerHost>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(DesignerHost.Capture)] = (Action<Designer>)(value => designer = value)
+            }));
+            Assert.NotNull(designer);
+            var nodes = (System.Collections.IList)typeof(Designer).GetField("_nodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!;
+            var join = nodes.Cast<object>().Single(node => node.GetType().GetProperty("ModuleId")!.GetValue(node)?.ToString() == "multi-source-join-map-augment");
+            var settings = (Dictionary<string, string>)join.GetType().GetProperty("Settings")!.GetValue(join)!;
+            settings["joinKeysJson"] = "[]";
+            settings["mappingJson"] = "[]";
+            settings["unrelated"] = "keep";
+            settings[key] = invalidJson;
+            void Invoke(string name, params object?[] args) => typeof(Designer).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(designer, args);
+            Invoke("SelectNode", join);
+            await designer.OnViewChanged(0, 0, 1600, 800);
+            var html = WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("Join keys and field mappings are read-only", html);
+            Assert.Matches("<fieldset[^>]*\\bdisabled\\b[^>]*>\\s*<legend[^>]*>Join keys and field mappings</legend>", html);
+            Invoke("AddJoinKey", join);
+            Invoke("AddJoinMapping", join);
+            Assert.Equal(invalidJson, settings[key]);
+            Assert.Equal("[]", settings[key == "joinKeysJson" ? "mappingJson" : "joinKeysJson"]);
+            Assert.Equal("keep", settings["unrelated"]);
+
+            settings[key] = "[]";
+            await designer.OnViewChanged(0, 0, 1600, 800);
+            Assert.DoesNotContain("Join keys and field mappings are read-only", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            Invoke("AddJoinKey", join);
+            Assert.Contains("leftPath", settings["joinKeysJson"]);
+        });
+    }
+
+    [Fact]
+    public async Task Designer_JoinRejectsStaleRowActionsAfterSourceChanges()
+    {
+        using var httpClient = new HttpClient(new WorkspaceHandler(false, false)) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new StaticRenderJsRuntime())
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(httpClient)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            Designer? designer = null;
+            var rendered = await renderer.RenderComponentAsync<DesignerHost>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(DesignerHost.Capture)] = (Action<Designer>)(value => designer = value)
+            }));
+            Assert.NotNull(designer);
+            var nodes = (System.Collections.IList)typeof(Designer).GetField("_nodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!;
+            var join = nodes.Cast<object>().Single(node => node.GetType().GetProperty("ModuleId")!.GetValue(node)?.ToString() == "multi-source-join-map-augment");
+            var settings = (Dictionary<string, string>)join.GetType().GetProperty("Settings")!.GetValue(join)!;
+            settings["joinKeysJson"] = "[{\"leftPath\":\"old\",\"rightPath\":\"id\"}]";
+            settings["mappingJson"] = "[]";
+            object? Invoke(string name, params object?[] args) => typeof(Designer).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(designer, args);
+            Invoke("SelectNode", join);
+            await designer.OnViewChanged(0, 0, 1600, 800);
+            var state = Invoke("EnsureJoinEditor", join)!;
+            var row = ((System.Collections.IList)state.GetType().GetProperty("Keys")!.GetValue(state)!)[0]!;
+            const string newer = "[{\"leftPath\":\"new\",\"rightPath\":\"id\"}]";
+            settings["joinKeysJson"] = newer;
+            Invoke("SetJoinKeyPath", join, row, true, "stale");
+            await designer.OnViewChanged(0, 0, 1600, 800);
+            Assert.Equal(newer, settings["joinKeysJson"]);
+            Assert.Contains("The join definition changed; select the row again", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+        });
+    }
+
+    [Fact]
+    public async Task Designer_JoinSupportedEditRetainsOtherMappingsAndRunsOnBackend()
+    {
+        using var httpClient = new HttpClient(new WorkspaceHandler(false, false)) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new StaticRenderJsRuntime())
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(httpClient)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            Designer? designer = null;
+            await renderer.RenderComponentAsync<DesignerHost>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(DesignerHost.Capture)] = (Action<Designer>)(value => designer = value)
+            }));
+            Assert.NotNull(designer);
+            var nodes = (System.Collections.IList)typeof(Designer).GetField("_nodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!;
+            var join = nodes.Cast<object>().Single(node => node.GetType().GetProperty("ModuleId")!.GetValue(node)?.ToString() == "multi-source-join-map-augment");
+            var settings = (Dictionary<string, string>)join.GetType().GetProperty("Settings")!.GetValue(join)!;
+            settings["joinKeysJson"] = "[{\"leftPath\":\"id\",\"rightPath\":\"id\"}]";
+            settings["mappingJson"] = """
+                [{"sourceKind":"left","sourcePath":"name","targetField":"old"},
+                 {"sourceKind":"Literal","targetField":"literal","literalValue":"  \"kept\"  "},
+                 {"sourceKind":"Literal","targetField":"empty","literalValue":""},
+                 {"sourceKind":"Literal","targetField":"absent"},
+                 {"sourceKind":"Transform","condition":"WhenUnmatched","transformInputs":[{"sourceKind":"literal","literalValue":""},{"sourceKind":"Literal"}]}]
+                """;
+            settings["unrelated"] = "keep";
+            object? Invoke(string name, params object?[] args) => typeof(Designer).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(designer, args);
+            Invoke("SelectNode", join);
+            await designer.OnViewChanged(0, 0, 1600, 800);
+            var state = Invoke("EnsureJoinEditor", join)!;
+            var rows = (System.Collections.IList)state.GetType().GetProperty("Mappings")!.GetValue(state)!;
+            var field = Enum.Parse(typeof(Designer).GetNestedType("JoinMappingField", System.Reflection.BindingFlags.NonPublic)!, "TargetField");
+            Invoke("SetJoinMappingField", join, rows[0], field, "name");
+            using var map = System.Text.Json.JsonDocument.Parse(settings["mappingJson"]);
+            Assert.Equal("name", map.RootElement[0].GetProperty("targetField").GetString());
+            Assert.Equal("Left", map.RootElement[0].GetProperty("sourceKind").GetString());
+            Assert.Equal("  \"kept\"  ", map.RootElement[1].GetProperty("literalValue").GetString());
+            Assert.Equal("", map.RootElement[2].GetProperty("literalValue").GetString());
+            Assert.False(map.RootElement[3].TryGetProperty("literalValue", out _));
+            var inputs = map.RootElement[4].GetProperty("transformInputs");
+            Assert.Equal("Literal", inputs[0].GetProperty("sourceKind").GetString());
+            Assert.Equal("", inputs[0].GetProperty("literalValue").GetString());
+            Assert.False(inputs[1].TryGetProperty("literalValue", out _));
+            Assert.Equal("keep", settings["unrelated"]);
+
+            var batch = new IntegrationBatch([
+                new("left.json", BinaryData.FromString("{\"id\":1,\"name\":\"Ada\"}"), "application/json", new Dictionary<string, string> { ["sourceId"] = "primary" }),
+                new("right.json", BinaryData.FromString("{\"id\":1}"), "application/json", new Dictionary<string, string> { ["sourceId"] = "reference" })]);
+            var module = new MultiSourceJoinMapAugmentModule(new ModuleInvoker(services));
+            var output = await module.AugmentAsync(new("test", "join", DateTimeOffset.UtcNow), batch,
+                new() { Module = "multi-source-join-map-augment", Settings = new(settings) }, TestContext.Current.CancellationToken);
+            using var result = System.Text.Json.JsonDocument.Parse(Assert.Single(output.Payloads).GetText());
+            Assert.Equal("Ada", result.RootElement.GetProperty("name").GetString());
+            Assert.Equal("kept", result.RootElement.GetProperty("literal").GetString());
+            Assert.Equal("", result.RootElement.GetProperty("empty").GetString());
+            Assert.False(result.RootElement.TryGetProperty("absent", out _));
+
+            var sourceBeforeReopen = settings["mappingJson"];
+            ((System.Collections.IDictionary)typeof(Designer).GetField("_joinEditors", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!).Clear();
+            var reopened = Invoke("EnsureJoinEditor", join)!;
+            Assert.Equal(sourceBeforeReopen, settings["mappingJson"]);
+            var reopenedRows = (System.Collections.IList)reopened.GetType().GetProperty("Mappings")!.GetValue(reopened)!;
+            var transform = reopenedRows[4]!;
+            var reopenedInputs = (System.Collections.IList)transform.GetType().GetProperty("TransformInputs")!.GetValue(transform)!;
+            var literalField = Enum.Parse(typeof(Designer).GetNestedType("JoinMappingField", System.Reflection.BindingFlags.NonPublic)!, "LiteralValue");
+            Invoke("SetTransformInputField", join, transform, reopenedInputs[1], literalField, "");
+            using var afterEdit = System.Text.Json.JsonDocument.Parse(settings["mappingJson"]);
+            Assert.Equal("", afterEdit.RootElement[4].GetProperty("transformInputs")[1].GetProperty("literalValue").GetString());
+        });
+    }
+
     [Fact]
     public async Task Designer_GraphEditingAndTriggerGuidanceSurviveRenders()
     {

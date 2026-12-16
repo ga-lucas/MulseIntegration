@@ -51,11 +51,13 @@
         _module = Module;
         _mappingJson = json;
         _revision++;
+        _busy = false;
         _xslt = _error = null;
     }
     private async Task ShowXsltAsync()
     {
         _view = XmlMapView.Source;
+        _revision++;
         _busy = true;
         _xslt = _error = null;
         var json = Settings.GetValueOrDefault("mappingJson", "");
@@ -73,9 +75,9 @@
         {
             if (IsCurrent()) _error = "Unable to generate XSLT; the original map is unchanged: " + exception.Message;
         }
-        finally { _busy = false; }
+        finally { if (IsCurrent()) _busy = false; }
     }
-    public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
+    public void Dispose() { _revision++; _busy = false; _lifetime.Cancel(); _lifetime.Dispose(); }
     public static bool OwnsSetting(string module, string key) => module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase)
         ? key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
         : module.Equals("xslt-render", StringComparison.OrdinalIgnoreCase) && key is "xsltPath" or "xsltText" or "parametersJson" or "outputExtension";

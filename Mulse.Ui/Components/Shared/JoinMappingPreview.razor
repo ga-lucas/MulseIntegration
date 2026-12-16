@@ -5,7 +5,7 @@
 @implements IDisposable
 
 <section aria-label="Synthetic join mapping test">
-    <p class="field-hint">The preview orchestrator runs only the configured join backend against transient JSON fixtures, not flow fetches, parse nodes, other augments, renderers, deliveries or schedules. Fixtures and mapping settings are not saved.</p>
+    <p class="field-hint">The preview orchestrator runs only the configured join backend against transient JSON fixtures, not flow fetches, parse nodes, other augments, renderers, deliveries or schedules. Fixtures and mapping settings are not saved. Fixtures are retained per settings owner during this editor session; plugin approval is reset on owner or settings changes.</p>
     @if (UsesTransformPlugins)
     {
         <p class="warning-panel">This join mapping includes trusted transform code. It is not sandboxed during preview and may perform arbitrary I/O.</p>
@@ -72,11 +72,26 @@
     [Parameter] public string LeftSourceId { get; set; } = "";
     [Parameter] public string RightSourceId { get; set; } = "";
     private string? _settingsSignature;
+    private Dictionary<string, string>? _ownerSettings;
+    private readonly Dictionary<Dictionary<string, string>, Fixture> _ownerFixtures = new(ReferenceEqualityComparer.Instance);
+    private sealed record Fixture(string Left, string Right, string LeftSourceId, string Expected);
 
     protected override void OnParametersSet()
     {
         var signature = JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
-        if (_settingsSignature == signature) return;
+        var ownerChanged = !ReferenceEquals(_ownerSettings, Settings);
+        if (!ownerChanged && _settingsSignature == signature) return;
+        if (ownerChanged)
+        {
+            if (_ownerSettings is not null)
+                _ownerFixtures[_ownerSettings] = new(_leftSample, _rightSample, _leftFixtureSourceId, _expected);
+            var fixture = _ownerFixtures.GetValueOrDefault(Settings);
+            _leftSample = fixture?.Left ?? "";
+            _rightSample = fixture?.Right ?? "";
+            _leftFixtureSourceId = fixture?.LeftSourceId ?? "";
+            _expected = fixture?.Expected ?? "";
+            _ownerSettings = Settings;
+        }
         _settingsSignature = signature;
         _allowTrustedPlugins = false;
         Invalidate();
@@ -143,5 +158,12 @@
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
+    public void Dispose()
+    {
+        _revision++;
+        _ownerFixtures.Clear();
+        _leftSample = _rightSample = _leftFixtureSourceId = _expected = "";
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
 }

@@ -113,8 +113,10 @@ public sealed class MappingRuntimeBackendParityTests
             TestContext.Current.CancellationToken);
 
         AssertRuntimePayloadMatchesWorkspacePreview(Assert.Single(runtime.Payloads), preview.OutputXml, source, "xml-mapping-render");
-        Assert.Equal(new[] { "xslt-render", "xml-mapping-render" }, preview.Stages!.Select(stage => stage.Renderer));
-        Assert.Equal(preview.OutputXml, preview.Stages[^1].OutputXml);
+        var previewStages = preview.Stages;
+        Assert.NotNull(previewStages);
+        Assert.Equal(new[] { "xslt-render", "xml-mapping-render" }, previewStages.Select(stage => stage.Renderer));
+        Assert.Equal(preview.OutputXml, previewStages[^1].OutputXml);
         Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XElement.Parse("<Final><Text>id:42</Text></Final>"), System.Xml.Linq.XElement.Parse(preview.OutputXml)));
     }
 
@@ -146,8 +148,10 @@ public sealed class MappingRuntimeBackendParityTests
             TestContext.Current.CancellationToken);
 
         AssertBatchParity(runtime, preview.Outputs);
-        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, preview.Diagnostics.Calls!.Select(call => call.Module));
-        Assert.Equal(new[] { 2, 1 }, preview.Diagnostics.Calls.Select(call => call.InputCount));
+        var calls = preview.Diagnostics.Calls;
+        Assert.NotNull(calls);
+        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, calls.Select(call => call.Module));
+        Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
         Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XElement.Parse("<Result><BillingId>42</BillingId><IndexCount>2</IndexCount></Result>"), System.Xml.Linq.XElement.Parse(Assert.Single(preview.Outputs).Content)));
     }
 

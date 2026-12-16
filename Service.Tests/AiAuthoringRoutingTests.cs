@@ -73,8 +73,10 @@ public sealed class AiAuthoringRoutingTests
         Assert.Equal("FirstMatch", output.Routing!.Mode);
         Assert.Equal("Quarantine", output.Routing.Unmatched);
         Assert.Equal(0, output.Routing.DefaultRouteIndex);
-        Assert.Equal(new[] { "default", "first", "added" }, output.Deliveries!.Select(route => route.Render!.Name));
-        Assert.All(output.Deliveries, route => Assert.Null(route.Slot));
+        var deliveries = output.Deliveries;
+        Assert.NotNull(deliveries);
+        Assert.Equal(new[] { "default", "first", "added" }, deliveries.Select(route => route.Render!.Name));
+        Assert.All(deliveries, route => Assert.Null(route.Slot));
         Assert.Null(output.Routing.DefaultRouteSlot);
     }
 

@@ -6,6 +6,7 @@
 @implements IDisposable
 
 <CascadingValue Value="Inputs" IsFixed="true">
+@{ var discoveryOwner = Settings; var discoverySnapshot = _currentSnapshot; var discoveryScope = CurrentScopeOwner; var discoverySourceHints = _sourceHints; var discoveryTargetHints = TargetHints; }
 <section class="parsed-map" aria-label="Parsed-data mapping editor">
     <div class="action-row">
         <h3>Map parsed data</h3>
@@ -58,7 +59,7 @@
                     <option value="Auto">JSON / XML (auto)</option><option value="Json">JSON</option><option value="Xml">XML</option><option value="Text">Text</option>
                 </select>
             </label>
-            <label>Record path <input class="mapping-input" value='@InputText(_map, "record", _map.RecordPath)' @oninput='e => UpdateInput(_map, "record", "Parsed-data record path", e.Value?.ToString())' @onchange='e => CommitInput(_map, "record", e.Value?.ToString(), text => _map.RecordPath = text)' placeholder="Root, or /Orders/Order" /></label>
+            <label>Record path <input class="mapping-input" value='@InputText(_map, "record", _map.RecordPath)' @oninput='e => UpdateInput(_map, "record", "Parsed-data record path", e.Value?.ToString())' @onchange='e => CommitInput(_map, "record", e.Value?.ToString(), SetRecordPath)' placeholder="Root, or /Orders/Order" /></label>
             <HelpTooltip Label="Record selection">The selected array is mapped once per item. An object, scalar or null is one record; an empty array produces []. For XML use the discovered root/element path; repeated sibling elements become arrays. Object and Repeating array mappings have child templates with paths relative to their selected object/item. Root means the original selected record, and Parent means its containing template input. Other sources pass through unchanged.</HelpTooltip>
         </div>
         <nav class="mapping-scope" aria-label="Mapping scope">
@@ -72,7 +73,7 @@
             <label>New target path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
             <button type="button" class="secondary-button" @onclick="AddOutput">Add target path</button>
         </div>
-        <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="CurrentOutputFields" Fields="CurrentFields"
+        <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="VisibleOutputFields" Fields="CurrentFields"
                            SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" Disabled="@(_busy || _loadFailed)"
                            InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
                            Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
@@ -93,7 +94,7 @@
                             {
                                 <button class="secondary-button" aria-label="@($"Remove input {Display(path)}")" @onclick='() => RequestChange($"Remove input hint {Display(path)}? Existing mappings remain; it may still be projected from a parent scope.", () => { CurrentInputFields.RemoveAll(value => value == path); Persist(); })'>Remove field</button>
                             }
-                            else { <span>Derived from parent hint</span> }
+                            else { <span>Sample or parent hint (not saved here)</span> }
                         </li>
                     }
                 </ul>
@@ -182,14 +183,16 @@
                 <p>Click an output to assign the selected mapping, or drag a connection onto it. You can also drag an output onto a connection.</p>
                 <div class="action-row"><input aria-label="New output field" class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Column name or /field/path" /><button class="secondary-button" @onclick="AddOutput">Add output</button></div>
                 <ul class="field-tree">
-                    @foreach (var path in CurrentOutputFields.Concat(CurrentFields.Select(field => field.TargetPath)).Where(path => path.Length > 0).Distinct(StringComparer.Ordinal))
+                    @foreach (var path in VisibleOutputFields.Concat(CurrentFields.Select(field => field.TargetPath)).Where(path => path.Length > 0).Distinct(StringComparer.Ordinal))
                     {
-                        <li><button class="field-node" draggable="true" aria-pressed="@(_selectedOutput == path)" @onclick="() => AssignOutput(path)" @ondragstart="() => BeginOutputDrag(path)" @ondragend="ClearDrag" @ondragover:preventDefault @ondrop="() => DropOnOutput(path)" @ondrop:stopPropagation>@path</button></li>
+                        <li><button class="field-node" draggable="true" aria-pressed="@(_selectedOutput == path)" @onclick="() => AssignOutput(path)" @ondragstart="() => BeginOutputDrag(path)" @ondragend="ClearDrag" @ondragover:preventDefault @ondrop="() => DropOnOutput(path)" @ondrop:stopPropagation>@path</button>@if (!CurrentOutputFields.Contains(path, StringComparer.Ordinal) && TargetHints.Contains(path, StringComparer.Ordinal)) { <span> Sample hint (not saved)</span> }</li>
                     }
                 </ul>
                 <details><summary>Discover from target sample</summary>
-                    <textarea aria-label="Target structured sample" class="mapping-input" rows="6" @bind="_targetSample"></textarea>
+                    <textarea aria-label="Target structured sample" class="mapping-input" rows="6" @bind="_targetSample" @bind:after="InvalidateTargetSample"></textarea>
                     <button class="secondary-button" @onclick="InspectTargetAsync">Discover output fields</button>
+                    <button type="button" class="secondary-button" disabled="@(!TargetHints.Except(CurrentOutputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(false, discoveryOwner, discoverySnapshot, discoveryScope, discoveryTargetHints)">Add discovered target paths to this scope</button>
+                    <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. These remain path hints, not validation rules.</p>
                 </details>
             </section>
         </div>
@@ -197,7 +200,7 @@
         </div>
         <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
             <h4>Sample / parsed data and preview</h4>
-            <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically.</p>
+            <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically. Sample inputs and expected output are cleared when the map owner changes.</p>
             <p class="warning-panel">Sample parsers and mapping transforms, including built-in modules, run as trusted plugin code in the service process, not in a sandbox or contained worker. They may access resources available to the service. Only allow code you trust; use non-sensitive test data. Config/secret references are not resolved here.</p>
             <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="TrustedPluginsChanged" /> I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview</label>
             <div class="map-options">
@@ -218,6 +221,8 @@
             <InputFile OnChange="ReadFileAsync" aria-label="Mapping sample file" />
             <textarea class="mapping-input" aria-label="Mapping sample data" rows="7" @bind="_sample" @bind:after="ClearBinary" placeholder="Paste sample or parsed data"></textarea>
             <button class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
+            <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
+            <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. Discovered paths remain hints, not validation rules.</p>
             @if (_samples.Count > 1)
             {
                 <label>Parsed sample payload <select class="selector" value="@_sampleIndex" @onchange="SelectSample">
@@ -305,7 +310,9 @@
     private bool? _previewMatches;
     private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "", _expected = "";
     private IReadOnlyList<string> _samples = [];
-    private int _sampleIndex, _revision;
+    private IReadOnlyList<string> _sourceHints = [];
+    private readonly Dictionary<object, IReadOnlyList<string>> _targetHints = new(ReferenceEqualityComparer.Instance);
+    private int _sampleIndex, _revision, _operationRevision;
     private bool _busy, _loadFailed, _showDetails, _allowTrustedPlugins;
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
@@ -313,11 +320,13 @@
     private IReadOnlyList<string> VisibleInputFields => ScopeInputFields();
     private List<string> CurrentOutputFields => _scopes.Count == 0 ? _map.OutputFields : _scopes[^1].OutputFields;
     private object CurrentScopeOwner => _scopes.Count == 0 ? _map : _scopes[^1];
+    private IReadOnlyList<string> TargetHints => _targetHints.GetValueOrDefault(CurrentScopeOwner) ?? [];
+    private IReadOnlyList<string> VisibleOutputFields => CurrentOutputFields.Concat(TargetHints).Distinct(StringComparer.Ordinal).ToArray();
     private string ScopeLabel => "Root record" + string.Concat(_scopes.Select(template => " > " + template.TargetPath + (template.Kind == "Array" ? " [each item]" : "")));
     private static readonly string[] ConditionOperators = ["Exists", "Missing", "IsNull", "IsNotNull", "Equals", "NotEquals", "GreaterThan", "GreaterOrEqual", "LessThan", "LessOrEqual", "Contains", "StartsWith", "EndsWith"];
     private string Format => Settings.GetValueOrDefault("inputFormat", "Auto");
 
-    public void Dispose() { _revision++; if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
+    public void Dispose() { _revision++; _operationRevision++; _busy = false; if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
 
     protected override void OnParametersSet()
     {
@@ -325,6 +334,8 @@
         var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
         if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
         _revision++;
+        _operationRevision++;
+        _busy = false;
         if (!_restoring)
         {
             _undo.Clear();
@@ -334,7 +345,7 @@
         {
             InvalidateSample();
             _allowTrustedPlugins = false;
-            _sample = _targetSample = "";
+            _sample = _targetSample = _expected = "";
             _binary = _fileName = _sampleContentType = null;
             _sampleMode = "Parsed";
             _sampleSource = Settings.GetValueOrDefault("sourceId", "");
@@ -347,15 +358,20 @@
         _loaded = json;
         CancelChange();
         _scopes.Clear();
+        _targetHints.Clear();
         ClearSelection();
         _preview = null;
         try
         {
+            if (json.Length > 262_144) throw new JsonException("Mapping exceeds 262144 characters.");
+            using var document = JsonDocument.Parse(json);
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Mapping");
             var map = JsonSerializer.Deserialize<ParsedDataMapViewModel>(json, Options) ?? throw new JsonException("Mapping must be an object.");
             var count = 0;
             if (map.Version != 1 || map.RecordPath is null || !ValidPaths(map.InputFields) || !ValidPaths(map.OutputFields)
                 || !ValidFields(map.Fields, 1, ref count))
                 throw new JsonException("Unsupported or invalid mapping document (maximum 256 mappings, 8 template levels, 32 conditions and 16 chain steps).");
+            if (!ownerChanged && map.RecordPath != _map.RecordPath) InvalidateSample();
             _map = map;
             _scopes.Clear();
             ClearSelection();
@@ -363,7 +379,7 @@
             _error = null;
             _preview = null;
         }
-        catch (JsonException ex) { _loadFailed = true; _error = $"Unable to load mapping: {ex.Message}"; }
+        catch (JsonException ex) { InvalidateSample(); _loadFailed = true; _error = $"Unable to load mapping: {ex.Message}"; }
     }
 
     private static bool ValidPaths(List<string>? paths) => paths is not null && paths.Count <= 256 && paths.All(path => path is not null);
@@ -398,10 +414,11 @@
     private void LeaveScope() { _revision++; CancelChange(); if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
     private IReadOnlyList<string> ScopeInputFields()
     {
-        IReadOnlyList<string> current = _map.InputFields, parent = _map.InputFields;
+        IReadOnlyList<string> root = _map.InputFields.Concat(_sourceHints).Distinct(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<string> current = root, parent = root;
         foreach (var field in _scopes)
         {
-            var source = field.SourceScope switch { "Root" => _map.InputFields, "Parent" => parent, _ => current };
+            var source = field.SourceScope switch { "Root" => root, "Parent" => parent, _ => current };
             var projected = source.Where(path => field.SourcePath.Length == 0 || path.StartsWith(field.SourcePath + "/", StringComparison.Ordinal) || path == field.SourcePath)
                 .Select(path => path[field.SourcePath.Length..]);
             if (field.Kind == "Array")
@@ -490,6 +507,30 @@
         CurrentOutputFields.Add(PathFor(text)); Inputs.Remove(InputKey(owner, "new-output")); _error = null; Persist();
     }
     private bool CanAdd(int count) { if (count < 256) return true; _error = "Each mapping list supports at most 256 fields."; return false; }
+    private void AddDiscoveredPaths(bool source, Dictionary<string, string> owner, MappingSnapshot snapshot, object scope, IReadOnlyList<string> hints)
+    {
+        if (_busy || _loadFailed || !ReferenceEquals(owner, Settings) || !ReferenceEquals(_loadedOwner, Settings)
+            || snapshot != _currentSnapshot || Snapshot() != snapshot || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(hints, source ? _sourceHints : TargetHints))
+        {
+            _error = "The map, scope or discovery results changed; review the discovered paths before adding them.";
+            return;
+        }
+        var paths = source ? _map.InputFields : CurrentOutputFields;
+        var additions = hints.Except(paths, StringComparer.Ordinal).Distinct(StringComparer.Ordinal).ToArray();
+        if (additions.Length == 0) { _error = "No new discovered paths are available for this scope."; return; }
+        if (paths.Count + additions.Length > 256) { _error = "Each mapping list supports at most 256 fields; remove paths before adding these hints."; return; }
+        paths.AddRange(additions);
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        {
+            paths.RemoveRange(paths.Count - additions.Length, additions.Length);
+            _error = "Adding these paths would exceed the 262144-character mapping limit.";
+            return;
+        }
+        _error = null;
+        Persist();
+        _notice = $"Added {additions.Length} discovered {(source ? "source" : "target")} path(s) to the draft. Save the flow to persist; paths are hints, not validation rules.";
+    }
     private static int CountFields(List<ParsedDataFieldViewModel> fields) => fields.Sum(field => 1 + CountFields(field.Fields));
     private bool CanAddMapping() => CanAdd(CountFields(_map.Fields));
     private void Connect()
@@ -640,7 +681,9 @@
     }
     private void SourceChanged(ChangeEventArgs args) { Settings["sourceId"] = args.Value?.ToString() ?? ""; _sampleSource = Settings["sourceId"]; InvalidateSample(); }
     private void FormatChanged(ChangeEventArgs args) { Settings["inputFormat"] = args.Value?.ToString() ?? "Auto"; InvalidateSample(); }
-    private void InvalidateSample() { _revision++; _parsed = _preview = null; _previewMatches = null; _samples = []; _notice = null; }
+    private void SetRecordPath(string value) { if (_map.RecordPath != value) { _map.RecordPath = value; InvalidateSample(); } }
+    private void InvalidateSample() { _revision++; _parsed = _preview = null; _previewMatches = null; _samples = []; _sourceHints = []; _notice = null; }
+    private void InvalidateTargetSample() { _revision++; _targetHints.Remove(CurrentScopeOwner); }
     private void TrustedPluginsChanged() { _revision++; _preview = null; _previewMatches = null; _error = null; }
     private void ClearBinary() { _binary = _fileName = _sampleContentType = null; InvalidateSample(); }
     private void ExpectedChanged(ChangeEventArgs args) { _expected = args.Value?.ToString() ?? string.Empty; _preview = null; _previewMatches = null; _revision++; }
@@ -673,6 +716,7 @@
     private async Task ReadMappingFileAsync(InputFileChangeEventArgs args)
     {
         if (HasRawDraft) { _error = "Apply or discard the unapplied mapping JSON before loading a file."; return; }
+        var operation = ++_operationRevision;
         _busy = true; _error = null;
         var revision = _revision;
         var inputRevision = Inputs.Revision;
@@ -683,19 +727,23 @@
             await using var stream = args.File.OpenReadStream(1_048_576);
             using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), false);
             var text = (await reader.ReadToEndAsync()).TrimStart('\uFEFF');
-            if (revision != _revision || inputRevision != Inputs.Revision || !ReferenceEquals(owner, _rawOwner) || snapshot != Snapshot())
-            { _notice = "The map or unapplied inputs changed while the file was loading. The file was not applied; load it again."; return; }
+            if (operation != _operationRevision || revision != _revision || inputRevision != Inputs.Revision || !ReferenceEquals(owner, _rawOwner) || snapshot != Snapshot())
+            {
+                if (operation == _operationRevision && ReferenceEquals(owner, _rawOwner)) _notice = "The map or unapplied inputs changed while the file was loading. The file was not applied; load it again.";
+                return;
+            }
             if (text.Length > 262_144) throw new InvalidOperationException("Mapping JSON must be at most 262144 characters.");
             RequestJsonChange(new ChangeEventArgs { Value = text });
             _view = MapView.Json;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Text.DecoderFallbackException)
-        { if (revision == _revision && ReferenceEquals(owner, _rawOwner)) _error = $"Unable to load mapping JSON: {ex.Message}"; }
-        finally { _busy = false; }
+        { if (operation == _operationRevision && revision == _revision && ReferenceEquals(owner, _rawOwner)) _error = $"Unable to load mapping JSON: {ex.Message}"; }
+        finally { if (operation == _operationRevision) _busy = false; }
     }
 
     private async Task ReadFileAsync(InputFileChangeEventArgs args)
     {
+        var operation = ++_operationRevision;
         _busy = true;
         _error = null;
         _binary = null;
@@ -709,17 +757,18 @@
             await using var stream = args.File.OpenReadStream(_sampleMode == "Source" ? 10 * 1024 * 1024 : 1_000_000);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
-            if (revision != _revision) return;
+            if (operation != _operationRevision || revision != _revision) return;
             if (_sampleMode == "Source") { _binary = Convert.ToBase64String(buffer.ToArray()); _sample = ""; }
             else { _sample = new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray()).TrimStart('\uFEFF'); _binary = null; }
             await InspectAsync();
         }
-        catch (Exception ex) { if (revision == _revision) _error = $"Unable to read mapping sample: {ex.Message}"; }
-        finally { _busy = false; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to read mapping sample: {ex.Message}"; }
+        finally { if (operation == _operationRevision) _busy = false; }
     }
 
     private async Task InspectAsync()
     {
+        var operation = ++_operationRevision;
         _busy = true; _error = _notice = null; InvalidateSample();
         var revision = _revision;
         var signature = JsonSerializer.Serialize(new { Settings, Sources });
@@ -729,39 +778,39 @@
             if (_sampleMode == "Source" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
             var inspection = await ApiClient.InspectParsedDataAsync(new(_sample, Format, _map.RecordPath, source?.Module,
                 source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType, _allowTrustedPlugins), default);
-            if (revision != _revision) return;
+            if (operation != _operationRevision || revision != _revision) return;
             if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; return; }
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined manual and discovered inputs exceed 256 paths. Remove unused fields or use a smaller sample.");
-            _map.InputFields = fields;
+            _sourceHints = inspection.Fields.ToArray();
             _parsed = inspection.ParsedData;
             _samples = inspection.Samples ?? [inspection.ParsedData]; _sampleIndex = 0;
-            _notice = $"Discovered {inspection.Fields.Count} paths across {inspection.RecordCount} sample record(s). Sample values are not saved with the flow.";
-            Persist();
+            _notice = $"Discovered {inspection.Fields.Count} transient paths across {inspection.RecordCount} sample record(s). Hints and sample values are not saved with the flow.";
         }
-        catch (Exception ex) { if (revision == _revision) _error = $"Unable to discover input fields: {ex.Message}"; }
-        finally { _busy = false; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to discover input fields: {ex.Message}"; }
+        finally { if (operation == _operationRevision) _busy = false; }
     }
     private async Task InspectTargetAsync()
     {
+        var operation = ++_operationRevision;
         _busy = true; _error = null;
         var revision = _revision;
         var sample = _targetSample;
         try
         {
             var result = await ApiClient.InspectParsedDataAsync(new(sample), default);
-            if (revision != _revision || sample != _targetSample) return;
-            var fields = CurrentOutputFields.Concat(result.Fields.Where(path => path.Length > 0)).Distinct(StringComparer.Ordinal).ToList();
-            if (fields.Count > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
-            CurrentOutputFields.Clear(); CurrentOutputFields.AddRange(fields);
-            Persist();
+            if (operation != _operationRevision || revision != _revision || sample != _targetSample) return;
+            var hints = result.Fields.Where(path => path.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+            if (CurrentOutputFields.Concat(hints).Distinct(StringComparer.Ordinal).Count() > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
+            _targetHints[CurrentScopeOwner] = hints;
         }
-        catch (Exception ex) { if (revision == _revision && sample == _targetSample) _error = $"Unable to discover output fields: {ex.Message}"; }
-        finally { _busy = false; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision && sample == _targetSample) _error = $"Unable to discover output fields: {ex.Message}"; }
+        finally { if (operation == _operationRevision) _busy = false; }
     }
     private async Task PreviewAsync()
     {
-        _busy = true; _error = null; _preview = null;
+        var operation = ++_operationRevision;
+        _busy = true; _error = null; _preview = null; _previewMatches = null;
         var revision = _revision;
         var mapping = Settings.GetValueOrDefault("mappingJson", "{}");
         var sample = _parsed;
@@ -769,13 +818,13 @@
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
             var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected, _allowTrustedPlugins), default);
-            if (revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed)
+            if (operation == _operationRevision && revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed)
             {
                 _preview = result.OutputJson;
                 _previewMatches = result.MatchesExpected;
             }
         }
-        catch (Exception ex) { if (revision == _revision) _error = $"Unable to preview mapping: {ex.Message}"; }
-        finally { _busy = false; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to preview mapping: {ex.Message}"; }
+        finally { if (operation == _operationRevision) _busy = false; }
     }
 }

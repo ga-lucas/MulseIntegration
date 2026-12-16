@@ -120,7 +120,10 @@ public sealed class XmlMapWorkspaceComparisonTests
     [InlineData("application/xhtml+xml; charset=utf-8", "HTML")]
     [InlineData("application/example+xml", "XML")]
     [InlineData("application/octet-stream", "Unknown")]
-    public void ContentTypeClassificationRecognizesHtmlBeforeGenericXml(string contentType, string expectedFormat)
+    [InlineData(null, "Unknown")]
+    [InlineData("", "Unknown")]
+    [InlineData("not a media type", "Unknown")]
+    public void ContentTypeClassificationRecognizesHtmlBeforeGenericXml(string? contentType, string expectedFormat)
     {
         Assert.Equal(expectedFormat, MappingOutputComparison.FormatFromContentType(contentType));
     }

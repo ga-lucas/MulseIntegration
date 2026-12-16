@@ -138,8 +138,10 @@ public sealed class MappingRuntimePreviewApiTests
         var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
 
         Assert.NotNull(preview);
-        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, preview.Diagnostics.Calls!.Select(call => call.Module));
-        Assert.Equal(new[] { 2, 1 }, preview.Diagnostics.Calls.Select(call => call.InputCount));
+        var calls = preview.Diagnostics.Calls;
+        Assert.NotNull(calls);
+        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, calls.Select(call => call.Module));
+        Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
         var mapInput = Assert.Single(invoker.MappingInputs!.Payloads);
         Assert.Equal("aggregate.xml", mapInput.Name);
         Assert.Equal("application/xml", mapInput.ContentType);
@@ -227,9 +229,11 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.NotNull(preview);
         Assert.True(preview.MatchesExpected);
         Assert.Equal("PerSelection", preview.Diagnostics.DispatchBatchMode);
-        Assert.Equal(new[] { "A", "B" }, preview.Diagnostics.Calls!.SelectMany(call => call.SelectionValues));
+        var calls = preview.Diagnostics.Calls;
+        Assert.NotNull(calls);
+        Assert.Equal(new[] { "A", "B" }, calls.SelectMany(call => call.SelectionValues));
         Assert.Equal(new[] { "xml-mapping-render", "xslt-render" }, renderInvoker.Modules);
-        Assert.Equal(new[] { 2, 1 }, preview.Diagnostics.Calls.Select(call => call.InputCount));
+        Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
     }
 
     [Fact]

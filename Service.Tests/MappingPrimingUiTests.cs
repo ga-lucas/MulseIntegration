@@ -21,6 +21,8 @@ public sealed class MappingPrimingUiTests
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
         using var primer = new MappingSchemaPrimer();
         Property(primer, "ApiClient").SetValue(primer, new MulseApiClient(http));
+        Property(primer, "Owner").SetValue(primer, new Dictionary<string, string>());
+        Invoke(primer, "OnParametersSet");
         const string source = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"Input\" type=\"xs:string\"/></xs:schema>";
         const string target = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"Output\" type=\"xs:string\"/></xs:schema>";
         Field(primer, "_sourceSchema").SetValue(primer, source);
@@ -37,6 +39,50 @@ public sealed class MappingPrimingUiTests
         Assert.Equal(source, Field(primer, "_sourceSchema").GetValue(primer));
         Assert.Equal(target, Field(primer, "_targetSchema").GetValue(primer));
         Assert.Null(Field(primer, "_error").GetValue(primer));
+        Invoke(primer, "OnParametersSet");
+        Assert.Same(sourceTree, Field(primer, "_sourceTree").GetValue(primer));
+        Assert.Same(targetTree, Field(primer, "_targetTree").GetValue(primer));
+        Assert.Equal(source, Field(primer, "_sourceSchema").GetValue(primer));
+        Assert.Equal(target, Field(primer, "_targetSchema").GetValue(primer));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task XsltSchemaPrimerOwnerSwitch_DiscardsOldHintsAndLateResults(bool source, bool failRequest)
+    {
+        var handler = new DelayedSchemaHandler(failRequest);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var primer = new MappingSchemaPrimer();
+        Property(primer, "ApiClient").SetValue(primer, new MulseApiClient(http));
+        var first = new Dictionary<string, string> { ["xsltText"] = "same" };
+        var second = new Dictionary<string, string>(first);
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        const string schema = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"Input\" type=\"xs:string\"/></xs:schema>";
+        Invoke(primer, "SetSchema", schema, true);
+        Invoke(primer, "SetSchema", schema, false);
+        var pending = (Task)Invoke(primer, "AnalyzeAsync", source)!;
+        await handler.Started.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Invoke(primer, "OnParametersSet");
+        Assert.Equal(schema, Field(primer, "_sourceSchema").GetValue(primer));
+        Property(primer, "Owner").SetValue(primer, second);
+        Invoke(primer, "OnParametersSet");
+        Assert.Equal("", Field(primer, "_sourceSchema").GetValue(primer));
+        Assert.Equal("", Field(primer, "_targetSchema").GetValue(primer));
+        Assert.False((bool)Field(primer, "_busy").GetValue(primer)!);
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        handler.Release.TrySetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(primer, "_sourceTree").GetValue(primer));
+        Assert.Null(Field(primer, "_targetTree").GetValue(primer));
+        Assert.Null(Field(primer, "_sourceSelection").GetValue(primer));
+        Assert.Null(Field(primer, "_targetSelection").GetValue(primer));
+        Assert.Null(Field(primer, "_error").GetValue(primer));
+        Assert.Equal(new Dictionary<string, string> { ["xsltText"] = "same" }, first);
+        Assert.Equal(first, second);
     }
 
     [Fact]
@@ -65,6 +111,52 @@ public sealed class MappingPrimingUiTests
         Assert.Equal("{\"id\":1}", request.Inputs[0].Content);
         Assert.NotNull(Field(preview, "_preview").GetValue(preview));
         Assert.Null(Field(preview, "_error").GetValue(preview));
+    }
+
+    [Fact]
+    public async Task JoinPreviewOwnerSwitch_IsolatesFixturesApprovalAndLateResults()
+    {
+        var handler = new PrimingHandler { PauseRuntime = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new JoinMappingPreview();
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        var first = new Dictionary<string, string> { ["mappingJson"] = "[{\"sourceKind\":\"Transform\"}]" };
+        var second = new Dictionary<string, string>(first);
+        Property(preview, "Settings").SetValue(preview, first);
+        Property(preview, "LeftSourceId").SetValue(preview, "left");
+        Property(preview, "RightSourceId").SetValue(preview, "right");
+        Invoke(preview, "OnParametersSet");
+        Field(preview, "_leftSample").SetValue(preview, "{\"first\":1}");
+        Field(preview, "_rightSample").SetValue(preview, "{\"first\":2}");
+        Field(preview, "_expected").SetValue(preview, "[\"{}\"]");
+        Field(preview, "_allowTrustedPlugins").SetValue(preview, true);
+        var pending = (Task)Invoke(preview, "PreviewAsync")!;
+        await handler.RuntimeEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Invoke(preview, "OnParametersSet");
+        Assert.True((bool)Field(preview, "_allowTrustedPlugins").GetValue(preview)!);
+        Property(preview, "Settings").SetValue(preview, second);
+        Invoke(preview, "OnParametersSet");
+        Assert.False((bool)Field(preview, "_allowTrustedPlugins").GetValue(preview)!);
+        Assert.Equal("", Field(preview, "_leftSample").GetValue(preview));
+        Assert.Equal("", Field(preview, "_rightSample").GetValue(preview));
+        Assert.Equal("", Field(preview, "_expected").GetValue(preview));
+        Field(preview, "_leftSample").SetValue(preview, "{\"second\":1}");
+        Property(preview, "Settings").SetValue(preview, first);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal("{\"first\":1}", Field(preview, "_leftSample").GetValue(preview));
+        Assert.Equal("{\"first\":2}", Field(preview, "_rightSample").GetValue(preview));
+        Assert.Equal("[\"{}\"]", Field(preview, "_expected").GetValue(preview));
+        Assert.False((bool)Field(preview, "_allowTrustedPlugins").GetValue(preview)!);
+        handler.PauseRuntime.SetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(preview, "_preview").GetValue(preview));
+        await ((Task)Invoke(preview, "PreviewAsync")!).WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("Explicitly allow trusted transform plugins", Assert.IsType<string>(Field(preview, "_error").GetValue(preview)));
+        Property(preview, "Settings").SetValue(preview, second);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal("{\"second\":1}", Field(preview, "_leftSample").GetValue(preview));
+        Assert.False((bool)Field(preview, "_allowTrustedPlugins").GetValue(preview)!);
+        Assert.Equal(first, second);
     }
 
     [Fact]
@@ -107,14 +199,38 @@ public sealed class MappingPrimingUiTests
     }
 
     [Fact]
+    public async Task XmlPreviewOwnerSwitch_DiscardsLateFixtureFile()
+    {
+        using var preview = new XmlMapPreview();
+        var first = new Dictionary<string, string>();
+        var second = new Dictionary<string, string>();
+        Property(preview, "Settings").SetValue(preview, first);
+        Property(preview, "Module").SetValue(preview, "xml-mapping-render");
+        Invoke(preview, "OnParametersSet");
+        var file = new DelayedBrowserFile();
+        var pending = (Task)Invoke(preview, "ReadTextFileAsync", new InputFileChangeEventArgs([file]), false)!;
+        await file.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Property(preview, "Settings").SetValue(preview, second);
+        Invoke(preview, "OnParametersSet");
+        await ((Task)Invoke(preview, "ReadTextFileAsync", FileArgs("<Second />", "second.xml"), false)!).WaitAsync(TestContext.Current.CancellationToken);
+        file.Release.TrySetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("<Second />", Field(preview, "_sample").GetValue(preview));
+        Assert.Equal("second.xml", Field(preview, "_sampleFileName").GetValue(preview));
+        Assert.Null(Field(preview, "_error").GetValue(preview));
+    }
+
+    [Fact]
     public async Task XmlPreviewRejectsOversizedSyntheticFixtureFiles()
     {
         using var preview = new XmlMapPreview();
+        Field(preview, "_preview").SetValue(preview, new XmlMapWorkspaceResponseViewModel("old", null, null, "xslt-render", null));
         await (Task)Invoke(preview, "ReadTextFileAsync", FileArgs(new string('x', 1_000_001), "too-large.xml"), false)!;
 
         Assert.Contains("1,000,000 characters", Assert.IsType<string>(Field(preview, "_error").GetValue(preview)));
         Assert.Equal(string.Empty, Field(preview, "_sample").GetValue(preview));
         Assert.Null(Field(preview, "_sampleFileName").GetValue(preview));
+        Assert.Null(Field(preview, "_preview").GetValue(preview));
     }
 
     [Fact]
@@ -149,10 +265,51 @@ public sealed class MappingPrimingUiTests
             => Size <= maxAllowedSize ? new MemoryStream(_content, writable: false) : throw new IOException("File exceeds the allowed size.");
     }
 
+    private sealed class DelayedBrowserFile : IBrowserFile
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string Name => "first.xml";
+        public DateTimeOffset LastModified => DateTimeOffset.UnixEpoch;
+        public long Size => 9;
+        public string ContentType => "application/xml";
+        public Stream OpenReadStream(long maxAllowedSize = 512000, CancellationToken cancellationToken = default)
+            => new DelayedStream(Entered, Release);
+    }
+
+    private sealed class DelayedStream(TaskCompletionSource entered, TaskCompletionSource release)
+        : MemoryStream(System.Text.Encoding.UTF8.GetBytes("<First />"), writable: false)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private sealed class DelayedSchemaHandler(bool failRequest) : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = await request.Content!.ReadFromJsonAsync<XmlSchemaAnalysisRequestViewModel>(cancellationToken);
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            if (failRequest) return new(HttpStatusCode.BadRequest) { Content = new StringContent("inspection failed") };
+            var result = XmlSchemaInspector.Analyze(body!.Schemas, cancellationToken);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(result, options: Options) };
+        }
+    }
+
     private sealed class PrimingHandler : HttpMessageHandler
     {
         public List<string> Schemas { get; } = [];
         public MappingRuntimePreviewRequestViewModel? RuntimeRequest { get; private set; }
+        public TaskCompletionSource? PauseRuntime { get; set; }
+        public TaskCompletionSource RuntimeEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -166,6 +323,8 @@ public sealed class MappingPrimingUiTests
             else if (request.RequestUri.AbsolutePath == "/api/flow-designer/maps/runtime-preview")
             {
                 RuntimeRequest = await request.Content!.ReadFromJsonAsync<MappingRuntimePreviewRequestViewModel>(cancellationToken);
+                RuntimeEntered.TrySetResult();
+                if (PauseRuntime is not null) await PauseRuntime.Task.WaitAsync(cancellationToken);
                 result = new MappingRuntimePreviewResponseViewModel(1, RuntimeRequest!.Backend, "Synthetic", [],
                     new(2, 0, 1, 1, 0, 1, 0, "Left", "FanOut"), null);
             }
