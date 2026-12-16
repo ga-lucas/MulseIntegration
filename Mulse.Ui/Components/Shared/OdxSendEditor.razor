@@ -50,7 +50,9 @@
                                 ValueChanged='value => SetResponse(send, value)' />
                 <p class="field-hint">Requires a request-response delivery module. Captures the transport reply; it does not route a named program receive.</p>
                 }
-                <RenderPipelineEditor Owner="send" Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
+                <CascadingValue Value="GetSendScope(send)">
+                    <RenderPipelineEditor Owner="send" Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
+                </CascadingValue>
                 @if (!MappingOnly) { <button type="button" class="secondary-button" @onclick="() => Remove(send)">Remove send adapter</button> }
             </fieldset>
         }
@@ -74,16 +76,23 @@
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool MappingOnly { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 256 };
     private static readonly IReadOnlyList<string> ResponseKeys = ["expectsResponse"];
     private List<Send> _sends = [];
     private List<Target> _targets = [];
+    private Dictionary<string, string>? _loadedOwner;
+    private MappingOwnerScope? _workspaceScope;
     private string? _loaded, _source, _error, _sourceError;
     private bool _loadFailed;
     protected override void OnParametersSet()
     {
+        var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
+        _loadedOwner = Settings;
         var source = Settings.GetValueOrDefault("programJson", "");
-        if (_source != source)
+        var sourceChanged = _source != source;
+        if (ownerChanged || sourceChanged)
         {
             _source = source; _sourceError = null; _targets = [];
             try
@@ -110,16 +119,18 @@
                 }
                 Visit(document.RootElement.GetProperty("roots"), 0);
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+            catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
             { _targets = []; _sourceError = "Unable to list program sends: " + exception.Message + " Repair the private source program; adapters have not been replaced."; }
         }
         var json = Settings.GetValueOrDefault("sendsJson", "[]");
-        if (_loaded != json)
+        if (ownerChanged || sourceChanged || _loaded != json)
         {
             _loaded = json; _loadFailed = false; _error = null;
             try
             {
                 if (json.Length > 262144) throw new JsonException("Outbound sends exceed 262144 characters.");
+                using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 256 });
+                MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Outbound sends");
                 _sends = JsonSerializer.Deserialize<List<Send>>(json, Options) ?? throw new JsonException("Expected an array, not null.");
                 if (_sends.Count > 128 || _sends.Any(send => send is null || send.Module is null || send.Settings is null || send.Settings.Any(pair => pair.Value is null)
                     || send.Pipeline is null || send.Pipeline.Count > 32 || send.Pipeline.Any(stage => stage is null || stage.Module is null || stage.Settings is null || stage.Settings.Any(pair => pair.Value is null))))
@@ -128,6 +139,28 @@
             catch (JsonException exception) { _loadFailed = true; _error = "Unable to edit sends: " + exception.Message + " Original JSON is preserved; repair it below."; }
         }
         if (!_loadFailed) Validate();
+        RefreshWorkspace();
+    }
+    private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Program = Settings.GetValueOrDefault("programJson", ""), Sends = Settings.GetValueOrDefault("sendsJson", "[]") });
+    private void RefreshWorkspace()
+    {
+        if (Workspace is null) { _workspaceScope = null; return; }
+        _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Settings, "odx-sends", WorkspaceSnapshot);
+        Workspace.SetCapabilities(_workspaceScope.Identity,
+        [new("EditPipelines", _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable,
+            _loadFailed ? "Repair the authoritative send adapters JSON before editing pipelines." : "")]);
+    }
+    private MappingOwnerScope? GetSendScope(Send send)
+    {
+        if (Workspace is null || _workspaceScope is null) return null;
+        return Workspace.GetOwner(_workspaceScope, send, "odx-send", JsonSerializer.Serialize(send, Options));
+    }
+    private bool IsCurrent(Send send)
+    {
+        if (ReferenceEquals(_loadedOwner, Settings) && !_loadFailed && _sends.Contains(send)
+            && _source == Settings.GetValueOrDefault("programJson", "") && _loaded == Settings.GetValueOrDefault("sendsJson", "[]")) return true;
+        _error = "The ODX send owner or source changed; reopen the send pipeline before editing.";
+        return false;
     }
     private void Validate()
     {
@@ -144,6 +177,8 @@
     private Task Persist()
     {
         Settings["sendsJson"] = _loaded = JsonSerializer.Serialize(_sends, Options); Validate();
+        if (Workspace is not null && _workspaceScope is not null)
+            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         if (_loaded.Length > 262144) _error = "Outbound sends exceed 262144 characters; reduce the definition before execution.";
         return Task.CompletedTask;
     }
@@ -168,10 +203,13 @@
     }
     private async Task ChangePipeline(Send send, string value)
     {
+        if (!IsCurrent(send)) return;
         send.PipelineDraft = value;
         try
         {
             if (value.Length > 262144) throw new JsonException("Stages exceed 262144 characters.");
+            using var document = JsonDocument.Parse(value, new JsonDocumentOptions { MaxDepth = 256 });
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Renderer stages");
             var stages = JsonSerializer.Deserialize<List<Stage>>(value, Options) ?? throw new JsonException("Expected a stages array.");
             if (stages.Count > 32 || stages.Any(stage => stage is null || stage.Module is null || stage.Settings is null || stage.Settings.Any(pair => pair.Value is null)))
                 throw new JsonException("Expected at most 32 non-null stages and settings.");

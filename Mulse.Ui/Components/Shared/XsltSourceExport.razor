@@ -1,0 +1,84 @@
+@using System.Text
+@using System.Text.RegularExpressions
+@using Microsoft.JSInterop
+@using Mulse.Ui.Models
+@inject IJSRuntime JS
+@implements IDisposable
+
+<div class="xslt-source-export">
+    <p class="field-hint">Download the current inline draft as UTF-8 XSLT. Unapplied graphical proposals are excluded; downloading does not save the flow or resolve references or paths.</p>
+    <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) || !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))" @onclick="ExportAsync">Download inline XSLT</button>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_status is not null) { <p role="status">@_status</p> }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [Parameter] public MappingOwnerScope? OwnerScope { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private Dictionary<string, string>? _owner;
+    private MappingWorkspaceSession? _workspace;
+    private MappingOwnerScope? _scope;
+    private string? _source, _path, _error, _status;
+    private int _revision;
+    private bool _busy;
+
+    protected override void OnParametersSet()
+    {
+        var source = Settings.GetValueOrDefault("xsltText", "");
+        var path = Settings.GetValueOrDefault("xsltPath", "");
+        if (ReferenceEquals(_owner, Settings) && ReferenceEquals(_workspace, Workspace) && _scope == OwnerScope && _source == source && _path == path) return;
+        _owner = Settings;
+        _workspace = Workspace;
+        _scope = OwnerScope;
+        _source = source;
+        _path = path;
+        _revision++;
+        _busy = false;
+        _error = _status = null;
+    }
+
+    private async Task ExportAsync()
+    {
+        var source = Settings.GetValueOrDefault("xsltText", "");
+        if (string.IsNullOrWhiteSpace(source) || !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
+        { _error = "Provide inline XSLT without a Service path before downloading."; return; }
+        if (source.Length > 1_000_000)
+        { _error = "Inline XSLT cannot exceed 1,000,000 characters for download."; return; }
+        var declaration = Regex.Match(source, @"^\uFEFF?<\?xml\s+[^?]*\?>", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+        var encoding = Regex.Match(declaration.Value, "(?:^|\\s)encoding\\s*=\\s*(?:\"(?<name>[^\"]*)\"|'(?<name>[^']*)')", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+        if (encoding.Success && !string.Equals(encoding.Groups["name"].Value, "utf-8", StringComparison.OrdinalIgnoreCase))
+        { _error = "The XML declaration specifies a non-UTF-8 encoding. Change it to UTF-8 before downloading this UTF-8 file."; return; }
+        byte[] bytes;
+        try { bytes = new UTF8Encoding(false, true).GetBytes(source); }
+        catch (EncoderFallbackException) { _error = "The source contains invalid Unicode and cannot be downloaded as UTF-8."; return; }
+        var owner = Settings;
+        var workspace = Workspace;
+        var scope = OwnerScope;
+        var revision = _revision;
+        _busy = true;
+        _error = _status = null;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", _lifetime.Token, "./js/file-download.js");
+            if (revision != _revision || !ReferenceEquals(owner, Settings) || !ReferenceEquals(workspace, Workspace) || scope != OwnerScope
+                || Settings.GetValueOrDefault("xsltText", "") != source || !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"))) return;
+            if (workspace is not null && (scope is null || scope.Identity.DraftId != workspace.DraftId || workspace.Get(scope.Identity).Revision != scope.Revision))
+            { _error = "The map owner changed before download. Reopen the current map and try again."; return; }
+            await module.InvokeVoidAsync("downloadFile", _lifetime.Token, "mapping.xslt", "application/xslt+xml;charset=utf-8", Convert.ToBase64String(bytes));
+            if (revision == _revision) _status = "Inline draft download started; the flow is not saved.";
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) { if (revision == _revision) _error = "The XSLT download was cancelled or timed out. Try again."; }
+        catch (JSException exception) { if (revision == _revision) _error = "Unable to download XSLT: " + exception.Message; }
+        finally { if (revision == _revision) _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _revision++;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

@@ -1,14 +1,30 @@
-<OdxMappingInventory ProgramJson='@(Settings.GetValueOrDefault("programJson", ""))' OpenChoiceRequested="OpenChoice" />
-@if (_navigationMessage is not null) { <p role="status">@_navigationMessage</p> }
-<RenderDispatchEditor @ref="_choices" Settings="Settings" Modules="Modules" References="References" OdxMode="true" />
-<OdxSendEditor Settings="Settings" Modules="Modules" References="References" MappingOnly="true" />
+<CascadingValue Value="_workspaceScope">
+    <OdxMappingInventory ProgramJson='@(Settings.GetValueOrDefault("programJson", ""))' OpenChoiceRequested="OpenChoice" />
+    @if (_navigationMessage is not null) { <p role="status">@_navigationMessage</p> }
+    <RenderDispatchEditor @ref="_choices" Settings="Settings" Modules="Modules" References="References" OdxMode="true" />
+    <OdxSendEditor Settings="Settings" Modules="Modules" References="References" MappingOnly="true" />
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private Dictionary<string, string>? _loadedOwner;
     private RenderDispatchEditor? _choices;
-    private string? _navigationMessage;
+    private string? _navigationMessage, _loadedSource;
+    protected override void OnParametersSet()
+    {
+        var source = Settings.GetValueOrDefault("programJson", "");
+        if (!ReferenceEquals(_loadedOwner, Settings) || _loadedSource != source) _navigationMessage = null;
+        _loadedOwner = Settings; _loadedSource = source;
+        _workspaceScope = Workspace?.GetOwner(ParentOwnerScope ?? Workspace.Root, Settings, "odx-program", source);
+        if (Workspace is not null && _workspaceScope is not null)
+            Workspace.SetCapabilities(_workspaceScope.Identity,
+            [new("InspectSource", MappingCapabilityStatus.SourceOnly, "ODX source transforms are read-only; configured choices and send pipelines are edited separately.")]);
+    }
     private void OpenChoice(string identity)
     {
         _navigationMessage = _choices?.TryOpenChoice(identity) == true

@@ -1,0 +1,135 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Xml.Linq;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Mulse.CompatibilityPack;
+using Mulse.Ui.Models;
+using Mulse.Ui.Services;
+using Service.Endpoints;
+using Service.Mapping;
+using Service.Middleware;
+using Service.Models;
+
+namespace Service.Tests;
+
+public sealed class XsltStructuralProposalApiTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private const string Source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Item/><Item/></Result></xsl:template></xsl:stylesheet>";
+    private const string Schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Item' type='xs:string' minOccurs='0'/><xs:element name='Added' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+
+    [Fact]
+    public async Task HttpProposal_UsesExactAnalysisOwnerRevisionSourceAndSchema()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        builder.Services.AddSingleton<IFlowDesignService>(_ => throw new InvalidOperationException("Structural proposals do not create or analyze flows."));
+        builder.Services.AddProblemDetails();
+        builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+        ApiTestValidation.Register(builder.Services);
+        await using var app = builder.Build();
+        app.UseExceptionHandler();
+        app.MapDesignerEndpoints();
+        await app.StartAsync(Token);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            const string analyzeUrl = "/api/flow-designer/xslt/structure/analyze";
+            const string appendUrl = "/api/flow-designer/xslt/structure/append";
+            using var analyzed = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(Source, "draft/a", 5), Token);
+            Assert.True(analyzed.StatusCode == HttpStatusCode.OK, await analyzed.Content.ReadAsStringAsync(Token));
+            Assert.True(analyzed.Headers.CacheControl?.NoStore);
+            var analysis = Assert.IsType<XsltStructuralAnalysisResponse>(await analyzed.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var parents = analysis.Parents.Where(parent => parent.Name == "Item").ToArray();
+            Assert.Equal(2, parents.Length);
+            Assert.NotEqual(parents[0].Handle, parents[1].Handle);
+            Assert.NotEqual(parents[0].NodeIndex, parents[1].NodeIndex);
+            var request = new XsltStructuralAppendRequest(Source, "draft/a", 5, analysis.AnalysisId, parents[1].Handle, "Added");
+            using var proposed = await http.PostAsJsonAsync(appendUrl, request, Token);
+            Assert.Equal(HttpStatusCode.OK, proposed.StatusCode);
+            Assert.True(proposed.Headers.CacheControl?.NoStore);
+            var result = Assert.IsType<XsltStructuralAppendResponse>(await proposed.Content.ReadFromJsonAsync<XsltStructuralAppendResponse>(Token));
+            var items = XDocument.Parse(result.ProposedXslt).Descendants("Item").ToArray();
+            Assert.Empty(items[0].Elements());
+            Assert.Single(items[1].Elements("Added"));
+            Assert.Equal(Source, XsltVisualProposalTests.Analyze(Source).ProposedXslt);
+            var client = new MulseApiClient(http);
+            var typedAnalysis = await client.AnalyzeXsltStructureAsync(new(Source, "draft/a", 5), Token);
+            var typedParent = Assert.Single(typedAnalysis.Parents, item => item.Name == "Result");
+            var typedRequest = new XsltStructuralAppendRequestViewModel(Source, "draft/a", 5, typedAnalysis.AnalysisId, typedParent.Handle, "Added");
+            var typedProposal = await client.ProposeXsltAppendAsync(typedRequest, Token);
+            Assert.Single(XDocument.Parse(typedProposal.ProposedXslt).Descendants("Result").Single().Elements("Added"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.ProposeXsltAppendAsync(typedRequest with { Revision = 6 }, Token));
+
+            using var otherResponse = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(Source, "draft/a", 5), Token);
+            var other = Assert.IsType<XsltStructuralAnalysisResponse>(await otherResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            foreach (var stale in new[]
+            {
+                request with { Xslt = Source + " " }, request with { Owner = "draft/b" }, request with { Revision = 6 },
+                request with { AnalysisId = other.AnalysisId }, request with { TargetSchema = Schema },
+                request with { ParentHandle = "invalid" }, request with { ParentHandle = new string('x', 4097) },
+                request with { ParentHandle = parents[1].Handle[..20] + (parents[1].Handle[20] == 'A' ? "B" : "A") + parents[1].Handle[21..] }
+            })
+            {
+                using var rejected = await http.PostAsJsonAsync(appendUrl, stale, Token);
+                Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+                Assert.DoesNotContain("proposedXslt", await rejected.Content.ReadAsStringAsync(Token), StringComparison.OrdinalIgnoreCase);
+            }
+
+            var schemaSource = Source.Replace("<Item/><Item/>", "<Item/>", StringComparison.Ordinal);
+            using var schemaResponse = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(schemaSource, "draft/a", 5, Schema), Token);
+            var schemaAnalysis = Assert.IsType<XsltStructuralAnalysisResponse>(await schemaResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var root = Assert.Single(schemaAnalysis.Parents, parent => parent.Name == "Result");
+            var schemaRequest = new XsltStructuralAppendRequest(schemaSource, "draft/a", 5, schemaAnalysis.AnalysisId, root.Handle, "Added", Schema);
+            using var schemaProposal = await http.PostAsJsonAsync(appendUrl, schemaRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, schemaProposal.StatusCode);
+            using var changedSchema = await http.PostAsJsonAsync(appendUrl, schemaRequest with { TargetSchema = Schema + " " }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, changedSchema.StatusCode);
+            using var removedSchema = await http.PostAsJsonAsync(appendUrl, schemaRequest with { TargetSchema = null }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, removedSchema.StatusCode);
+
+            using var boundedResponse = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(Source, "draft/a", 5, StaticRootOnly: true), Token);
+            var bounded = Assert.IsType<XsltStructuralAnalysisResponse>(await boundedResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var boundedRoot = Assert.Single(bounded.Parents, parent => parent.Name == "Result");
+            var boundedRequest = new XsltStructuralAppendRequest(Source, "draft/a", 5, bounded.AnalysisId, boundedRoot.Handle, "Added", StaticRootOnly: true);
+            using var boundedProposal = await http.PostAsJsonAsync(appendUrl, boundedRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, boundedProposal.StatusCode);
+            using var changedMode = await http.PostAsJsonAsync(appendUrl, boundedRequest with { StaticRootOnly = false }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, changedMode.StatusCode);
+            using var addedSchema = await http.PostAsJsonAsync(appendUrl, boundedRequest with { TargetSchema = Schema }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, addedSchema.StatusCode);
+            var nested = Assert.Single(bounded.Parents.Where(parent => parent.Name == "Item").Take(1));
+            using var nestedProposal = await http.PostAsJsonAsync(appendUrl, boundedRequest with { ParentHandle = nested.Handle }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, nestedProposal.StatusCode);
+        }
+        finally { await app.StopAsync(Token); }
+    }
+
+    [Fact]
+    public void Handles_CannotBeUsedWithDifferentProtectionKeysAndCancellationPropagates()
+    {
+        var provider = new EphemeralDataProtectionProvider();
+        var first = new XsltStructuralProposal(provider);
+        var second = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var analysis = first.Analyze(new(Source, "draft/a", 1), Token);
+        var parent = Assert.Single(analysis.Parents, item => item.Name == "Result");
+        var request = new XsltStructuralAppendRequest(Source, "draft/a", 1, analysis.AnalysisId, parent.Handle, "Added");
+        Assert.Throws<ArgumentException>(() => second.Append(request, Token));
+        var protector = provider.CreateProtector("Mulse.Xslt.StructuralParent.v1").ToTimeLimitedDataProtector();
+        var expired = protector.Protect(protector.Unprotect(parent.Handle), DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.Throws<ArgumentException>(() => first.Append(request with { ParentHandle = expired }, Token));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => first.Append(request, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => first.Analyze(new(Source, "draft/a", 1), cancellation.Token));
+    }
+}

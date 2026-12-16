@@ -153,11 +153,7 @@ public static class XsltVisualProposal
                 else if (target is XElement element) element.Add(new XText(edit.Value));
             }
             if (!changed) return new("FullySupported", notices, outline, fields, request.Xslt);
-            // Entitize significant carriage returns so re-parsing does not change unrelated literal text.
-            var serialized = new System.Text.StringBuilder();
-            using (var writer = XmlWriter.Create(serialized, new XmlWriterSettings { OmitXmlDeclaration = true, Indent = false, NewLineHandling = NewLineHandling.Entitize }))
-                document.WriteTo(writer);
-            var proposed = (document.Declaration?.ToString() ?? "") + serialized;
+            var proposed = Serialize(document);
             var checkedProposal = Analyze(new(proposed), cancellationToken);
             if (checkedProposal.Classification != "FullySupported")
                 throw new ArgumentException("The proposed changes leave the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
@@ -167,6 +163,15 @@ public static class XsltVisualProposal
         {
             throw new ArgumentException("Unable to analyze/propose XSLT; original source is unchanged: " + exception.Message, exception);
         }
+    }
+
+    internal static string Serialize(XDocument document)
+    {
+        // Entitize significant carriage returns so re-parsing preserves unrelated literal text.
+        var serialized = new System.Text.StringBuilder();
+        using (var writer = XmlWriter.Create(serialized, new XmlWriterSettings { OmitXmlDeclaration = true, Indent = false, NewLineHandling = NewLineHandling.Entitize }))
+            document.WriteTo(writer);
+        return (document.Declaration?.ToString() ?? "") + serialized;
     }
 
     private static void Compile(XDocument document)

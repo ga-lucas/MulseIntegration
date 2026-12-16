@@ -46,6 +46,7 @@ public sealed record MappingRuntimePreviewCapabilityResponse(
 public static class MappingRuntimePreview
 {
     public const int CurrentVersion = 1;
+    public const int MaxRequestBodyBytes = 16_000_000;
     private const int MaxInputs = 64;
     private const int MaxPayloadCharacters = 1_000_000;
     private const int MaxAggregateCharacters = 4_000_000;
@@ -73,7 +74,7 @@ public static class MappingRuntimePreview
             new("xml-parts-render", "PreviewableBuiltIn", "Allowed only as the first stage of the supported two-stage pipeline."),
             new("xml-mapping-render", "PreviewableBuiltIn", "Allowed only as the second stage of the supported two-stage pipeline.")
         ])
-    ], "Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload and 4,000,000 aggregate bytes or characters; outputs are checked as renderer stages return and join records are materialized. Plugin code can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
+    ], "The encoded HTTP request body is limited to 16,000,000 bytes, independently of decoded content limits. Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload and 4,000,000 aggregate bytes or characters; outputs are checked as renderer stages return and join records are materialized. Plugin code can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
 
     public static async Task<MappingRuntimePreviewResponse> EvaluateAsync(
         MappingRuntimePreviewRequest request, IServiceProvider services, CancellationToken cancellationToken)

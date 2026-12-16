@@ -68,6 +68,12 @@ public interface IMulseApiClient
     Task<XsltVisualProposalResponseViewModel> AnalyzeXsltVisualProposalAsync(XsltVisualProposalRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support XSLT visual proposals.");
 
+    Task<XsltStructuralAnalysisResponseViewModel> AnalyzeXsltStructureAsync(XsltStructuralAnalysisRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structural XSLT analysis.");
+
+    Task<XsltStructuralAppendResponseViewModel> ProposeXsltAppendAsync(XsltStructuralAppendRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structural XSLT proposals.");
+
     Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support condition preview.");
 

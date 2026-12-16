@@ -1296,6 +1296,71 @@ public sealed class ParsedDataMappingUiTests
     }
 
     [Fact]
+    public async Task OdxMappingOwner_EditSaveAndReopenPreservesSourceBindingsAndSiblingOwner()
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var designer = new Designer();
+        Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
+        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
+        var source = UnifiedEmbeddedMappingUiTests.Source();
+        using var program = JsonDocument.Parse(source);
+        var sendId = program.RootElement.GetProperty("roots")[0].GetProperty("children")[0].GetProperty("children")[1].GetProperty("id").GetInt32();
+        const string choices = "[{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"old\",\"custom\":\"keep\"}},{\"value\":\"Other.Map\",\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"sibling\"}}]";
+        var sends = JsonSerializer.Serialize(new[] { new { nodeId = sendId, module = "sink", settings = new Dictionary<string, string> { ["path"] = "local-only" }, pipeline = new[] { new { module = "xslt-render", settings = new Dictionary<string, string> { ["xsltText"] = "original" } } } } });
+        var original = new Dictionary<string, string> { ["programJson"] = source, ["casesJson"] = choices, ["sendsJson"] = sends, ["unrelated"] = "keep" };
+        var flow = new PipelineDefinition
+        {
+            Id = "odx-owner",
+            Fetches = [new() { Id = "fetch", Fetch = new() { Module = "file-system-fetch" } }],
+            Parses = [new() { Id = "source", FetchNodeIds = ["fetch"], Parse = new() { Module = "json-parse" } }],
+            Augments = [new() { Module = "odx-program-augment", Settings = new(original) }, new() { Module = "odx-program-augment", Settings = new(original) }],
+            Deliveries = [new() { Render = new() { Module = "json-render" }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+        };
+        Invoke(designer, "BuildFromFlow", View(flow));
+        var nodes = Nodes(designer).Where(node => (string)Property(node, "ModuleId").GetValue(node)! == "odx-program-augment").ToArray();
+        Assert.Equal(2, nodes.Length);
+        var selected = (Dictionary<string, string>)Property(nodes[0], "Settings").GetValue(nodes[0])!;
+        var sibling = (Dictionary<string, string>)Property(nodes[1], "Settings").GetValue(nodes[1])!;
+        var dispatch = new RenderDispatchEditor();
+        Property(dispatch, "Settings").SetValue(dispatch, selected);
+        Property(dispatch, "OdxMode").SetValue(dispatch, true);
+        Invoke(dispatch, "OnParametersSet");
+        var selectedChoice = ((IList)Field(dispatch, "_choices").GetValue(dispatch)!)[0]!;
+        await (Task)Invoke(dispatch, "SetSetting", selectedChoice, "xsltText", "edited-choice")!;
+        var sendEditor = new OdxSendEditor();
+        Property(sendEditor, "Settings").SetValue(sendEditor, selected);
+        Invoke(sendEditor, "OnParametersSet");
+        var send = ((IList)Field(sendEditor, "_sends").GetValue(sendEditor)!)[0]!;
+        await (Task)Invoke(sendEditor, "ChangePipeline", send, "[{\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"edited-send\"}}]")!;
+        await (Task)Invoke(designer, "SaveAsync")!;
+        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
+        Assert.NotNull(handler.Saved);
+        Invoke(designer, "BuildFromFlow", View(handler.Saved));
+        var reopened = Nodes(designer).Where(node => (string)Property(node, "ModuleId").GetValue(node)! == "odx-program-augment")
+            .Select(node => (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!).ToArray();
+        Assert.Equal(2, reopened.Length);
+        Assert.Equal(source, reopened[0]["programJson"]);
+        Assert.Equal("keep", reopened[0]["unrelated"]);
+        using var savedChoices = JsonDocument.Parse(reopened[0]["casesJson"]);
+        Assert.Equal("Demo.BillingMap", savedChoices.RootElement[0].GetProperty("value").GetString());
+        Assert.Equal("edited-choice", savedChoices.RootElement[0].GetProperty("settings").GetProperty("xsltText").GetString());
+        Assert.Equal("keep", savedChoices.RootElement[0].GetProperty("settings").GetProperty("custom").GetString());
+        Assert.Equal("sibling", savedChoices.RootElement[1].GetProperty("settings").GetProperty("xsltText").GetString());
+        using var savedSends = JsonDocument.Parse(reopened[0]["sendsJson"]);
+        Assert.Equal(sendId, savedSends.RootElement[0].GetProperty("nodeId").GetInt32());
+        Assert.Equal("local-only", savedSends.RootElement[0].GetProperty("settings").GetProperty("path").GetString());
+        Assert.Equal("edited-send", savedSends.RootElement[0].GetProperty("pipeline")[0].GetProperty("settings").GetProperty("xsltText").GetString());
+        Assert.Equal(original, sibling);
+        Assert.Equal(original, reopened[1]);
+        using var reopenedProgram = JsonDocument.Parse(reopened[0]["programJson"]);
+        var transform = reopenedProgram.RootElement.GetProperty("roots")[0].GetProperty("children")[0].GetProperty("children")[0];
+        Assert.Equal("Demo.BillingMap", transform.GetProperty("properties").GetProperty("ClassName").GetString());
+        Assert.Equal(new[] { "second-message", "first-message", "result" }, transform.GetProperty("children").EnumerateArray()
+            .Select(part => part.GetProperty("properties").GetProperty("MessageRef").GetString()));
+    }
+
+    [Fact]
     public async Task RefreshModules_ExposesPluginTransformsWithoutReplacingCanvasOrMappingEdits()
     {
         var handler = new MappingHandler();

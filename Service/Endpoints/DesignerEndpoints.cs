@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Mulse.Modules;
+using Service.Mapping;
 using Service.Models;
 
 namespace Service.Endpoints;
@@ -17,6 +19,30 @@ public static class DesignerEndpoints
             .WithName("AnalyzeXsltVisualProposal")
             .WithSummary("Analyze inline XSLT and propose supported field edits without modifying a flow")
             .WithDescription("Conservative single-template XSLT 1.0 subset. Unsupported constructs produce a read-only outline, never partial conversion. No file/network/config/secret access or transformation. Proposed serialization may normalize lexical formatting; review source and synthetic output before explicitly applying. Does not convert to native mapping JSON.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xslt/structure/analyze", (XsltStructuralAnalysisRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Analyze(request, cancellationToken));
+            })
+            .WithName("AnalyzeXsltStructure")
+            .WithSummary("Analyze source-bound literal output parents for a structural proposal")
+            .WithDescription("Returns time-limited opaque parent handles scoped to the supplied source, target schema, owner and revision. No flow is changed. The owner and revision are client draft concurrency tokens, not authorization or server-side concurrency control.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xslt/structure/append", (XsltStructuralAppendRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Append(request, cancellationToken));
+            })
+            .WithName("ProposeXsltLiteralAppend")
+            .WithSummary("Propose one source-backed literal output insertion without changing a flow")
+            .WithDescription("Rejects stale or altered handles, source, owner, revision and target schema. The proposal requires source review, synthetic comparison and explicit application by the client; schema checking does not attach runtime validation.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
@@ -38,12 +64,11 @@ public static class DesignerEndpoints
             .WithDescription("Capability metadata for the runtime-preview endpoint. It does not execute modules or approve production execution.")
             .WithTags("Designer");
 
-        app.MapPost("/api/flow-designer/maps/runtime-preview", async (Service.Mapping.MappingRuntimePreviewRequest request, HttpResponse response,
-            IServiceProvider services, CancellationToken cancellationToken) =>
-            {
-                response.Headers.CacheControl = "no-store";
-                return TypedResults.Ok(await Service.Mapping.MappingRuntimePreview.EvaluateAsync(request, services, cancellationToken).ConfigureAwait(false));
-            })
+        app.MapPost("/api/flow-designer/maps/runtime-preview", PreviewMappingRuntimeAsync)
+            .Accepts<MappingRuntimePreviewRequest>("application/json")
+            .Produces<MappingRuntimePreviewResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
             .WithName("PreviewMappingRuntimeScenario")
             .WithSummary("Execute a versioned synthetic join, renderer-dispatch, or ordered XML parts-to-map scenario against actual backends")
             .WithDescription("Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. Expected outputs use the selected XSLT's compiled OutputSettings.OutputMethod when available (the renderer's ContentType and metadata are not changed); other outputs use their declared content types, and expected content type is inferred from the effective actual format unless explicitly supplied. JSON uses structural equality (object property order ignored, array order significant), XML uses semantic expanded-name equality (prefixes, namespace declarations, attribute order and declarations ignored; child order significant; element-only indentation is ignored unless xml:space='preserve'; mixed-content whitespace, comments and processing instructions remain significant), and text/HTML uses exact text without XML parsing. Comparison diagnostics report validity for both actual and expected formats. Join transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. Dispatch allows only visual XML and inline XSLT, without file or config/secret references. XML multi-input preview accepts only the ordered xml-parts-render then xml-mapping-render pipeline. Join preview limits rows, pair comparisons and materialized output; renderer outputs are bounded at each stage. The whole scenario has a cooperative 15-second deadline and bounded backend-call/trace budgets. These are not hard timeouts or process isolation; plugins may allocate before returning. GET /api/flow-designer/maps/runtime-preview/capabilities lists backend/module classifications and current limits.")
@@ -149,4 +174,49 @@ public static class DesignerEndpoints
 
         return app;
     }
+
+    private static async Task<IResult> PreviewMappingRuntimeAsync(HttpRequest request, HttpResponse response,
+        IServiceProvider services, CancellationToken cancellationToken)
+    {
+        response.Headers.CacheControl = "no-store";
+        if (!request.HasJsonContentType())
+            return TypedResults.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType, detail: "The preview request must use a JSON content type.");
+        if (request.ContentLength > MappingRuntimePreview.MaxRequestBodyBytes)
+            return PreviewRequestTooLarge();
+
+        await using var buffer = new MemoryStream();
+        var chunk = new byte[81_920];
+        while (true)
+        {
+            var remaining = MappingRuntimePreview.MaxRequestBodyBytes - buffer.Length;
+            var read = await request.Body.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, remaining + 1)), cancellationToken).ConfigureAwait(false);
+            if (read == 0) break;
+            if (read > remaining) return PreviewRequestTooLarge();
+            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
+
+        buffer.Position = 0;
+        var originalBody = request.Body;
+        MappingRuntimePreviewRequest? scenario;
+        try
+        {
+            request.Body = buffer;
+            scenario = await request.ReadFromJsonAsync<MappingRuntimePreviewRequest>(cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "The preview request must contain valid JSON.");
+        }
+        finally
+        {
+            request.Body = originalBody;
+        }
+        if (scenario is null)
+            return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "The preview request must contain a JSON object.");
+        return TypedResults.Ok(await MappingRuntimePreview.EvaluateAsync(scenario, services, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static IResult PreviewRequestTooLarge()
+        => TypedResults.Problem(statusCode: StatusCodes.Status413PayloadTooLarge,
+            detail: $"The encoded preview request body must not exceed {MappingRuntimePreview.MaxRequestBodyBytes:N0} bytes.");
 }

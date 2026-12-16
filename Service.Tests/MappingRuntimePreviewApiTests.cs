@@ -40,6 +40,7 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(join.Modules, module => module.Module == "configured-transform").Capability);
         var pipeline = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderPipelineDefinition.ModuleId);
         Assert.Contains("exactly two ordered stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Contains("16,000,000 bytes", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Contains("no hard timeout", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
     }
@@ -522,6 +523,89 @@ public sealed class MappingRuntimePreviewApiTests
             TestContext.Current.CancellationToken,
             new JoinExecutionLimits(10_000, 100_000, 64, 1_000_000, 4_000_000)));
         Assert.Contains("100000-comparison work limit", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RequestBodyLimit_EnforcesExactEncodedByteBoundaryBeforeBackendInvocation(bool chunked, bool tooLarge)
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+        };
+        var scenario = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "input.xml", "<input />", "A")]);
+        var json = System.Text.Json.JsonSerializer.Serialize(scenario, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        var size = MappingRuntimePreview.MaxRequestBodyBytes + (tooLarge ? 1 : 0);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/flow-designer/maps/runtime-preview")
+        {
+            Content = new StringContent(json.PadRight(size), System.Text.Encoding.UTF8, "application/json")
+        };
+        if (chunked) request.Headers.TransferEncodingChunked = true;
+        using var response = await server.Client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(tooLarge ? HttpStatusCode.RequestEntityTooLarge : HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        if (tooLarge)
+        {
+            Assert.Empty(invoker.Modules);
+            var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("16,000,000", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+        }
+        else Assert.Equal("xml-mapping-render", Assert.Single(invoker.Modules));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestBodyLimit_CountsMultibyteUtf8OnChunkedRequests(bool tooLarge)
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+        };
+        var scenario = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "input.xml", "<input>\u00e9</input>", "A")]);
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(scenario, options);
+        var extraBytes = System.Text.Encoding.UTF8.GetByteCount(json) - json.Length;
+        Assert.True(extraBytes > 0);
+        var size = MappingRuntimePreview.MaxRequestBodyBytes + (tooLarge ? 1 : 0);
+        var body = json.PadRight(size - extraBytes);
+        Assert.Equal(size, System.Text.Encoding.UTF8.GetByteCount(body));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/flow-designer/maps/runtime-preview")
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+        };
+        request.Headers.TransferEncodingChunked = true;
+        using var response = await server.Client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(tooLarge ? HttpStatusCode.RequestEntityTooLarge : HttpStatusCode.OK, response.StatusCode);
+        if (tooLarge) Assert.Empty(invoker.Modules);
+        else Assert.Equal("xml-mapping-render", Assert.Single(invoker.Modules));
+    }
+
+    [Theory]
+    [InlineData("{", "application/json", HttpStatusCode.BadRequest)]
+    [InlineData("null", "application/json", HttpStatusCode.BadRequest)]
+    [InlineData("{}", "text/plain", HttpStatusCode.UnsupportedMediaType)]
+    public async Task RequestBody_InvalidJsonOrMediaTypeFailsWithoutBackendInvocation(string body, string contentType, HttpStatusCode status)
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        using var content = new StringContent(body, System.Text.Encoding.UTF8, contentType);
+        using var response = await server.Client.PostAsync("/api/flow-designer/maps/runtime-preview", content, TestContext.Current.CancellationToken);
+        Assert.Equal(status, response.StatusCode);
+        Assert.Empty(invoker.Modules);
     }
 
     [Fact]

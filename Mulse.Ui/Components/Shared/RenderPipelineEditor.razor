@@ -2,7 +2,8 @@
 @using System.Text.Json.Serialization
 @using Mulse.Ui.Models
 
-<CascadingValue Value="_workspaceScope">
+@* Revisions are read from the workspace; only identity changes should recascade the owner. *@
+<CascadingValue @key="_workspaceScope?.Identity" Value="_workspaceScope" IsFixed="true">
 <fieldset>
     <legend>Ordered renderer stages</legend>
     <div class="map-tabs" role="group" aria-label="Renderer pipeline mapping views">
@@ -42,7 +43,7 @@
                     <button type="button" class="secondary-button" @onclick="ConfirmModuleChange">Replace renderer and clear settings</button>
                     <button type="button" class="secondary-button" @onclick="CancelModuleChange">Keep original renderer</button>
                 }
-                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" References="References" Changed="Persist" />
+                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" References="References" Changed="() => PersistChild(stage)" />
                 <button type="button" class="secondary-button" disabled="@(index == 0)" @onclick="() => Move(stage, -1)">Move stage earlier</button>
                 <button type="button" class="secondary-button" disabled="@(index == _stages.Count - 1)" @onclick="() => Move(stage, 1)">Move stage later</button>
                 <button type="button" class="secondary-button" @onclick="() => RequestRemove(stage)">Remove stage</button>
@@ -145,7 +146,14 @@
             ? "Each stage needs a loaded renderer and valid settings. Unsupported or unavailable stages cannot execute." : null;
     }
     private static void Push(List<string> history, string value) { if (history.Count == 32) history.RemoveAt(0); history.Add(value); }
-    private async Task Persist()
+    private Task PersistChild(Stage stage)
+    {
+        if (_stages.Contains(stage)) return PersistCore(stage.Settings);
+        _error = "The renderer stage changed; reopen the stage before editing.";
+        return Task.CompletedTask;
+    }
+    private Task Persist() => PersistCore(null);
+    private async Task PersistCore(object? childReference)
     {
         var value = JsonSerializer.Serialize(_stages, Options);
         if (_loaded != value) { Push(_undo, _loaded ?? "[]"); _redo.Clear(); }
@@ -153,7 +161,8 @@
         Value = _loaded = value; Validate();
         if (Value.Length > 262144) _error = "Stages exceed 262144 characters; reduce the definition before execution.";
         if (Workspace is not null && _workspaceScope is not null)
-            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
+            _workspaceScope = childReference is null ? Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot)
+                : Workspace.RecordChildMutation(_workspaceScope.Identity, childReference, WorkspaceSnapshot);
         await ValueChanged.InvokeAsync(Value);
     }
     private async Task RestoreAsync(string value)

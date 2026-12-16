@@ -49,6 +49,104 @@ public sealed class MappingWorkspaceSessionTests
     }
 
     [Fact]
+    public async Task ChildPropagation_PreservesOnlyCurrentOriginAndInvalidatesSiblingTickets()
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("flow");
+        var parent = session.GetOwner(session.Root, new object(), "dispatch", "parent");
+        var branchReference = new object();
+        var branch = session.GetOwner(parent, branchReference, "pipeline", "pipeline");
+        var childReference = new object();
+        var child = session.GetOwner(branch, childReference, "xslt", "source");
+        var sibling = session.GetOwner(branch, new object(), "xslt", "sibling");
+        session.SetCapabilities(child.Identity, [new("Undo", MappingCapabilityStatus.Editable, "")]);
+        session.SetCapabilities(sibling.Identity, [new("Undo", MappingCapabilityStatus.Editable, "")]);
+        var ticket = session.BeginOperation(child.Identity, "Undo", "source");
+        var siblingTicket = session.BeginOperation(sibling.Identity, "Undo", "sibling");
+        await session.PropagateMutationAsync(ticket, () =>
+        {
+            session.RecordChildMutation(branch.Identity, childReference, "new pipeline");
+            session.RecordChildMutation(parent.Identity, branchReference, "new parent");
+            return Task.CompletedTask;
+        });
+        Assert.True(session.IsCurrent(ticket, "source"));
+        Assert.False(session.IsCurrent(siblingTicket, "sibling"));
+        session.RecordMutation(parent.Identity, "changed");
+        session.RecordMutation(parent.Identity, "new parent");
+        Assert.False(session.IsCurrent(ticket, "source"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChildPropagation_RejectsWrongBranchAndInterveningParentChanges(bool wrongBranch)
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("flow");
+        var parent = session.GetOwner(session.Root, new object(), "parent", "parent");
+        var reference = new object();
+        var child = session.GetOwner(parent, reference, "xslt", "source");
+        session.SetCapabilities(child.Identity, [new("Undo", MappingCapabilityStatus.Editable, "")]);
+        var ticket = session.BeginOperation(child.Identity, "Undo", "source");
+        await session.PropagateMutationAsync(ticket, () =>
+        {
+            if (!wrongBranch) { session.RecordMutation(parent.Identity, "changed"); session.RecordMutation(parent.Identity, "parent"); }
+            session.RecordChildMutation(parent.Identity, wrongBranch ? new object() : reference, "new parent");
+            return Task.CompletedTask;
+        });
+        Assert.False(session.IsCurrent(ticket, "source"));
+    }
+
+    [Fact]
+    public async Task ChildPropagation_InterveningChangeDuringAwaitCannotRestoreTicket()
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("flow");
+        var parent = session.GetOwner(session.Root, new object(), "parent", "parent");
+        var reference = new object();
+        var child = session.GetOwner(parent, reference, "xslt", "source");
+        session.SetCapabilities(child.Identity, [new("Undo", MappingCapabilityStatus.Editable, "")]);
+        var ticket = session.BeginOperation(child.Identity, "Undo", "source");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = session.PropagateMutationAsync(ticket, async () =>
+        {
+            session.RecordChildMutation(parent.Identity, reference, "applied");
+            entered.SetResult();
+            await release.Task.WaitAsync(TestContext.Current.CancellationToken);
+            session.RecordChildMutation(parent.Identity, reference, "applied");
+        });
+        await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        session.RecordMutation(parent.Identity, "other");
+        session.RecordMutation(parent.Identity, "applied");
+        release.SetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False(session.IsCurrent(ticket, "source"));
+    }
+
+    [Fact]
+    public async Task ChildPropagation_ExpiresInCapturedAsyncContextAfterCallback()
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("flow");
+        var parent = session.GetOwner(session.Root, new object(), "parent", "parent");
+        var reference = new object();
+        var child = session.GetOwner(parent, reference, "xslt", "source");
+        session.SetCapabilities(child.Identity, [new("Undo", MappingCapabilityStatus.Editable, "")]);
+        var ticket = session.BeginOperation(child.Identity, "Undo", "source");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? delayed = null;
+        await session.PropagateMutationAsync(ticket, () =>
+        {
+            delayed = Task.Run(async () =>
+            {
+                await release.Task.WaitAsync(TestContext.Current.CancellationToken);
+                session.RecordChildMutation(parent.Identity, reference, "late parent");
+            }, TestContext.Current.CancellationToken);
+            return Task.CompletedTask;
+        });
+        release.SetResult();
+        await delayed!.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False(session.IsCurrent(ticket, "source"));
+    }
+
+    [Fact]
     public void CapabilityGate_RejectsSourceOnlyAndUnavailableOperationsWithReasons()
     {
         var session = new MappingWorkspaceSession();

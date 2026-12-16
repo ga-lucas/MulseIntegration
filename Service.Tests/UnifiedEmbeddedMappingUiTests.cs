@@ -202,6 +202,7 @@ public sealed class UnifiedEmbeddedMappingUiTests
     [InlineData("[{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}}]", true)]
     [InlineData("[{\"value\":\"demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}}]", false)]
     [InlineData("[{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}},{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}}]", false)]
+    [InlineData("[{\"value\":\"Other.Map\",\"Value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}}]", false)]
     [InlineData("{invalid}", false)]
     public async Task OdxTransformChoiceNavigation_UsesUniqueExactIdentityWithoutChangingSettings(string choices, bool found)
     {
@@ -239,6 +240,90 @@ public sealed class UnifiedEmbeddedMappingUiTests
     }
 
     [Fact]
+    public async Task OdxChoiceNavigation_RejectsReplacedSourceBeforeRerender()
+    {
+        const string choices = "[{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{}}]";
+        var settings = new Dictionary<string, string> { ["programJson"] = Source(), ["casesJson"] = choices, ["sendsJson"] = "[]" };
+        using var http = new HttpClient { BaseAddress = new("http://localhost/") };
+        var activator = new Capture();
+        await using var services = Services(http, activator);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await renderer.RenderComponentAsync<OdxMappingWorkspace>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings, ["Modules"] = Modules }));
+            var workspace = Assert.IsType<OdxMappingWorkspace>(activator.Workspace);
+            var editor = Assert.IsType<RenderDispatchEditor>(Field(workspace, "_choices").GetValue(workspace));
+            var old = ((System.Collections.IList)Field(editor, "_choices").GetValue(editor)!)[0]!;
+            settings["casesJson"] = "[]";
+            Assert.False(editor.TryOpenChoice("Demo.BillingMap"));
+            Invoke(editor, "SelectChoice", old);
+            Assert.Null(Field(editor, "_selectedChoice").GetValue(editor));
+            Assert.Equal("[]", settings["casesJson"]);
+        });
+    }
+
+    [Theory]
+    [InlineData("[{\"value\":\"A\",\"Value\":\"B\",\"module\":\"xslt-render\",\"settings\":{}}]")]
+    [InlineData("[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{\"x\":\"1\",\"X\":\"2\"}}]")]
+    public async Task OdxChoices_DuplicatePropertiesAreSourceOnlyAndNeverRewritten(string choices)
+    {
+        var settings = new Dictionary<string, string> { ["casesJson"] = choices };
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("odx");
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", settings);
+        Set(editor, "Workspace", session);
+        Set(editor, "OdxMode", true);
+        Invoke(editor, "OnParametersSet");
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, session.GetCapability(scope.Identity, "EditChoices").Status);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+        await (Task)Invoke(editor, "Add")!;
+        Assert.Equal(choices, settings["casesJson"]);
+    }
+
+    [Fact]
+    public async Task OdxChoices_StaleRowsAndExternalChangesNeverOverwriteAnotherOwner()
+    {
+        const string choices = "[{\"value\":\"Demo.BillingMap\",\"module\":\"xslt-render\",\"settings\":{\"marker\":\"original\"}}]";
+        var first = new Dictionary<string, string> { ["casesJson"] = choices };
+        var second = new Dictionary<string, string>(first);
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", first);
+        Set(editor, "OdxMode", true);
+        Invoke(editor, "OnParametersSet");
+        var old = ((System.Collections.IList)Field(editor, "_choices").GetValue(editor)!)[0]!;
+        Set(editor, "Settings", second);
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "SetSetting", old, "marker", "stale")!;
+        await (Task)Invoke(editor, "PersistChoice", old)!;
+        Assert.Equal(choices, second["casesJson"]);
+        var current = ((System.Collections.IList)Field(editor, "_choices").GetValue(editor)!)[0]!;
+        second["casesJson"] = "[]";
+        await (Task)Invoke(editor, "SetSetting", current, "marker", "stale")!;
+        Assert.Equal("[]", second["casesJson"]);
+        Assert.Equal(choices, first["casesJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+    }
+
+    [Fact]
+    public async Task OdxChoices_SourceRepairUndoRedoPreservesInvalidOriginal()
+    {
+        const string invalid = "[{\"value\":\"A\",\"Value\":\"B\",\"module\":\"xslt-render\",\"settings\":{}}]";
+        var settings = new Dictionary<string, string> { ["casesJson"] = invalid };
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", settings);
+        Set(editor, "OdxMode", true);
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "ReplaceJson", new ChangeEventArgs { Value = "[]" })!;
+        Assert.Equal("[]", settings["casesJson"]);
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(invalid, settings["casesJson"]);
+        await (Task)Invoke(editor, "RedoAsync")!;
+        Assert.Equal("[]", settings["casesJson"]);
+    }
+
+    [Fact]
     public async Task OdxMapOnlySendEditor_PreservesAdapterAndDestinationWhileSavingStageEdits()
     {
         var source = Source();
@@ -270,6 +355,161 @@ public sealed class UnifiedEmbeddedMappingUiTests
         });
     }
 
+    [Fact]
+    public async Task OdxMappingWorkspace_CascadesExactSendOwnerAndInvalidatesNestedPreviewTicket()
+    {
+        var source = Source();
+        using var parsedSource = JsonDocument.Parse(source);
+        var sendId = parsedSource.RootElement.GetProperty("roots")[0].GetProperty("children")[0].GetProperty("children")[1].GetProperty("id").GetInt32();
+        var settings = new Dictionary<string, string>
+        {
+            ["programJson"] = source,
+            ["casesJson"] = "[]",
+            ["sendsJson"] = JsonSerializer.Serialize(new[] { new { nodeId = sendId, module = "sink", settings = new Dictionary<string, string> { ["destination"] = "keep" }, pipeline = new[] { new { module = "xslt-render", settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing } } } } })
+        };
+        var original = settings["sendsJson"];
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("odx");
+        using var http = new HttpClient { BaseAddress = new("http://localhost/") };
+        var activator = new Capture();
+        await using var services = Services(http, activator);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<OdxMappingWorkspace>(0);
+                builder.AddAttribute(1, "Settings", settings);
+                builder.AddAttribute(2, "Modules", Modules);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<MappingWorkspaceSession>>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Value"] = session, ["ChildContent"] = child
+            }));
+            Assert.Equal(original, settings["sendsJson"]);
+            var pipeline = Assert.Single(activator.Pipelines);
+            var scope = Assert.IsType<MappingOwnerScope>(Field(pipeline, "_workspaceScope").GetValue(pipeline));
+            var sendEditor = Assert.Single(activator.SendEditors);
+            var send = ((System.Collections.IList)Field(sendEditor, "_sends").GetValue(sendEditor)!)[0]!;
+            var sendScope = Assert.IsType<MappingOwnerScope>(Invoke(sendEditor, "GetSendScope", send));
+            Assert.StartsWith(sendScope.Identity.Path + "/", scope.Identity.Path, StringComparison.Ordinal);
+            var ticket = session.BeginOperation(scope.Identity, "Preview", pipeline.Value);
+            await (Task)Invoke(Assert.Single(activator.Maps), "Set", "xsltText", XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal))!;
+            Assert.False(session.IsCurrent(ticket, ticket.SourceSnapshot));
+            Assert.Equal(source, settings["programJson"]);
+            Assert.Contains("keep", settings["sendsJson"]);
+        });
+    }
+
+    [Fact]
+    public async Task OdxSendPipeline_IdenticalOwnersAndStaleCallbacksCannotCrossDrafts()
+    {
+        var source = Source();
+        const string sends = "[{\"nodeId\":1,\"module\":\"sink\",\"settings\":{\"destination\":\"keep\"},\"pipeline\":[]}]";
+        var first = new Dictionary<string, string> { ["programJson"] = source, ["sendsJson"] = sends };
+        var second = new Dictionary<string, string>(first);
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("odx");
+        var editor = new OdxSendEditor();
+        Set(editor, "Workspace", workspace);
+        Set(editor, "Settings", first);
+        Set(editor, "Modules", Modules);
+        Invoke(editor, "OnParametersSet");
+        var firstSend = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        var firstScope = Assert.IsType<MappingOwnerScope>(Invoke(editor, "GetSendScope", firstSend));
+        var child = workspace.GetOwner(firstScope, firstSend, "renderer-pipeline", "[]");
+        workspace.SetCapabilities(child.Identity, [new("Preview", MappingCapabilityStatus.Editable, "")]);
+        var ticket = workspace.BeginOperation(child.Identity, "Preview", "[]");
+
+        Set(editor, "Settings", second);
+        Invoke(editor, "OnParametersSet");
+        var secondSend = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        var secondScope = Assert.IsType<MappingOwnerScope>(Invoke(editor, "GetSendScope", secondSend));
+        Assert.NotSame(firstSend, secondSend);
+        Assert.NotEqual(firstScope.Identity, secondScope.Identity);
+        await (Task)Invoke(editor, "ChangePipeline", firstSend, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Equal(sends, second["sendsJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+
+        Set(editor, "Settings", first);
+        Invoke(editor, "OnParametersSet");
+        var current = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        first["sendsJson"] = "[]";
+        await (Task)Invoke(editor, "ChangePipeline", current, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Equal("[]", first["sendsJson"]);
+        first["sendsJson"] = sends;
+        Invoke(editor, "OnParametersSet");
+        current = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        await (Task)Invoke(editor, "ChangePipeline", current, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Contains("xslt-render", first["sendsJson"]);
+        Assert.Equal(sends, second["sendsJson"]);
+        Assert.False(workspace.IsCurrent(ticket, "[]"));
+        Assert.Equal(source, first["programJson"]);
+    }
+
+    [Fact]
+    public async Task OdxSendPipeline_SourceReplacementRejectsOldCallbackAndEditPreservesSibling()
+    {
+        var source = Source();
+        const string sends = "[{\"nodeId\":1,\"module\":\"sink\",\"settings\":{\"path\":\"first\"},\"pipeline\":[]},{\"nodeId\":2,\"module\":\"sink\",\"settings\":{\"path\":\"second\"},\"pipeline\":[{\"module\":\"xslt-render\",\"settings\":{\"marker\":\"keep\"}}]}]";
+        var settings = new Dictionary<string, string> { ["programJson"] = source, ["sendsJson"] = sends, ["unrelated"] = "keep" };
+        var editor = new OdxSendEditor();
+        Set(editor, "Settings", settings);
+        Invoke(editor, "OnParametersSet");
+        var old = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        settings["programJson"] = source + " ";
+        await (Task)Invoke(editor, "ChangePipeline", old, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Equal(sends, settings["sendsJson"]);
+        Invoke(editor, "OnParametersSet");
+        var current = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        Assert.NotSame(old, current);
+        await (Task)Invoke(editor, "ChangePipeline", old, "[]")!;
+        Assert.Equal(sends, settings["sendsJson"]);
+        await (Task)Invoke(editor, "ChangePipeline", current, "[{\"module\":\"xslt-render\",\"settings\":{\"marker\":\"new\"}}]")!;
+        using var result = JsonDocument.Parse(settings["sendsJson"]);
+        Assert.Equal("new", result.RootElement[0].GetProperty("pipeline")[0].GetProperty("settings").GetProperty("marker").GetString());
+        Assert.Equal("second", result.RootElement[1].GetProperty("settings").GetProperty("path").GetString());
+        Assert.Equal("keep", result.RootElement[1].GetProperty("pipeline")[0].GetProperty("settings").GetProperty("marker").GetString());
+        Assert.Equal(source + " ", settings["programJson"]);
+        Assert.Equal("keep", settings["unrelated"]);
+    }
+
+    [Fact]
+    public async Task OdxSendPipeline_DuplicateStagePropertiesDoNotReplaceSavedPipeline()
+    {
+        var settings = new Dictionary<string, string>
+        {
+            ["programJson"] = Source(), ["sendsJson"] = "[{\"nodeId\":1,\"module\":\"sink\",\"settings\":{},\"pipeline\":[]}]"
+        };
+        var original = settings["sendsJson"];
+        var editor = new OdxSendEditor();
+        Set(editor, "Settings", settings);
+        Invoke(editor, "OnParametersSet");
+        var send = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        await (Task)Invoke(editor, "ChangePipeline", send, "[{\"module\":\"xslt-render\",\"Module\":\"other\",\"settings\":{}}]")!;
+        Assert.Equal(original, settings["sendsJson"]);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("[{\"nodeId\":1,\"NodeId\":2,\"module\":\"sink\",\"settings\":{},\"pipeline\":[]}]")]
+    [InlineData("[{\"nodeId\":1,\"module\":\"sink\",\"settings\":{\"x\":\"1\",\"X\":\"2\"},\"pipeline\":[]}]")]
+    public void OdxSendPipeline_DuplicatePropertiesAreReadOnlyAndPreserved(string sends)
+    {
+        var settings = new Dictionary<string, string> { ["programJson"] = Source(), ["sendsJson"] = sends };
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("odx");
+        var editor = new OdxSendEditor();
+        Set(editor, "Settings", settings);
+        Set(editor, "Workspace", workspace);
+        Invoke(editor, "OnParametersSet");
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "EditPipelines").Status);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(sends, settings["sendsJson"]);
+    }
+
     private static ServiceProvider Services(HttpClient http, Capture activator) => new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
         .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
     private static FieldInfo Field(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -278,11 +518,15 @@ public sealed class UnifiedEmbeddedMappingUiTests
     private sealed class Capture : IComponentActivator
     {
         public List<XmlMapEditor> Maps { get; } = [];
+        public List<OdxSendEditor> SendEditors { get; } = [];
+        public List<RenderPipelineEditor> Pipelines { get; } = [];
         public OdxMappingWorkspace? Workspace { get; private set; }
         public IComponent CreateInstance(Type type)
         {
             var component = (IComponent)Activator.CreateInstance(type)!;
             if (component is XmlMapEditor map) Maps.Add(map);
+            if (component is OdxSendEditor send) SendEditors.Add(send);
+            if (component is RenderPipelineEditor pipeline) Pipelines.Add(pipeline);
             if (component is OdxMappingWorkspace workspace) Workspace = workspace;
             return component;
         }

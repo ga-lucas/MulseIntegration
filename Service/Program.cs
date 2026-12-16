@@ -47,6 +47,7 @@ builder.Services.AddAuthorization(options =>
         .Build();
 });
 builder.Services.AddOpenApi();
+builder.Services.AddDataProtection();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddValidation();

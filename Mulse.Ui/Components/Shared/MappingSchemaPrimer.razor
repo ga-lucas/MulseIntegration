@@ -32,10 +32,12 @@
 
 @code {
     [Parameter, EditorRequired] public object Owner { get; set; } = default!;
+    [Parameter] public Action<object>? TargetSchemaChanged { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private readonly CancellationTokenSource _lifetime = new();
     private MappingOwnerScope? _workspaceScope;
+    private MappingWorkspaceSession? _workspaceSession;
     private object? _loadedOwner;
     private sealed record PrimerDraft(XmlSchemaTreeViewModel? SourceTree, XmlSchemaTreeViewModel? TargetTree,
         XmlSchemaSelectionViewModel? SourceSelection, XmlSchemaSelectionViewModel? TargetSelection, string? Error);
@@ -48,6 +50,14 @@
     private string? _error;
     private bool _busy;
     private int _revision;
+    private long _targetRevision;
+
+    public bool TryGetTargetSchema(object owner, out string schema, out long revision)
+    {
+        schema = _targetSchema;
+        revision = _targetRevision;
+        return ReferenceEquals(owner, Owner) && ReferenceEquals(owner, _loadedOwner);
+    }
 
     private string WorkspaceSnapshot => JsonSerializer.Serialize(new { _sourceSchema, _targetSchema });
 
@@ -55,9 +65,12 @@
     {
         if (MappingWorkspace is null)
         {
-            if (ReferenceEquals(_loadedOwner, Owner)) return;
+            if (_workspaceSession is null && ReferenceEquals(_loadedOwner, Owner)) return;
+            _workspaceSession = null;
+            _workspaceScope = null;
             _loadedOwner = Owner;
             _revision++;
+            _targetRevision++;
             _sourceSchema = _targetSchema = string.Empty;
             _sourceTree = _targetTree = null;
             _sourceSelection = _targetSelection = null;
@@ -66,11 +79,28 @@
             return;
         }
 
+        if (ParentOwnerScope is not null && ParentOwnerScope.Identity.DraftId != MappingWorkspace.DraftId)
+        {
+            _workspaceSession = null;
+            _workspaceScope = null;
+            _loadedOwner = null;
+            _revision++;
+            _targetRevision++;
+            _sourceSchema = _targetSchema = string.Empty;
+            _sourceTree = _targetTree = null;
+            _sourceSelection = _targetSelection = null;
+            _error = null;
+            _busy = false;
+            return;
+        }
+        var sameSession = ReferenceEquals(_workspaceSession, MappingWorkspace);
         var next = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Owner, "xslt-schema-primer", WorkspaceSnapshot);
-        if (_workspaceScope?.Identity == next.Identity) { _workspaceScope = next; RefreshCapabilities(); return; }
-        SaveCurrentDraft();
+        if (sameSession && _workspaceScope?.Identity == next.Identity) { _workspaceScope = next; RefreshCapabilities(); return; }
+        if (sameSession && _workspaceScope?.Identity.DraftId == MappingWorkspace.DraftId) SaveCurrentDraft();
+        _workspaceSession = MappingWorkspace;
         _workspaceScope = next;
         _revision++;
+        _targetRevision++;
         _busy = false;
         var artifacts = MappingWorkspace.GetArtifacts(next.Identity);
         _sourceSchema = artifacts.FirstOrDefault(item => item.Id == "inspection-source-schema")?.Text ?? string.Empty;
@@ -142,13 +172,14 @@
         }
         _revision++;
         if (source) { _sourceSchema = value; _sourceTree = null; _sourceSelection = null; }
-        else { _targetSchema = value; _targetTree = null; _targetSelection = null; }
+        else { _targetRevision++; _targetSchema = value; _targetTree = null; _targetSelection = null; }
         _error = null;
         _busy = false;
         if (MappingWorkspace is not null && _workspaceScope is not null)
             _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         RefreshCapabilities();
         SaveArtifacts();
+        if (!source) TargetSchemaChanged?.Invoke(Owner);
     }
 
     private async Task AnalyzeAsync(bool source)

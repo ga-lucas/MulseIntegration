@@ -74,7 +74,14 @@ public sealed class MappingWorkspaceSession
         public Dictionary<string, JsonElement> DraftState { get; } = new(StringComparer.Ordinal);
     }
 
+    private sealed class PropagatedOperation(MappingOperationTicket ticket)
+    {
+        public MappingOperationTicket Ticket { get; } = ticket;
+        public bool Active { get; set; } = true;
+    }
+
     private readonly List<OwnerState> _owners = [];
+    private readonly AsyncLocal<PropagatedOperation?> _propagatedOperation = new();
     private long _ownerSequence;
 
     public string FlowId { get; private set; } = string.Empty;
@@ -142,6 +149,41 @@ public sealed class MappingWorkspaceSession
         AdvanceDescendants(state.Identity);
         if (sourceSnapshot is not null) state.SourceSnapshot = sourceSnapshot;
         return Scope(state);
+    }
+
+    public async Task PropagateMutationAsync(MappingOperationTicket ticket, Func<Task> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        if (!IsCurrent(ticket, ticket.SourceSnapshot)) throw new InvalidOperationException("The mapping operation is no longer current.");
+        var previous = _propagatedOperation.Value;
+        var operation = new PropagatedOperation(ticket);
+        _propagatedOperation.Value = operation;
+        try { await callback(); }
+        finally { operation.Active = false; _propagatedOperation.Value = previous; }
+    }
+
+    public MappingOwnerScope RecordChildMutation(MappingOwnerIdentity identity, object childReference, string sourceSnapshot)
+    {
+        ArgumentNullException.ThrowIfNull(childReference);
+        ArgumentNullException.ThrowIfNull(sourceSnapshot);
+        var parent = Find(identity);
+        var operation = _propagatedOperation.Value;
+        if (operation is null || !operation.Active || !IsCurrent(operation.Ticket, operation.Ticket.SourceSnapshot)) return RecordMutation(identity, sourceSnapshot);
+        var origin = Find(operation.Ticket.Owner);
+        var path = new HashSet<MappingOwnerIdentity>();
+        var referenceFound = false;
+        var current = origin;
+        while (current.Parent is { } ancestor && current.Identity != identity)
+        {
+            path.Add(current.Identity);
+            referenceFound |= ReferenceEquals(current.Reference, childReference);
+            current = Find(ancestor);
+        }
+        if (current.Identity != identity || !referenceFound) return RecordMutation(identity, sourceSnapshot);
+        parent.Revision++;
+        parent.SourceSnapshot = sourceSnapshot;
+        AdvanceDescendantsExcept(identity, path);
+        return Scope(parent);
     }
 
     public MappingOperationTicket BeginOperation(MappingOwnerIdentity identity, string operation, string sourceSnapshot)
@@ -261,6 +303,20 @@ public sealed class MappingWorkspaceSession
             foreach (var child in _owners.Where(owner => owner.Parent == parent))
             {
                 child.Revision++;
+                pending.Enqueue(child.Identity);
+            }
+        }
+    }
+
+    private void AdvanceDescendantsExcept(MappingOwnerIdentity identity, HashSet<MappingOwnerIdentity> protectedPath)
+    {
+        var pending = new Queue<MappingOwnerIdentity>();
+        pending.Enqueue(identity);
+        while (pending.TryDequeue(out var parent))
+        {
+            foreach (var child in _owners.Where(owner => owner.Parent == parent))
+            {
+                if (!protectedPath.Contains(child.Identity)) child.Revision++;
                 pending.Enqueue(child.Identity);
             }
         }

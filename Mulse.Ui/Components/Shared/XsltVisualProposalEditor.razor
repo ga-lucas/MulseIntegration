@@ -14,9 +14,9 @@
         </div>
     }
     <div hidden="@(Tabbed && _view != MapView.Graphical)" aria-label="Graphical mapping view">
-    <MappingSchemaPrimer Owner="Settings" />
+    <MappingSchemaPrimer @ref="_schemaPrimer" Owner="Settings" TargetSchemaChanged="TargetSchemaChanged" />
     <p class="field-hint">Source-backed canvas for the supported XSLT subset. Unsupported stylesheets remain read-only; nothing is dropped.</p>
-    <p class="field-hint">Inline XSLT stays authoritative and cannot be safely converted to native mapping JSON. Schema-assisted connections, structure additions/removals/reordering and arbitrary-XSLT conversion are not exposed because source/runtime round-tripping is not proven. This editor does not read paths/references, add/remove/reorder nodes, or change renderer identity. Review the original/proposed source and compare synthetic output before applying. Serialization may normalize quotes, entities or declaration formatting. No-op proposals preserve source exactly.</p>
+    <p class="field-hint">Inline XSLT stays authoritative and cannot be safely converted to native mapping JSON. A limited empty element append is available below; connections, removals, reordering and arbitrary-XSLT conversion remain unavailable. This editor does not read paths or change renderer identity. Review the original/proposed source and compare synthetic output before applying. Serialization may normalize quotes, entities or declaration formatting. No-op proposals preserve source exactly.</p>
     <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeAsync">Analyze inline XSLT</button>
     @if (_analysis is null && !_busy && _error is null && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")))
     {
@@ -96,6 +96,31 @@
         {
             <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildProposalAsync">Build proposed XSLT</button>
             @if (Tabbed) { <p class="field-hint">Build opens Test to review the proposal and compare synthetic output before applying.</p> }
+            <details>
+                <summary>Append an empty output element</summary>
+                <p class="field-hint">Append under one static XML output root. A target XSD is optional; when supplied above it checks only the direct-child sequence, not full output validity, and is not attached or saved. Without an XSD, names, order and cardinality are not schema-checked. Text/HTML output and dynamic or mixed root children are rejected. Unapplied field edits must be applied or discarded first.</p>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeStructureAsync">Find insertion parents</button>
+                @if (_structuralAnalysis is { } structure)
+                {
+                    <label class="field-label">Insertion parent
+                        <select aria-label="XSLT insertion parent" value="@_structuralParent" @onchange="SetStructuralParent">
+                            <option value="">Select a parent</option>
+                            @foreach (var parent in structure.Parents)
+                            {
+                                <option value="@parent.Handle">Line @parent.Line: @parent.Name (source node @parent.NodeIndex)</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="field-label">New element qualified name (prefix must already be declared)
+                        <input aria-label="XSLT new element name" value="@_structuralName" @oninput="SetStructuralName" />
+                    </label>
+                    <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildStructuralProposalAsync">Propose empty element</button>
+                }
+                @if (_structuralAnalysis is not null || _structuralProposal)
+                {
+                    <button type="button" class="secondary-button" disabled="@_busy" @onclick="CancelStructuralProposal">Cancel structural proposal</button>
+                }
+            </details>
         }
     }
     @if (_undo is not null)
@@ -111,6 +136,7 @@
             <ReferenceInput Label="XSLT path" SettingKey="xsltPath" Value="@Settings.GetValueOrDefault("xsltPath", "")" ValueChanged='value => SetSettingAsync("xsltPath", value)' References="References" />
             <label class="field-label">XSLT text</label>
             <ReferenceInput Label="XSLT text" SettingKey="xsltText" InputKind="TextArea" Value="@Settings.GetValueOrDefault("xsltText", "")" ValueChanged='value => SetSettingAsync("xsltText", value)' References="References" />
+            <XsltSourceExport Settings="Settings" Workspace="MappingWorkspace" OwnerScope="_workspaceScope" />
             <label class="field-label">Parameters JSON</label>
             <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => SetSettingAsync("parametersJson", value)' References="References" />
             <label class="field-label">Output extension</label>
@@ -128,7 +154,14 @@
     @if (_proposed is not null)
     {
         <h4>Review source changes</h4>
-        <p>Changed visual fields: @_changedFields. Full source comparison below includes any serialization changes.</p>
+        @if (_structuralProposal)
+        {
+            <p>Proposed append of <code>@_structuralName</code>. @(_structuralSchema.Length == 0 ? "No target XSD was supplied; element name, order and cardinality were not schema-checked." : "The supplied target XSD was used for a limited sequence check only.") Full source comparison below includes any serialization changes.</p>
+        }
+        else
+        {
+            <p>Changed visual fields: @_changedFields. Full source comparison below includes any serialization changes.</p>
+        }
         @if (_proposed == _original) { <p role="status">No source changes proposed. The original source is preserved exactly; nothing needs applying.</p> }
         <ul aria-label="Changed XSLT fields">
             @foreach (var field in (_analysis?.Fields ?? []).Where(field => _values[field.Id] != field.Value))
@@ -173,32 +206,56 @@
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private MappingOwnerScope? _workspaceScope;
     private MappingOwnerIdentity? _workspaceIdentity;
-    private MappingOperationTicket? _workspaceTicket;
+    private MappingWorkspaceSession? _workspaceSession;
+    private long _workspaceEpoch;
+    private MappingOperationTicket? _analysisTicket, _proposalTicket, _undoTicket, _structuralTicket;
+    private MappingWorkspaceSession? _analysisWorkspace, _proposalWorkspace, _undoWorkspace, _structuralWorkspace;
+    private Dictionary<string, string>? _analysisOwner, _proposalOwner, _undoOwner, _structuralOwner;
+    private string? _analysisSnapshot, _proposalSnapshot, _structuralSnapshot;
+    private MappingSchemaPrimer? _schemaPrimer;
+    private XsltStructuralAnalysisResponseViewModel? _structuralAnalysis;
+    private readonly string _structuralClientOwner = Guid.NewGuid().ToString("N");
+    private long _structuralSerial, _structuralSchemaRevision;
+    private string _structuralSchema = "", _structuralParent = "", _structuralName = "";
+    private bool _structuralProposal;
     private void RefreshWorkspace()
     {
-        if (MappingWorkspace is null) return;
-        var previousIdentity = _workspaceIdentity;
-        var nextScope = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Settings, "inline-xslt-map", Snapshot());
-        if (previousIdentity != nextScope.Identity)
+        if (MappingWorkspace is null)
         {
-            if (previousIdentity is { } previous) SaveSampleArtifact(previous);
+            if (_workspaceSession is not null) InvalidateWorkspaceBindings();
+            _workspaceScope = null;
+            _workspaceIdentity = null;
+            _workspaceSession = null;
+            return;
+        }
+        var previousIdentity = _workspaceIdentity;
+        var sameSession = ReferenceEquals(_workspaceSession, MappingWorkspace);
+        var nextScope = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Settings, "inline-xslt-map", Snapshot());
+        if (!sameSession || previousIdentity != nextScope.Identity)
+        {
+            InvalidateWorkspaceBindings();
+            if (sameSession && previousIdentity is { } previous && previous.DraftId == MappingWorkspace.DraftId) SaveSampleArtifact(previous);
             _sample = MappingWorkspace.GetArtifacts(nextScope.Identity)
                 .FirstOrDefault(item => item.Id == "xslt-visual-input" && item.Kind == MappingArtifactKind.InputFixture)?.Text ?? string.Empty;
             _workspaceIdentity = nextScope.Identity;
-            _workspaceTicket = null;
         }
+        _workspaceSession = MappingWorkspace;
         _workspaceScope = nextScope;
         var inline = !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"));
         var supported = _analysis?.Classification == "FullySupported";
         var status = supported ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly;
-        var canApply = _proposed is not null && _before is not null && _after is not null && _approved && _proposed != _original;
+        var canBuild = supported && AnalysisCurrent();
+        var canStructure = canBuild && !HasVisualEdits && _schemaPrimer is not null
+            && _schemaPrimer.TryGetTargetSchema(Settings, out _, out _);
+        var canApply = ProposalCurrent() && _before is not null && _after is not null && _approved && _proposed != _original;
         MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
         [
             new("Analyze", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be analyzed; paths and references are not resolved."),
             new("EditFields", status, supported ? "" : "The stylesheet is outside the supported visual subset and remains source-only."),
-            new("BuildProposal", status, supported ? "" : "Analyze a fully supported stylesheet before proposing field edits."),
-            new("StructuralEdit", MappingCapabilityStatus.SourceOnly, "Structural XSLT operations are not implemented or proven."),
+            new("BuildProposal", canBuild ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canBuild ? "" : "Analyze the current supported stylesheet before proposing field edits."),
+            new("StructuralEdit", canStructure ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canStructure ? "" : "Analyze the current supported stylesheet and clear visual field drafts before a limited append proposal."),
             new("Preview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be previewed."),
+            new("RetainReview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT reviews can be retained."),
             new("Apply", canApply ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, canApply ? "" : "Build, compare and review a changed proposal before applying.")
         ]);
     }
@@ -208,6 +265,23 @@
     [Parameter] public bool AutoAnalyze { get; set; }
     [Parameter] public bool Active { get; set; } = true;
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    private void InvalidateWorkspaceBindings()
+    {
+        _workspaceEpoch++;
+        _revision++;
+        _busy = false;
+        _before = _after = null;
+        _approved = false;
+        _analysisOwner = _proposalOwner = _undoOwner = _structuralOwner = null;
+        _analysisTicket = _proposalTicket = _undoTicket = _structuralTicket = null;
+        _structuralAnalysis = null;
+        _structuralWorkspace = null;
+        _structuralSnapshot = null;
+        _structuralSchema = _structuralParent = _structuralName = "";
+        _structuralPending = false;
+        if (_structuralProposal) _proposed = null;
+        _structuralProposal = false;
+    }
     private enum MapView { Graphical, Xslt, Test }
     private MapView _view;
     private bool _autoPending;
@@ -220,7 +294,16 @@
     private void RecordWorkspaceMutation()
     {
         if (MappingWorkspace is null || _workspaceScope is null) return;
+        var retainAnalysis = AnalysisCurrent();
+        var retainProposal = ProposalCurrent();
+        var retainUndo = UndoCurrent();
+        var retainStructural = StructuralCurrent();
         _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, Snapshot());
+        RefreshWorkspace();
+        if (retainAnalysis) _analysisTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "RetainReview", Snapshot());
+        if (retainStructural) _structuralTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "RetainReview", Snapshot());
+        if (retainProposal) _proposalTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "RetainReview", Snapshot());
+        if (retainUndo) _undoTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "RetainReview", Snapshot());
         RefreshWorkspace();
     }
     private void SaveSampleArtifact(MappingOwnerIdentity identity)
@@ -316,6 +399,13 @@
         _inputKeys.Clear();
         _fieldHistory.Reinitialize("{}");
         _proposed = null;
+        _structuralAnalysis = null;
+        _structuralOwner = null;
+        _structuralWorkspace = null;
+        _structuralTicket = null;
+        _structuralSnapshot = null;
+        _structuralSchema = _structuralParent = _structuralName = "";
+        _structuralPending = _structuralProposal = false;
         ClearComparison();
     }
     private void ClearComparison() { _before = _after = _error = null; _approved = false; _busy = false; _revision++; }
@@ -331,6 +421,8 @@
         if (!_inputKeys.TryGetValue(field.Id, out var key)) _inputKeys[field.Id] = key = new object();
         _values[field.Id] = value;
         _proposed = null;
+        _structuralAnalysis = null;
+        _structuralPending = _structuralProposal = false;
         _status = null;
         ClearComparison();
         RecordWorkspaceMutation();
@@ -352,8 +444,147 @@
             if (_values.GetValueOrDefault(field.Id, field.Value) != restored[field.Id]) SetFieldValue(field, restored[field.Id]);
         _status = "Restored visual field draft. Build and compare a new proposal before applying; saved XSLT is unchanged.";
     }
-    private bool Current(int revision, string snapshot) => revision == _revision && ReferenceEquals(_ownerSettings, Settings) && snapshot == Snapshot()
-        && (_workspaceTicket is null || MappingWorkspace?.IsCurrent(_workspaceTicket, snapshot) == true);
+    private bool Current(int revision, string snapshot, MappingWorkspaceSession? workspace, MappingOperationTicket? ticket, long epoch)
+        => revision == _revision && epoch == _workspaceEpoch && ReferenceEquals(_ownerSettings, Settings) && snapshot == Snapshot()
+        && ReferenceEquals(workspace, MappingWorkspace) && (workspace is null || ticket is not null && workspace.IsCurrent(ticket, snapshot));
+    private bool AnalysisCurrent() => _analysis is not null && ReferenceEquals(_analysisOwner, Settings)
+        && ReferenceEquals(_analysisWorkspace, MappingWorkspace) && _analysisSnapshot is { } snapshot && snapshot == Snapshot()
+        && (MappingWorkspace is null || _analysisTicket is not null && MappingWorkspace.IsCurrent(_analysisTicket, snapshot));
+    private bool ProposalCurrent() => _proposed is not null && ReferenceEquals(_proposalOwner, Settings)
+        && ReferenceEquals(_proposalWorkspace, MappingWorkspace) && _proposalSnapshot is { } snapshot && snapshot == Snapshot()
+        && (!_structuralProposal || StructuralCurrent())
+        && (MappingWorkspace is null || _proposalTicket is not null && MappingWorkspace.IsCurrent(_proposalTicket, snapshot));
+    private bool StructuralCurrent() => _structuralAnalysis is not null && ReferenceEquals(_structuralOwner, Settings)
+        && ReferenceEquals(_structuralWorkspace, MappingWorkspace) && _structuralSnapshot is { } snapshot && snapshot == Snapshot()
+        && _schemaPrimer is not null && _schemaPrimer.TryGetTargetSchema(Settings, out var schema, out var revision)
+        && schema == _structuralSchema && revision == _structuralSchemaRevision
+        && (MappingWorkspace is null || _structuralTicket is not null && MappingWorkspace.IsCurrent(_structuralTicket, snapshot));
+    private bool UndoCurrent() => _undo is not null && ReferenceEquals(_undoOwner, Settings)
+        && ReferenceEquals(_undoWorkspace, MappingWorkspace) && _undoSnapshot is { } snapshot && snapshot == Snapshot()
+        && (MappingWorkspace is null || _undoTicket is not null && MappingWorkspace.IsCurrent(_undoTicket, snapshot));
+    private void TargetSchemaChanged(object owner)
+    {
+        if (!ReferenceEquals(owner, Settings)) return;
+        if (_structuralAnalysis is not null || _structuralProposal || _structuralPending)
+        {
+            CancelStructuralProposal();
+            _status = "The target XSD changed; find insertion parents again. The saved map is unchanged.";
+        }
+        RefreshWorkspace();
+        _ = InvokeAsync(StateHasChanged);
+    }
+    private bool _structuralPending;
+    private void CancelStructuralProposal()
+    {
+        _structuralPending = false;
+        _structuralAnalysis = null;
+        _structuralOwner = null;
+        _structuralWorkspace = null;
+        _structuralTicket = null;
+        _structuralSnapshot = null;
+        _structuralSchema = _structuralParent = _structuralName = "";
+        if (_structuralProposal) _proposed = null;
+        _structuralProposal = false;
+        ClearComparison();
+    }
+    private void SetStructuralParent(ChangeEventArgs args)
+    {
+        _structuralParent = args.Value?.ToString() ?? "";
+        InvalidateStructuralReview();
+    }
+    private void SetStructuralName(ChangeEventArgs args)
+    {
+        _structuralName = args.Value?.ToString() ?? "";
+        InvalidateStructuralReview();
+    }
+    private void InvalidateStructuralReview()
+    {
+        if (!_structuralProposal && !_structuralPending) return;
+        if (_structuralProposal) _proposed = null;
+        _structuralProposal = _structuralPending = false;
+        ClearComparison();
+    }
+    private async Task AnalyzeStructureAsync()
+    {
+        RefreshWorkspace();
+        if (HasVisualEdits || !AnalysisCurrent() || _analysis?.Classification != "FullySupported")
+        { _error = "Analyze the current stylesheet and apply or discard visual field edits before structural work."; return; }
+        var primer = _schemaPrimer;
+        if (primer is null || !primer.TryGetTargetSchema(Settings, out var schema, out var schemaRevision))
+        { _error = "The target schema primer is not ready for this map. Reopen the current map and try again."; return; }
+        if (schema.Length > 0 && string.IsNullOrWhiteSpace(schema))
+        { _error = "The supplied target XSD is blank. Clear it or provide a valid XSD."; return; }
+        CancelStructuralProposal();
+        var revision = _revision;
+        var snapshot = Snapshot();
+        var workspace = MappingWorkspace;
+        var epoch = _workspaceEpoch;
+        var ticket = workspace is not null && _workspaceScope is not null
+            ? workspace.BeginOperation(_workspaceScope.Identity, "RetainReview", snapshot) : null;
+        var serial = ++_structuralSerial;
+        _structuralPending = _busy = true;
+        _error = _status = null;
+        try
+        {
+            var result = await ApiClient.AnalyzeXsltStructureAsync(new(_original, _structuralClientOwner, serial, schema.Length == 0 ? null : schema, StaticRootOnly: true), _lifetime.Token);
+            if (Current(revision, snapshot, workspace, ticket, epoch) && AnalysisCurrent()
+                && ReferenceEquals(primer, _schemaPrimer) && primer.TryGetTargetSchema(Settings, out var current, out var currentRevision)
+                && current == schema && currentRevision == schemaRevision)
+            {
+                _structuralAnalysis = result;
+                _structuralWorkspace = workspace;
+                _structuralTicket = ticket;
+                _structuralOwner = Settings;
+                _structuralSnapshot = snapshot;
+                _structuralSchema = schema;
+                _structuralSchemaRevision = schemaRevision;
+                _structuralParent = "";
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
+        { if (Current(revision, snapshot, workspace, ticket, epoch)) _error = "Unable to find insertion parents; saved XSLT is unchanged: " + exception.Message; }
+        finally { if (revision == _revision) { _structuralPending = false; _busy = false; } }
+    }
+    private async Task BuildStructuralProposalAsync()
+    {
+        if (!StructuralCurrent() || !AnalysisCurrent() || HasVisualEdits || _structuralAnalysis is null
+            || !_structuralAnalysis.Parents.Any(parent => parent.Handle == _structuralParent))
+        { _error = "The parent, map, or target XSD changed. Find insertion parents again before proposing an element."; return; }
+        if (string.IsNullOrWhiteSpace(_structuralName))
+        { _error = "Supply the qualified name of the new element."; return; }
+        _proposed = null;
+        _structuralProposal = false;
+        ClearComparison();
+        var revision = _revision;
+        var snapshot = Snapshot();
+        var workspace = MappingWorkspace;
+        var ticket = _structuralTicket;
+        var epoch = _workspaceEpoch;
+        _structuralPending = _busy = true;
+        try
+        {
+            var request = new XsltStructuralAppendRequestViewModel(_original, _structuralClientOwner, _structuralSerial,
+                _structuralAnalysis.AnalysisId, _structuralParent, _structuralName, _structuralSchema.Length == 0 ? null : _structuralSchema, StaticRootOnly: true);
+            var result = await ApiClient.ProposeXsltAppendAsync(request, _lifetime.Token);
+            if (Current(revision, snapshot, workspace, ticket, epoch) && StructuralCurrent() && AnalysisCurrent())
+            {
+                _proposed = result.ProposedXslt;
+                _structuralProposal = true;
+                _proposalWorkspace = workspace;
+                _proposalTicket = ticket;
+                _proposalOwner = Settings;
+                _proposalSnapshot = snapshot;
+                _changedFields = 0;
+                if (Tabbed) _view = MapView.Test;
+                RefreshWorkspace();
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
+        { if (Current(revision, snapshot, workspace, ticket, epoch) && StructuralCurrent()) _error = "Unable to propose insertion; saved XSLT is unchanged: " + exception.Message; }
+        finally { if (revision == _revision) { _structuralPending = false; _busy = false; } }
+    }
     private async Task AnalyzeAsync()
     {
         if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
@@ -377,15 +608,21 @@
         _original = Settings.GetValueOrDefault("xsltText", "");
         var snapshot = Snapshot();
         var revision = _revision;
-        if (MappingWorkspace is not null && _workspaceScope is not null)
-            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Analyze", snapshot);
+        var workspace = MappingWorkspace;
+        var epoch = _workspaceEpoch;
+        var ticket = workspace is not null && _workspaceScope is not null
+            ? workspace.BeginOperation(_workspaceScope.Identity, "Analyze", snapshot) : null;
         _busy = true;
         try
         {
             var result = await ApiClient.AnalyzeXsltVisualProposalAsync(new(_original), _lifetime.Token);
-            if (Current(revision, snapshot))
+            if (Current(revision, snapshot, workspace, ticket, epoch))
             {
                 _analysis = result;
+                _analysisWorkspace = workspace;
+                _analysisTicket = ticket;
+                _analysisOwner = Settings;
+                _analysisSnapshot = snapshot;
                 foreach (var field in result.Fields)
                 {
                     _values[field.Id] = field.Value;
@@ -397,17 +634,22 @@
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to analyze XSLT: " + exception.Message; }
+        catch (Exception exception) { if (Current(revision, snapshot, workspace, ticket, epoch)) _error = "Unable to analyze XSLT: " + exception.Message; }
         finally { if (revision == _revision) _busy = false; }
     }
     private async Task BuildProposalAsync()
     {
         _proposed = null;
+        _structuralProposal = false;
         ClearComparison();
+        if (!AnalysisCurrent())
+        { _error = "The map or owner changed. Revert or discard any visual drafts, then analyze again before building a proposal."; return; }
         var snapshot = Snapshot();
         var revision = _revision;
-        if (MappingWorkspace is not null && _workspaceScope is not null)
-            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "BuildProposal", snapshot);
+        var workspace = MappingWorkspace;
+        var epoch = _workspaceEpoch;
+        var ticket = workspace is not null && _workspaceScope is not null
+            ? workspace.BeginOperation(_workspaceScope.Identity, "BuildProposal", snapshot) : null;
         _busy = true;
         try
         {
@@ -415,25 +657,33 @@
                 throw new InvalidOperationException("Analyze the current supported stylesheet before proposing edits.");
             var edits = _analysis.Fields.Where(field => _values[field.Id] != field.Value).Select(field => new XsltVisualEditViewModel(field.Id, _values[field.Id])).ToArray();
             var result = await ApiClient.AnalyzeXsltVisualProposalAsync(new(_original, edits), _lifetime.Token);
-            if (Current(revision, snapshot))
+            if (Current(revision, snapshot, workspace, ticket, epoch) && AnalysisCurrent())
             {
                 _proposed = result.ProposedXslt;
+                _proposalWorkspace = workspace;
+                _proposalTicket = ticket;
+                _proposalOwner = Settings;
+                _proposalSnapshot = snapshot;
                 _changedFields = edits.Length;
                 if (Tabbed && _proposed is not null) _view = MapView.Test;
                 RefreshWorkspace();
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to build proposal; saved XSLT is unchanged: " + exception.Message; }
+        catch (Exception exception) { if (Current(revision, snapshot, workspace, ticket, epoch)) _error = "Unable to build proposal; saved XSLT is unchanged: " + exception.Message; }
         finally { if (revision == _revision) _busy = false; }
     }
     private async Task CompareAsync()
     {
         ClearComparison();
+        if (!ProposalCurrent())
+        { _error = "The map or owner changed. Build a new proposal before comparing."; return; }
         var revision = _revision;
         var snapshot = Snapshot();
-        if (MappingWorkspace is not null && _workspaceScope is not null)
-            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", snapshot);
+        var workspace = MappingWorkspace;
+        var epoch = _workspaceEpoch;
+        var ticket = workspace is not null && _workspaceScope is not null
+            ? workspace.BeginOperation(_workspaceScope.Identity, "Preview", snapshot) : null;
         _busy = true;
         try
         {
@@ -442,18 +692,18 @@
             var afterSettings = new Dictionary<string, string>(Settings) { ["xsltText"] = _proposed };
             var sample = _sample;
             var before = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", beforeSettings, sample), _lifetime.Token);
-            if (!Current(revision, snapshot)) return;
+            if (!Current(revision, snapshot, workspace, ticket, epoch) || !ProposalCurrent()) return;
             var after = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", afterSettings, sample), _lifetime.Token);
-            if (Current(revision, snapshot)) { _before = before.OutputXml; _after = after.OutputXml; RefreshWorkspace(); }
+            if (Current(revision, snapshot, workspace, ticket, epoch) && ProposalCurrent()) { _before = before.OutputXml; _after = after.OutputXml; RefreshWorkspace(); }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to compare; proposal cannot be applied: " + exception.Message; }
+        catch (Exception exception) { if (Current(revision, snapshot, workspace, ticket, epoch) && ProposalCurrent()) _error = "Unable to compare; proposal cannot be applied: " + exception.Message; }
         finally { if (revision == _revision) _busy = false; }
     }
     private async Task ApplyAsync()
     {
         RefreshWorkspace();
-        if (_busy || !_approved || _before is null || _after is null || _proposed is null || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
+        if (_busy || !_approved || _before is null || _after is null || !ProposalCurrent() || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
         { _error = "The map or review changed. Analyze, compare and confirm the current proposal before applying."; return; }
         if (_proposed == _original)
         { _error = "The proposed XSLT is identical to the original; edit a field and build a new proposal first."; return; }
@@ -462,8 +712,8 @@
             var capability = MappingWorkspace.GetCapability(_workspaceScope.Identity, "Apply");
             if (capability.Status != MappingCapabilityStatus.Editable)
             { _error = capability.Reason; return; }
-            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Apply", Snapshot());
-            if (!MappingWorkspace.IsCurrent(_workspaceTicket, Snapshot()))
+            var ticket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Apply", Snapshot());
+            if (!MappingWorkspace.IsCurrent(ticket, Snapshot()) || !ProposalCurrent())
             { _error = "The owner changed before apply; review the proposal again."; return; }
         }
         _undo = _original;
@@ -473,13 +723,19 @@
         _snapshot = _undoSnapshot = Snapshot();
         Reset();
         RefreshWorkspace();
+        _undoWorkspace = MappingWorkspace;
+        _undoOwner = Settings;
+        _undoTicket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "RetainReview", Snapshot()) : null;
         _autoPending = true;
         _status = "Applied to this editor draft only; save the flow to persist. Renderer, parameters and other settings are unchanged.";
-        await Changed.InvokeAsync();
+        if (MappingWorkspace is not null && _undoTicket is not null)
+            await MappingWorkspace.PropagateMutationAsync(_undoTicket, () => Changed.InvokeAsync());
+        else await Changed.InvokeAsync();
     }
     private async Task UndoAsync()
     {
-        if (_busy || _undo is null || !ReferenceEquals(_ownerSettings, Settings) || _undoSnapshot != Snapshot()) { _error = "The map changed after apply; undo is blocked to protect newer edits."; return; }
+        if (_busy || !UndoCurrent() || !ReferenceEquals(_ownerSettings, Settings)) { _error = "The map changed after apply; undo is blocked to protect newer edits."; return; }
         if (HasVisualEdits)
         {
             _error = "Undo apply is blocked to protect unapplied visual edits. Undo the field edits, revert their values or explicitly discard their unapplied text first.";

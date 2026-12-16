@@ -166,6 +166,18 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<XsltVisualProposalResponseViewModel>(response, cancellationToken, "XSLT visual proposal").ConfigureAwait(false);
     }
 
+    public async Task<XsltStructuralAnalysisResponseViewModel> AnalyzeXsltStructureAsync(XsltStructuralAnalysisRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xslt/structure/analyze", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XsltStructuralAnalysisResponseViewModel>(response, cancellationToken, "XSLT structural analysis").ConfigureAwait(false);
+    }
+
+    public async Task<XsltStructuralAppendResponseViewModel> ProposeXsltAppendAsync(XsltStructuralAppendRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xslt/structure/append", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XsltStructuralAppendResponseViewModel>(response, cancellationToken, "XSLT structural proposal").ConfigureAwait(false);
+    }
+
     public async Task<XmlMappingCompiledViewModel> CompileXmlMappingAsync(XmlMappingCompileRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/compile", request, cancellationToken).ConfigureAwait(false);

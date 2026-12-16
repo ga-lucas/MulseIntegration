@@ -7,6 +7,11 @@ using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Mulse.CompatibilityPack;
+using Mulse.Modules.Abstractions;
+using Mulse.Modules.BuiltIn.Render;
+using Mulse.Modules.Mapping;
+using Mulse.Ui.Components.Pages;
 using Mulse.Ui.Components.Shared;
 using Mulse.Ui.Models;
 using Mulse.Ui.Services;
@@ -16,6 +21,375 @@ namespace Service.Tests;
 
 public sealed class XsltVisualProposalUiTests
 {
+    private const string StructuralSource = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><!--keep--><First><xsl:value-of select='/Input/Value'/></First></Result></xsl:template></xsl:stylesheet>";
+    private const string StructuralSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='First' type='xs:string'/><xs:element name='Last' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+
+    [Fact]
+    public async Task StructuralAppend_RenderedReviewApplyReopenAndUndoPreserveSettings()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession();
+            workspace.BeginDraft("structural flow");
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["parametersJson"] = "{}", ["unknown"] = "keep" };
+            var original = JsonSerializer.Serialize(settings);
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await PrepareStructural(renderer, root);
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+            await renderer.ButtonAsync(root, "Propose empty element");
+            var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
+            Assert.Contains("<!--keep-->", proposed);
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<Input><Value>A</Value></Input>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            Assert.Contains("<Last", (string)Field(renderer.Editor, "_after").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Equal(proposed, settings["xsltText"]);
+            Assert.Equal("keep", settings["unknown"]);
+            var reopened = JsonSerializer.Deserialize<Dictionary<string, string>>(JsonSerializer.Serialize(settings))!;
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Value>A</Value></Input>"), "application/xml", new Dictionary<string, string>())]);
+            var output = await new Mulse.CompatibilityPack.XsltRenderModule().RenderAsync(new("test", "ui-append", DateTimeOffset.UtcNow), batch,
+                new() { Module = "xslt-render", Settings = reopened }, TestContext.Current.CancellationToken);
+            var xml = System.Xml.Linq.XDocument.Parse(Assert.Single(output.Payloads).GetText());
+            Assert.Equal("A", xml.Root!.Element("First")!.Value);
+            Assert.NotNull(xml.Root.Element("Last"));
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+        });
+    }
+
+    [Theory]
+    [InlineData("schema")]
+    [InlineData("ancestor")]
+    public async Task StructuralAppend_ReviewedProposalRejectsChangedContext(string change)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("structural flow");
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await PrepareStructural(renderer, root);
+            await renderer.ButtonAsync(root, "Propose empty element");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<Input/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            if (change == "schema")
+            {
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema + " " });
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+                Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            }
+            else { workspace.RecordMutation(workspace.Root.Identity); workspace.RecordMutation(workspace.Root.Identity); }
+            await Call(renderer.Editor, "ApplyAsync");
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_ProtectsUnappliedFieldDraft()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+            var field = Analysis(renderer.Editor).Fields.Single(item => item.Value == "/Input/Value");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = "/Input/Other" });
+            await renderer.ButtonAsync(root, "Find insertion parents");
+            Assert.Contains("discard visual field edits", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            Assert.Null(Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor));
+            Assert.Equal("/Input/Other", ((Dictionary<string, string>)Field(renderer.Editor, "_values").GetValue(renderer.Editor)!)[field.Id]);
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_WithoutSchema_ReviewsAppliesAndUndoes()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("schema-free");
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["other"] = "keep" };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            await renderer.ButtonAsync(root, "Find insertion parents");
+            var structure = (XsltStructuralAnalysisResponseViewModel)Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor)!;
+            var parent = Assert.Single(structure.Parents, item => item.Name == "Result");
+            await renderer.EventAsync(root, "aria-label", "XSLT insertion parent", "onchange", new ChangeEventArgs { Value = parent.Handle });
+            await renderer.EventAsync(root, "aria-label", "XSLT new element name", "oninput", new ChangeEventArgs { Value = "Last" });
+            await renderer.ButtonAsync(root, "Propose empty element");
+            Assert.Contains("No target XSD was supplied; element name, order and cardinality were not schema-checked.", renderer.Text(root));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<Input/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            Assert.Contains("<Last", (string)Field(renderer.Editor, "_after").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Contains("<Last", settings["xsltText"]);
+            Assert.Equal("keep", settings["other"]);
+            var reopened = JsonSerializer.Deserialize<Dictionary<string, string>>(JsonSerializer.Serialize(settings))!;
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Value>A</Value></Input>"), "application/xml", new Dictionary<string, string>())]);
+            var output = await new Mulse.CompatibilityPack.XsltRenderModule().RenderAsync(new("test", "schema-free-append", DateTimeOffset.UtcNow), batch,
+                new() { Module = "xslt-render", Settings = reopened }, TestContext.Current.CancellationToken);
+            var xml = System.Xml.Linq.XDocument.Parse(Assert.Single(output.Payloads).GetText());
+            Assert.Equal("A", xml.Root!.Element("First")!.Value);
+            Assert.NotNull(xml.Root.Element("Last"));
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_DesignerSaveAndReopenPreservesAppliedMap()
+    {
+        var original = XmlMappingTests.Pipeline();
+        var baseline = new PipelineDefinition
+        {
+            Id = original.Id, Enabled = false, Fetches = original.Fetches, Parses = original.Parses,
+            Deliveries = [new() { Render = new() { Module = "xslt-render", Settings = new() { ["xsltText"] = StructuralSource, ["custom"] = "keep" } }, Delivers = original.Deliveries[0].Delivers }]
+        };
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        var designer = new Designer();
+        Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
+        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
+        Invoke(designer, "BuildFromFlow", FlowView(baseline));
+        var node = ((System.Collections.IEnumerable)Property(designer, "MappingNodes").GetValue(designer)!).Cast<object>()
+            .Single(item => (string)Property(item, "ModuleId").GetValue(item)! == "xslt-render");
+        var settings = (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!;
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("designer save");
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await PrepareStructural(renderer, root, withSchema: false);
+            await renderer.ButtonAsync(root, "Propose empty element");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<Input/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+        });
+        await Call(designer, "SaveAsync");
+        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
+        var saved = Assert.IsType<PipelineDefinition>(handler.Saved);
+        Invoke(designer, "BuildFromFlow", FlowView(saved));
+        var reopened = ((System.Collections.IEnumerable)Property(designer, "MappingNodes").GetValue(designer)!).Cast<object>()
+            .Single(item => (string)Property(item, "ModuleId").GetValue(item)! == "xslt-render");
+        var reopenedSettings = (Dictionary<string, string>)Property(reopened, "Settings").GetValue(reopened)!;
+        Assert.Equal("keep", reopenedSettings["custom"]);
+        Assert.Contains("<Last", reopenedSettings["xsltText"]);
+        var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Value>A</Value></Input>"), "application/xml", new Dictionary<string, string>())]);
+        var output = await new XsltRenderModule().RenderAsync(new("test", "designer-append", DateTimeOffset.UtcNow), batch,
+            new() { Module = "xslt-render", Settings = reopenedSettings }, TestContext.Current.CancellationToken);
+        var xml = System.Xml.Linq.XDocument.Parse(Assert.Single(output.Payloads).GetText());
+        Assert.Equal("A", xml.Root!.Element("First")!.Value);
+        Assert.NotNull(xml.Root.Element("Last"));
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("not an XSD")]
+    public async Task StructuralAppend_SuppliedInvalidSchemaIsNeverIgnored(string schema)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountAsync(settings);
+            await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = schema });
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            await renderer.ButtonAsync(root, "Find insertion parents");
+            if (schema != " ")
+            {
+                var analysis = (XsltStructuralAnalysisResponseViewModel)Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor)!;
+                var parent = Assert.Single(analysis.Parents, item => item.Name == "Result");
+                await renderer.EventAsync(root, "aria-label", "XSLT insertion parent", "onchange", new ChangeEventArgs { Value = parent.Handle });
+                await renderer.EventAsync(root, "aria-label", "XSLT new element name", "oninput", new ChangeEventArgs { Value = "Last" });
+                await renderer.ButtonAsync(root, "Propose empty element");
+            }
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Theory]
+    [InlineData("analysis", "schema")]
+    [InlineData("append", "schema")]
+    [InlineData("analysis", "add-schema")]
+    [InlineData("append", "add-schema")]
+    [InlineData("append", "name")]
+    [InlineData("append", "ancestor")]
+    public async Task StructuralAppend_DelayedResponsesCannotRestoreChangedDraft(string operation, string change)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("structural flow");
+        var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+        var root = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var id = await renderer.MountWorkspaceAsync(settings, workspace);
+            if (operation == "append") await PrepareStructural(renderer, id, change != "add-schema");
+            else
+            {
+                if (change != "add-schema")
+                    await renderer.EventAsync(id, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+                await renderer.ButtonAsync(id, "Analyze inline XSLT");
+            }
+            return id;
+        });
+        handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = renderer.Dispatcher.InvokeAsync(() => renderer.ButtonAsync(root, operation == "analysis" ? "Find insertion parents" : "Propose empty element"));
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            if (change == "schema")
+            {
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema + " " });
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+            }
+            else if (change == "add-schema")
+            {
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+                await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = "" });
+            }
+            else if (change == "name") await renderer.EventAsync(root, "aria-label", "XSLT new element name", "oninput", new ChangeEventArgs { Value = "Other" });
+            else workspace.RecordMutation(workspace.Root.Identity);
+        });
+        handler.Pause.SetResult(true);
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        await renderer.Dispatcher.InvokeAsync(() =>
+        {
+            if (operation == "analysis" || change is "schema" or "add-schema") Assert.Null(Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_WorkspaceReplacementClearsSchemaAndReview()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var first = new MappingWorkspaceSession(); first.BeginDraft("first");
+            var second = new MappingWorkspaceSession(); second.BeginDraft("second");
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountWorkspaceAsync(settings, first);
+            await PrepareStructural(renderer, root);
+            await renderer.ButtonAsync(root, "Propose empty element");
+            Assert.NotNull(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await renderer.ReplaceWorkspaceAsync(root, second);
+            Assert.Equal("", renderer.Value(root, "XSLT target XSD"));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await renderer.ReplaceWorkspaceAsync(root, first);
+            Assert.Equal(StructuralSchema, renderer.Value(root, "XSLT target XSD"));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_IdenticalOwnerSwitchCannotReuseSchemaOrReview()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var first = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var second = new Dictionary<string, string>(first);
+            var root = await renderer.MountAsync(first);
+            await PrepareStructural(renderer, root);
+            await renderer.ButtonAsync(root, "Propose empty element");
+            await renderer.ReplaceAsync(root, second);
+            Assert.Equal("", renderer.Value(root, "XSLT target XSD"));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await Call(renderer.Editor, "ApplyAsync");
+            Assert.Equal(StructuralSource, first["xsltText"]);
+            Assert.Equal(StructuralSource, second["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_NewDraftInSameSessionCannotReuseSchemaOrReview()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("first");
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await PrepareStructural(renderer, root);
+            await renderer.ButtonAsync(root, "Propose empty element");
+            workspace.BeginDraft("second");
+            await renderer.ReplaceWorkspaceAsync(root, workspace);
+            Assert.Equal("", renderer.Value(root, "XSLT target XSD"));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
+    public async Task StructuralAppend_RejectsWrongParentAndCancelPreservesExactSource()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = StructuralSource };
+            var root = await renderer.MountAsync(settings);
+            await PrepareStructural(renderer, root);
+            var structure = (XsltStructuralAnalysisResponseViewModel)Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor)!;
+            var child = Assert.Single(structure.Parents, item => item.Name == "First");
+            await renderer.EventAsync(root, "aria-label", "XSLT insertion parent", "onchange", new ChangeEventArgs { Value = child.Handle });
+            await renderer.ButtonAsync(root, "Propose empty element");
+            Assert.Contains("static literal root", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await renderer.ButtonAsync(root, "Cancel structural proposal");
+            Assert.Null(Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor));
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+        });
+    }
+
+    private static async Task PrepareStructural(CanvasRenderer renderer, int root, bool withSchema = true)
+    {
+        if (withSchema)
+            await renderer.EventAsync(root, "aria-label", "XSLT target XSD", "oninput", new ChangeEventArgs { Value = StructuralSchema });
+        await renderer.ButtonAsync(root, "Analyze inline XSLT");
+        await renderer.ButtonAsync(root, "Find insertion parents");
+        var structure = (XsltStructuralAnalysisResponseViewModel)Field(renderer.Editor, "_structuralAnalysis").GetValue(renderer.Editor)!;
+        var parent = Assert.Single(structure.Parents, item => item.Name == "Result");
+        await renderer.EventAsync(root, "aria-label", "XSLT insertion parent", "onchange", new ChangeEventArgs { Value = parent.Handle });
+        await renderer.EventAsync(root, "aria-label", "XSLT new element name", "oninput", new ChangeEventArgs { Value = "Last" });
+    }
+
     [Fact]
     public async Task Proposal_IsExplicitComparedConfirmedAndUndoRestoresOnlyXslt()
     {
@@ -180,6 +554,203 @@ public sealed class XsltVisualProposalUiTests
             await Call(editor, "UndoAsync");
             Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
         });
+    }
+
+    [Theory]
+    [InlineData("build")]
+    [InlineData("compare")]
+    [InlineData("apply")]
+    public async Task AncestorMutation_CannotBeReauthorizedByLocalReviewActions(string stage)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        using var editor = Editor(http);
+        var (workspace, parent) = AttachWorkspace(editor);
+        var original = JsonSerializer.Serialize(Settings(editor));
+        await Call(editor, "AnalyzeAsync");
+        var field = Analysis(editor).Fields.Single(item => item.Value == "A & B");
+        Invoke(editor, "Edit", field.Id, "Reviewed");
+        if (stage != "build") await Call(editor, "BuildProposalAsync");
+        if (stage == "apply")
+        {
+            Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+        }
+        workspace.RecordMutation(parent.Identity, "changed");
+        workspace.RecordMutation(parent.Identity, "parent source");
+        Invoke(editor, "OnParametersSet");
+        var scope = (MappingOwnerScope)Field(editor, "_workspaceScope").GetValue(editor)!;
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "BuildProposal").Status);
+        Assert.Equal(MappingCapabilityStatus.Unavailable, workspace.GetCapability(scope.Identity, "Apply").Status);
+        if (stage == "build") await Call(editor, "BuildProposalAsync");
+        else if (stage == "compare")
+        {
+            Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await Call(editor, "CompareAsync");
+        }
+        else await Call(editor, "ApplyAsync");
+        Assert.Equal(original, JsonSerializer.Serialize(Settings(editor)));
+        Assert.Contains("changed", (string)Field(editor, "_error").GetValue(editor)!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(stage == "apply" ? 2 : 0, handler.PreviewRequests);
+        Assert.Equal("Reviewed", ((Dictionary<string, string>)Field(editor, "_values").GetValue(editor)!)[field.Id]);
+    }
+
+    [Fact]
+    public async Task RenderedWorkspace_RejectsReviewedApplyAfterAncestorChange()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession();
+            workspace.BeginDraft("rendered flow");
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing, ["other"] = "keep" };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = "Reviewed" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            workspace.RecordMutation(workspace.Root.Identity);
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Contains("review changed", (string)Field(renderer.Editor, "_error").GetValue(renderer.Editor)!);
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Equal("keep", settings["other"]);
+        });
+    }
+
+    [Fact]
+    public async Task LocalSampleAndFieldChanges_RetainValidUndoAfterDraftIsReverted()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        AttachWorkspace(editor);
+        var original = JsonSerializer.Serialize(Settings(editor));
+        await Prepare(editor);
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+        await Call(editor, "CompareAsync");
+        Field(editor, "_approved").SetValue(editor, true);
+        await Call(editor, "ApplyAsync");
+        await Call(editor, "AnalyzeAsync");
+        var field = Analysis(editor).Fields.Single(item => item.Value == "Reviewed");
+        Invoke(editor, "Edit", field.Id, "new draft");
+        await Call(editor, "UndoAsync");
+        Assert.Contains("protect unapplied visual edits", (string)Field(editor, "_error").GetValue(editor)!);
+        Invoke(editor, "Edit", field.Id, "Reviewed");
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'><b:Other/></b:Billing>" });
+        await Call(editor, "UndoAsync");
+        Assert.Equal(original, JsonSerializer.Serialize(Settings(editor)));
+    }
+
+    [Fact]
+    public async Task StaleFieldDraft_CanBeRevertedAndReanalyzedForTheCurrentOwner()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        var (workspace, parent) = AttachWorkspace(editor);
+        await Call(editor, "AnalyzeAsync");
+        var field = Analysis(editor).Fields.Single(item => item.Value == "A & B");
+        Invoke(editor, "Edit", field.Id, "draft");
+        workspace.RecordMutation(parent.Identity, "changed");
+        Invoke(editor, "OnParametersSet");
+        await Call(editor, "AnalyzeAsync");
+        Assert.Contains("protect unapplied visual edits", (string)Field(editor, "_error").GetValue(editor)!);
+        Invoke(editor, "Edit", field.Id, "A & B");
+        await Call(editor, "BuildProposalAsync");
+        Assert.Contains("owner changed", (string)Field(editor, "_error").GetValue(editor)!);
+        await Call(editor, "AnalyzeAsync");
+        Invoke(editor, "Edit", Analysis(editor).Fields.Single(item => item.Value == "A & B").Id, "new draft");
+        await Call(editor, "BuildProposalAsync");
+        Assert.Contains("new draft", (string)Field(editor, "_proposed").GetValue(editor)!);
+        Assert.Equal(XsltVisualProposalTests.Billing, Settings(editor)["xsltText"]);
+    }
+
+    [Fact]
+    public async Task LocalSampleChange_RetainsCurrentProposalButNotStaleUndo()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        var (workspace, parent) = AttachWorkspace(editor);
+        await Prepare(editor);
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+        await Call(editor, "CompareAsync");
+        Field(editor, "_approved").SetValue(editor, true);
+        await Call(editor, "ApplyAsync");
+        Assert.Contains("Reviewed", Settings(editor)["xsltText"]);
+        var applied = JsonSerializer.Serialize(Settings(editor));
+        workspace.RecordMutation(parent.Identity, "changed");
+        workspace.RecordMutation(parent.Identity, "parent source");
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'><b:Other/></b:Billing>" });
+        await Call(editor, "UndoAsync");
+        Assert.Equal(applied, JsonSerializer.Serialize(Settings(editor)));
+        Assert.Contains("undo is blocked", (string)Field(editor, "_error").GetValue(editor)!);
+    }
+
+    [Theory]
+    [InlineData("analyze")]
+    [InlineData("proposal")]
+    [InlineData("comparison")]
+    public async Task AncestorMutation_RejectsDelayedResponses(string operation)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        using var editor = Editor(http);
+        var (workspace, parent) = AttachWorkspace(editor);
+        if (operation != "analyze") await Prepare(editor);
+        handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = Call(editor, operation == "analyze" ? "AnalyzeAsync" : operation == "proposal" ? "BuildProposalAsync" : "CompareAsync");
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        workspace.RecordMutation(parent.Identity, "changed");
+        workspace.RecordMutation(parent.Identity, "parent source");
+        Invoke(editor, "OnParametersSet");
+        handler.Pause.SetResult(true);
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        if (operation == "analyze") Assert.Null(Field(editor, "_analysis").GetValue(editor));
+        if (operation == "proposal") Assert.Null(Field(editor, "_proposed").GetValue(editor));
+        Assert.Null(Field(editor, "_before").GetValue(editor));
+        Assert.Null(Field(editor, "_after").GetValue(editor));
+        Assert.Equal(operation == "comparison" ? 1 : 0, handler.PreviewRequests);
+        Assert.Equal(XsltVisualProposalTests.Billing, Settings(editor)["xsltText"]);
+    }
+
+    [Theory]
+    [InlineData("analyze")]
+    [InlineData("proposal")]
+    [InlineData("comparison")]
+    public async Task ReplacingWorkspace_CannotRevivePriorReviewOrItsDelayedResponse(string operation)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        using var editor = Editor(http);
+        var (first, parent) = AttachWorkspace(editor);
+        if (operation != "analyze") await Prepare(editor);
+        handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = Call(editor, operation == "analyze" ? "AnalyzeAsync" : operation == "proposal" ? "BuildProposalAsync" : "CompareAsync");
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var second = new MappingWorkspaceSession();
+        second.BeginDraft("second");
+        Property(editor, "MappingWorkspace").SetValue(editor, second);
+        Property(editor, "ParentOwnerScope").SetValue(editor, second.Root);
+        Invoke(editor, "OnParametersSet");
+        Property(editor, "MappingWorkspace").SetValue(editor, first);
+        Property(editor, "ParentOwnerScope").SetValue(editor, parent);
+        Invoke(editor, "OnParametersSet");
+        handler.Pause.SetResult(true);
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        if (operation == "analyze") Assert.Null(Field(editor, "_analysis").GetValue(editor));
+        if (operation == "proposal") Assert.Null(Field(editor, "_proposed").GetValue(editor));
+        Assert.Null(Field(editor, "_before").GetValue(editor));
+        await Call(editor, "CompareAsync");
+        Assert.Contains("changed", (string)Field(editor, "_error").GetValue(editor)!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(operation == "comparison" ? 1 : 0, handler.PreviewRequests);
+        Assert.Equal(XsltVisualProposalTests.Billing, Settings(editor)["xsltText"]);
     }
 
     [Theory]
@@ -583,6 +1154,140 @@ public sealed class XsltVisualProposalUiTests
             Assert.Equal(changed["xsltText"], Settings(reopened)["xsltText"]);
             Assert.Null(Field(reopened, "_undo").GetValue(reopened));
         });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructuralAppend_NestedChoiceSaveReopenAndProductionDispatchPreserveSiblings(bool pipeline)
+    {
+        const string identity = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><xsl:copy-of select='.'/></xsl:template></xsl:stylesheet>";
+        var map = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["custom"] = "keep" };
+        var siblingStage = new Dictionary<string, string> { ["xsltText"] = identity, ["custom"] = "second stage" };
+        var stages = JsonSerializer.Serialize(new[] { new { module = "xslt-render", settings = map }, new { module = "xslt-render", settings = siblingStage } });
+        var top = new Dictionary<string, string> { ["metadataKey"] = "Map", ["batchMode"] = "PerSelection", ["custom"] = "owner", ["casesJson"] = JsonSerializer.Serialize(new[]
+        {
+            new { value = "North", module = pipeline ? "render-pipeline" : "xslt-render", settings = pipeline ? new Dictionary<string, string> { ["stagesJson"] = stages, ["custom"] = "pipeline" } : map },
+            new { value = "South", module = "xslt-render", settings = map }
+        }) };
+        var originalCases = top["casesJson"];
+        var baseline = XmlMappingTests.Pipeline();
+        var flow = new PipelineDefinition
+        {
+            Id = baseline.Id, Enabled = false, Fetches = baseline.Fetches, Parses = baseline.Parses,
+            Deliveries = [new() { Render = new() { Module = "render-dispatch", Settings = top }, Delivers = baseline.Deliveries[0].Delivers }]
+        };
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        var designer = new Designer();
+        Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
+        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
+        Invoke(designer, "BuildFromFlow", FlowView(flow));
+        var node = ((System.Collections.IEnumerable)Property(designer, "MappingNodes").GetValue(designer)!).Cast<object>()
+            .Single(item => (string)Property(item, "ModuleId").GetValue(item)! == "render-dispatch");
+        var settings = (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!;
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            ModuleViewModel[] modules = [new("xslt-render", "XSLT", "Render", "Custom stylesheet", [], [], [], []), new("render-pipeline", "Pipeline", "Render", "Ordered maps", [], [], [], [])];
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("nested designer save");
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<RenderDispatchEditor>(0);
+                builder.AddAttribute(1, "Settings", settings);
+                builder.AddAttribute(2, "Modules", modules);
+                builder.AddAttribute(3, "SettingsModule", "render-dispatch");
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<MappingWorkspaceSession>>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Value"] = workspace, ["ChildContent"] = child }));
+            Assert.True(activator.Dispatch.TryOpenChoice("North"));
+            var editor = activator.Target(pipeline);
+            Assert.Same(workspace, editor.MappingWorkspace);
+            await Call(editor, "AnalyzeAsync");
+            await Call(editor, "AnalyzeStructureAsync");
+            var analysis = Assert.IsType<XsltStructuralAnalysisResponseViewModel>(Field(editor, "_structuralAnalysis").GetValue(editor));
+            var parent = Assert.Single(analysis.Parents, item => item.Name == "Result");
+            Invoke(editor, "SetStructuralParent", new ChangeEventArgs { Value = parent.Handle });
+            Invoke(editor, "SetStructuralName", new ChangeEventArgs { Value = "Last" });
+            await Call(editor, "BuildStructuralProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<Input><Value>A</Value></Input>");
+            await Call(editor, "CompareAsync");
+            Assert.Equal(originalCases, settings["casesJson"]);
+            Field(editor, "_approved").SetValue(editor, true);
+            await Call(editor, "ApplyAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            Assert.Contains("<Last", Settings(editor)["xsltText"]);
+            Assert.NotEqual(originalCases, settings["casesJson"]);
+            var undoTicket = Assert.IsType<MappingOperationTicket>(Field(editor, "_undoTicket").GetValue(editor));
+            Assert.True((bool)Invoke(editor, "UndoCurrent")!, $"ticket={undoTicket.Revision}, current={workspace.Get(undoTicket.Owner).Revision}, parent={editor.ParentOwnerScope?.Kind}");
+            await Call(editor, "UndoAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            Assert.Equal(StructuralSource, Settings(editor)["xsltText"]);
+            var undoneChoices = RenderDispatchDefinition.Read(settings["casesJson"]);
+            var undoneSettings = pipeline ? RenderPipelineDefinition.Read(undoneChoices[0].Settings["stagesJson"])[0].Settings : undoneChoices[0].Settings;
+            Assert.Equal(StructuralSource, undoneSettings["xsltText"]);
+            Assert.Equal(map, undoneChoices[1].Settings);
+            await Call(editor, "AnalyzeAsync");
+            await Call(editor, "AnalyzeStructureAsync");
+            analysis = Assert.IsType<XsltStructuralAnalysisResponseViewModel>(Field(editor, "_structuralAnalysis").GetValue(editor));
+            parent = Assert.Single(analysis.Parents, item => item.Name == "Result");
+            Invoke(editor, "SetStructuralParent", new ChangeEventArgs { Value = parent.Handle });
+            Invoke(editor, "SetStructuralName", new ChangeEventArgs { Value = "Last" });
+            await Call(editor, "BuildStructuralProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<Input><Value>A</Value></Input>");
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+            await Call(editor, "ApplyAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            var applied = Settings(editor)["xsltText"];
+            workspace.RecordMutation(workspace.Root.Identity);
+            workspace.RecordMutation(workspace.Root.Identity);
+            await Call(editor, "UndoAsync");
+            Assert.Contains("protect newer edits", (string)Field(editor, "_error").GetValue(editor)!);
+            Assert.Equal(applied, Settings(editor)["xsltText"]);
+        });
+        await Call(designer, "SaveAsync");
+        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
+        var saved = Assert.IsType<PipelineDefinition>(handler.Saved);
+        Invoke(designer, "BuildFromFlow", FlowView(saved));
+        var reopenedNode = ((System.Collections.IEnumerable)Property(designer, "MappingNodes").GetValue(designer)!).Cast<object>()
+            .Single(item => (string)Property(item, "ModuleId").GetValue(item)! == "render-dispatch");
+        var reopened = (Dictionary<string, string>)Property(reopenedNode, "Settings").GetValue(reopenedNode)!;
+        Assert.Equal("owner", reopened["custom"]);
+        Assert.Equal("PerSelection", reopened["batchMode"]);
+        var choices = RenderDispatchDefinition.Read(reopened["casesJson"]);
+        Assert.Equal(new[] { "North", "South" }, choices.Select(choice => choice.Value));
+        Assert.Equal(map, choices[1].Settings);
+        IReadOnlyDictionary<string, string> edited = choices[0].Settings;
+        if (pipeline)
+        {
+            Assert.Equal("pipeline", edited["custom"]);
+            var reopenedStages = RenderPipelineDefinition.Read(edited["stagesJson"]);
+            Assert.Equal(new[] { "xslt-render", "xslt-render" }, reopenedStages.Select(stage => stage.Module));
+            Assert.Equal(siblingStage, reopenedStages[1].Settings);
+            edited = reopenedStages[0].Settings;
+        }
+        Assert.Equal("keep", edited["custom"]);
+        Assert.Contains("<Last", edited["xsltText"]);
+
+        var catalog = new FakeExecutableModuleCatalog().AddRender(new XsltRenderModule());
+        await using var runtimeServices = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
+        var invoker = new Service.Modules.RenderModuleInvoker(runtimeServices);
+        catalog.AddRender(new RenderPipelineModule(invoker));
+        var batch = new IntegrationBatch([new("north.xml", BinaryData.FromString("<Input><Value>A</Value></Input>"), "application/xml", new Dictionary<string, string> { ["Map"] = "North" }),
+            new("south.xml", BinaryData.FromString("<Input><Value>B</Value></Input>"), "application/xml", new Dictionary<string, string> { ["Map"] = "South" })]);
+        var result = await new RenderDispatchModule(invoker).RenderAsync(new("test", "nested-append", DateTimeOffset.UtcNow), batch,
+            new() { Module = "render-dispatch", Settings = reopened }, TestContext.Current.CancellationToken);
+        Assert.Equal(2, result.Count);
+        var north = System.Xml.Linq.XDocument.Parse(result.Payloads[0].GetText());
+        var south = System.Xml.Linq.XDocument.Parse(result.Payloads[1].GetText());
+        Assert.Equal("A", north.Root!.Element("First")!.Value);
+        Assert.NotNull(north.Root.Element("Last"));
+        Assert.Equal("B", south.Root!.Element("First")!.Value);
+        Assert.Null(south.Root.Element("Last"));
     }
 
     [Fact]
@@ -1097,6 +1802,33 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task SourceTabDownload_ExcludesUnappliedVisualProposal()
+    {
+        using var http = Client(new ProposalHandler());
+        var browser = new ExportBrowser();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(browser).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
+            var root = await renderer.MountAsync(settings, tabbed: true);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Analysis(renderer.Editor).Fields.Single(item => item.Value == "A & B");
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = "Not yet applied" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
+            Assert.Contains("Not yet applied", proposed);
+            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Download inline XSLT");
+            Assert.Equal(XsltVisualProposalTests.Billing, System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(browser.Content!)));
+            Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
+            Assert.Equal(proposed, Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+        });
+    }
+
+    [Fact]
     public async Task TabbedEditor_AutomaticallyAnalyzesOnlyWhenActiveAndPreservesReviewAcrossViews()
     {
         var handler = new ProposalHandler();
@@ -1177,8 +1909,18 @@ public sealed class XsltVisualProposalUiTests
                 { ["Settings"] = settings, ["Tabbed"] = tabbed, ["AutoAnalyze"] = autoAnalyze, ["Active"] = active }));
             return root;
         }
+        public async Task<int> MountWorkspaceAsync(Dictionary<string, string> settings, MappingWorkspaceSession workspace)
+        {
+            var host = (WorkspaceHost)InstantiateComponent(typeof(WorkspaceHost));
+            var root = AssignRootComponentId(host);
+            await RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?>
+                { ["Settings"] = settings, ["Workspace"] = workspace, ["Capture"] = (Action<XsltVisualProposalEditor>)(editor => Editor = editor) }));
+            return root;
+        }
         public Task ReplaceAsync(int root, Dictionary<string, string> settings)
             => RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings }));
+        public Task ReplaceWorkspaceAsync(int root, MappingWorkspaceSession workspace)
+            => RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?> { ["Workspace"] = workspace }));
         public Task SetActiveAsync(int root, bool active)
             => RenderRootComponentAsync(root, ParameterView.FromDictionary(new Dictionary<string, object?> { ["Active"] = active }));
         public string? Value(int root, string label) => AttributeValue(root, label, "value");
@@ -1186,6 +1928,11 @@ public sealed class XsltVisualProposalUiTests
             .FirstOrDefault(frame => frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == attribute).AttributeValue?.ToString();
         public IReadOnlyList<string> AriaLabels(int root) => Attributes(root, null, "aria-label");
         public IReadOnlyList<string> OptionValues(int root) => Attributes(root, "option", "value");
+        public string Text(int root) => string.Concat(Components(root).SelectMany(id =>
+        {
+            var frames = GetCurrentRenderTreeFrames(id);
+            return frames.Array.Take(frames.Count).Where(frame => frame.FrameType == RenderTreeFrameType.Text).Select(frame => frame.TextContent);
+        }));
         private IReadOnlyList<string> Attributes(int root, string? elementName, string attribute)
         {
             var values = new List<string>();
@@ -1233,6 +1980,27 @@ public sealed class XsltVisualProposalUiTests
                     foreach (var id in Components(frames.Array[index].ComponentId)) yield return id;
         }
     }
+
+    private sealed class WorkspaceHost : ComponentBase
+    {
+        [Parameter] public Dictionary<string, string> Settings { get; set; } = [];
+        [Parameter] public MappingWorkspaceSession Workspace { get; set; } = default!;
+        [Parameter] public Action<XsltVisualProposalEditor> Capture { get; set; } = default!;
+
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<CascadingValue<MappingWorkspaceSession>>(0);
+            builder.AddAttribute(1, "Value", Workspace);
+            builder.AddAttribute(2, "ChildContent", (RenderFragment)(child =>
+            {
+                child.OpenComponent<XsltVisualProposalEditor>(0);
+                child.AddAttribute(1, "Settings", Settings);
+                child.AddComponentReferenceCapture(2, component => Capture((XsltVisualProposalEditor)component));
+                child.CloseComponent();
+            }));
+            builder.CloseComponent();
+        }
+    }
 #pragma warning restore BL0006
 
     private static async Task Prepare(XsltVisualProposalEditor editor)
@@ -1243,6 +2011,16 @@ public sealed class XsltVisualProposalUiTests
         await Call(editor, "BuildProposalAsync");
         Field(editor, "_sample").SetValue(editor, "<b:Billing xmlns:b='urn:billing'/>");
     }
+    private static (MappingWorkspaceSession Workspace, MappingOwnerScope Parent) AttachWorkspace(XsltVisualProposalEditor editor)
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("test flow");
+        var parent = workspace.GetOwner(workspace.Root, new object(), "container", "parent source");
+        Property(editor, "MappingWorkspace").SetValue(editor, workspace);
+        Property(editor, "ParentOwnerScope").SetValue(editor, parent);
+        Invoke(editor, "OnParametersSet");
+        return (workspace, parent);
+    }
     private static XsltVisualProposalEditor Editor(HttpClient http)
     {
         var editor = new XsltVisualProposalEditor();
@@ -1252,6 +2030,8 @@ public sealed class XsltVisualProposalUiTests
         Invoke(editor, "OnParametersSet");
         return editor;
     }
+    private static readonly JsonSerializerOptions FlowOptions = new(JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+    private static FlowViewModel FlowView(PipelineDefinition pipeline) => JsonSerializer.Deserialize<FlowViewModel>(JsonSerializer.Serialize(FlowMappings.MapFlow(pipeline), FlowOptions), FlowOptions)!;
     private static HttpClient Client(ProposalHandler handler) => new(handler) { BaseAddress = new("http://localhost/") };
     private static Dictionary<string, string> Settings(object editor) => (Dictionary<string, string>)Property(editor, "Settings").GetValue(editor)!;
     private static XsltVisualProposalResponseViewModel Analysis(object editor) => (XsltVisualProposalResponseViewModel)Field(editor, "_analysis").GetValue(editor)!;
@@ -1259,6 +2039,12 @@ public sealed class XsltVisualProposalUiTests
     private static PropertyInfo Property(object target, string name) => target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
     private static Task Call(object target, string name) => (Task)Invoke(target, name)!;
+    private sealed class TestNavigation : NavigationManager
+    {
+        public TestNavigation() => Initialize("http://localhost/", "http://localhost/designer");
+        protected override void NavigateToCore(string uri, bool forceLoad) => Uri = ToAbsoluteUri(uri).ToString();
+    }
+
     private sealed class ProposalActivator : IComponentActivator
     {
         public XsltVisualProposalEditor? Editor { get; private set; }
@@ -1287,6 +2073,18 @@ public sealed class XsltVisualProposalUiTests
             return component;
         }
     }
+    private sealed class ExportBrowser : Microsoft.JSInterop.IJSRuntime, Microsoft.JSInterop.IJSObjectReference
+    {
+        public string? Content { get; private set; }
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => InvokeAsync<T>(identifier, CancellationToken.None, args);
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (identifier == "downloadFile") Content = (string)args![2]!;
+            return typeof(T) == typeof(Microsoft.JSInterop.IJSObjectReference) ? ValueTask.FromResult((T)(object)this) : ValueTask.FromResult(default(T)!);
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {
         public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => Result<T>();
@@ -1313,21 +2111,37 @@ public sealed class XsltVisualProposalUiTests
     }
     private sealed class ProposalHandler : HttpMessageHandler
     {
+        private readonly Service.Mapping.XsltStructuralProposal _structural = new(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+        public PipelineDefinition? Saved { get; private set; }
         public TaskCompletionSource<bool>? Pause { get; set; }
         public TaskCompletionSource<bool> Entered { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PreviewRequests { get; private set; }
         public int AnalysisRequests { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.RequestUri!.AbsolutePath.EndsWith("/maps/preview", StringComparison.Ordinal)) PreviewRequests++;
+            if (request.RequestUri!.AbsolutePath is "/api/config-values/usages" or "/api/config-values/references")
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<string>()) };
+            if (request.RequestUri.AbsolutePath.EndsWith("/maps/preview", StringComparison.Ordinal)) PreviewRequests++;
             if (request.RequestUri.AbsolutePath.EndsWith("/visual-proposal", StringComparison.Ordinal)) AnalysisRequests++;
             await request.Content!.LoadIntoBufferAsync(cancellationToken);
             if (Pause is not null) { Entered.TrySetResult(true); await Pause.Task.WaitAsync(cancellationToken); }
             try
             {
-                object result = request.RequestUri!.AbsolutePath.EndsWith("/visual-proposal", StringComparison.Ordinal)
+                var path = request.RequestUri.AbsolutePath;
+                if (path == "/api/flows" || path.StartsWith("/api/flows/", StringComparison.Ordinal))
+                {
+                    var text = await request.Content.ReadAsStringAsync(cancellationToken);
+                    Saved = request.Method == HttpMethod.Post ? FlowMappings.MapPipeline(JsonSerializer.Deserialize<CreateFlowRequest>(text, FlowOptions)!)
+                        : FlowMappings.MapPipeline(JsonSerializer.Deserialize<UpdateFlowRequest>(text, FlowOptions)!);
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(FlowMappings.MapFlow(Saved), options: FlowOptions) };
+                }
+                object result = path.EndsWith("/visual-proposal", StringComparison.Ordinal)
                     ? Service.Mapping.XsltVisualProposal.Analyze((await request.Content.ReadFromJsonAsync<XsltVisualProposalRequest>(cancellationToken))!, cancellationToken)
-                    : Service.Mapping.XmlMapWorkspacePreview.Evaluate((await request.Content.ReadFromJsonAsync<XmlMapWorkspaceRequest>(cancellationToken))!, cancellationToken);
+                    : path.EndsWith("/structure/analyze", StringComparison.Ordinal)
+                        ? _structural.Analyze((await request.Content.ReadFromJsonAsync<XsltStructuralAnalysisRequest>(cancellationToken))!, cancellationToken)
+                        : path.EndsWith("/structure/append", StringComparison.Ordinal)
+                            ? _structural.Append((await request.Content.ReadFromJsonAsync<XsltStructuralAppendRequest>(cancellationToken))!, cancellationToken)
+                            : Service.Mapping.XmlMapWorkspacePreview.Evaluate((await request.Content.ReadFromJsonAsync<XmlMapWorkspaceRequest>(cancellationToken))!, cancellationToken);
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(result, result.GetType()) };
             }
             catch (ArgumentException exception)

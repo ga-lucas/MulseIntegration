@@ -2,7 +2,8 @@
 @using System.Text.Json.Serialization
 @using Mulse.Ui.Models
 
-<CascadingValue Value="_workspaceScope">
+@* Revisions are read from the workspace; only identity changes should recascade the owner. *@
+<CascadingValue @key="_workspaceScope?.Identity" Value="_workspaceScope" IsFixed="true">
 <fieldset>
     <legend>Dynamic map / renderer choices</legend>
     <div class="map-tabs" role="group" aria-label="Renderer choice mapping views">
@@ -46,7 +47,7 @@
         {
             var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && string.Equals(module.Id, choice.Module, StringComparison.OrdinalIgnoreCase));
             <div class="setting-row" @key="choice">
-                <label>Selection value <input class="mapping-input" aria-label="Renderer selection value" @bind="choice.Value" @bind:after="Persist" /></label>
+                <label>Selection value <input class="mapping-input" aria-label="Renderer selection value" @bind="choice.Value" @bind:after="() => PersistChoice(choice)" /></label>
                 <label>Renderer
                     <select class="selector" aria-label="Selected renderer module" value="@choice.Module" @onchange="args => ChangeModule(choice, args)">
                         <option value="">Choose a renderer</option>
@@ -62,7 +63,7 @@
                     <button type="button" class="secondary-button" @onclick="ConfirmModuleChange">Replace renderer and clear settings</button>
                     <button type="button" class="secondary-button" @onclick="CancelModuleChange">Keep original renderer</button>
                 }
-                <button type="button" class="secondary-button" @onclick="() => _selectedChoice = choice">Edit map for choice @choice.Value</button>
+                <button type="button" class="secondary-button" @onclick="() => SelectChoice(choice)">Edit map for choice @choice.Value</button>
                 <div hidden="@(_selectedChoice != choice)">
                     <CascadingValue Name="MappingEditorActive" Value="@((bool?)((MappingEditorActive ?? true) && _selectedChoice == choice))">
                     @if (descriptor is not null)
@@ -73,7 +74,7 @@
                         }
                         else
                         {
-                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="Persist" />
+                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="() => PersistChildChoice(choice)" />
                         }
                     }
                     else if (!string.IsNullOrEmpty(choice.Module))
@@ -174,6 +175,8 @@
         try
         {
             if (json.Length > 262144) throw new JsonException("Choices JSON exceeds 262144 characters.");
+            using var document = JsonDocument.Parse(json);
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Renderer choices");
             _choices = JsonSerializer.Deserialize<List<RendererChoice>>(json, Options) ?? throw new JsonException("Expected a choices array, not null.");
             if (_choices.Count > 128 || _choices.Any(choice => choice is null || choice.Value is null || choice.Module is null
                 || choice.Settings is null || choice.Settings.Any(setting => setting.Value is null))) throw new JsonException("Supply at most 128 non-null choices with non-null fields and settings.");
@@ -182,6 +185,20 @@
         RefreshWorkspace();
     }
     private ChoiceSnapshot Snapshot() => Settings.TryGetValue("casesJson", out var json) ? new(true, json) : new(false, null);
+    private bool IsCurrentSource()
+    {
+        if (ReferenceEquals(_loadedOwner, Settings) && Snapshot() == _currentSnapshot) return true;
+        _error = "The renderer choice owner or source changed; reopen the choice before editing.";
+        return false;
+    }
+    private bool IsCurrent(RendererChoice? choice = null)
+    {
+        if (!IsCurrentSource()) return false;
+        if (!_loadFailed && (choice is null || _choices.Contains(choice))) return true;
+        _error = _loadFailed ? "Repair the authoritative choice JSON before graphical edits."
+            : "The renderer choice owner or source changed; reopen the choice before editing.";
+        return false;
+    }
     private static void Push(List<ChoiceSnapshot> history, ChoiceSnapshot snapshot) { if (history.Count == 32) history.RemoveAt(0); history.Add(snapshot); }
     private async Task RestoreAsync(ChoiceSnapshot snapshot)
     {
@@ -192,18 +209,22 @@
     }
     private async Task UndoAsync()
     {
-        if (_undo.Count == 0) return;
+        if (_undo.Count == 0 || !IsCurrentSource()) return;
         var snapshot = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); Push(_redo, _currentSnapshot);
         await RestoreAsync(snapshot);
     }
     private async Task RedoAsync()
     {
-        if (_redo.Count == 0) return;
+        if (_redo.Count == 0 || !IsCurrentSource()) return;
         var snapshot = _redo[^1]; _redo.RemoveAt(_redo.Count - 1); Push(_undo, _currentSnapshot);
         await RestoreAsync(snapshot);
     }
-    private async Task Persist()
+    private Task PersistChoice(RendererChoice choice) => IsCurrent(choice) ? Persist() : Task.CompletedTask;
+    private Task PersistChildChoice(RendererChoice choice) => IsCurrent(choice) ? PersistCore(choice.Settings) : Task.CompletedTask;
+    private Task Persist() => PersistCore(null);
+    private async Task PersistCore(object? childReference)
     {
+        if (!IsCurrent()) return;
         var json = JsonSerializer.Serialize(_choices, Options);
         var snapshot = new ChoiceSnapshot(true, json);
         if (snapshot != _currentSnapshot) { Push(_undo, _currentSnapshot); _redo.Clear(); }
@@ -211,7 +232,8 @@
         _loaded = json; _currentSnapshot = snapshot;
         Settings["casesJson"] = _loaded;
         if (Workspace is not null && _workspaceScope is not null)
-            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
+            _workspaceScope = childReference is null ? Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot)
+                : Workspace.RecordChildMutation(_workspaceScope.Identity, childReference, WorkspaceSnapshot);
         var values = new HashSet<string>(StringComparer.Ordinal);
         _error = _loaded.Length > 262144 ? "Choices JSON exceeds 262144 characters." :
             (!OdxMode && !NativeSelectionMode && _choices.Count == 0) || _choices.Any(choice => string.IsNullOrWhiteSpace(choice.Value) || choice.Value.Length > 2048 || !values.Add(choice.Value)
@@ -223,34 +245,37 @@
     }
     public bool TryOpenChoice(string identity)
     {
-        var matches = _loadFailed ? [] : _choices.Where(choice => string.Equals(choice.Value, identity, StringComparison.Ordinal)).Take(2).ToArray();
+        var matches = IsCurrent() ? _choices.Where(choice => string.Equals(choice.Value, identity, StringComparison.Ordinal)).Take(2).ToArray() : [];
         _selectedChoice = matches.Length == 1 ? matches[0] : null;
         StateHasChanged();
         return _selectedChoice is not null;
     }
+    private void SelectChoice(RendererChoice choice) { if (IsCurrent(choice)) _selectedChoice = choice; }
     private async Task Add()
     {
+        if (!IsCurrent()) return;
         if (_choices.Count >= 128) { _error = "At most 128 choices are supported."; return; }
         _choices.Add(new()); await Persist();
     }
-    private void RequestRemove(RendererChoice choice) { _pendingRemoval = choice; _removalSnapshot = JsonSerializer.Serialize(_choices, Options); }
+    private void RequestRemove(RendererChoice choice) { if (IsCurrent(choice)) { _pendingRemoval = choice; _removalSnapshot = JsonSerializer.Serialize(_choices, Options); } }
     private void CancelRemoval() { _pendingRemoval = null; _removalSnapshot = null; }
     private async Task ConfirmRemovalAsync()
     {
         var choice = _pendingRemoval;
-        var valid = choice is not null && _choices.Contains(choice) && _removalSnapshot == JsonSerializer.Serialize(_choices, Options);
+        var valid = choice is not null && IsCurrent(choice) && _removalSnapshot == JsonSerializer.Serialize(_choices, Options);
         CancelRemoval();
         if (!valid) { _error = "Choices changed; review the removal again."; return; }
         await Remove(choice!);
     }
     private async Task Remove(RendererChoice choice)
     {
+        if (!IsCurrent(choice)) return;
         _choices.Remove(choice);
         if (_selectedChoice == choice) _selectedChoice = null;
         if (_pendingChoice == choice) CancelModuleChange();
         await Persist();
     }
-    private async Task SetSetting(RendererChoice choice, string key, string value) { choice.Settings[key] = value; await Persist(); }
+    private async Task SetSetting(RendererChoice choice, string key, string value) { if (!IsCurrent(choice)) return; choice.Settings[key] = value; await PersistCore(choice.Settings); }
     private async Task SetTopSetting(string key, string value)
     {
         Settings[key] = value;
@@ -260,6 +285,7 @@
     }
     private async Task ChangeModule(RendererChoice choice, ChangeEventArgs args)
     {
+        if (!IsCurrent(choice)) return;
         var module = args.Value?.ToString() ?? "";
         CancelModuleChange();
         if (module == choice.Module) return;
@@ -276,7 +302,7 @@
     private async Task ConfirmModuleChange()
     {
         if (_pendingChoice is not { } choice || _pendingModule is not { } module) return;
-        var valid = _choices.Contains(choice) && _pendingModuleSnapshot == JsonSerializer.Serialize(choice, Options);
+        var valid = IsCurrent(choice) && _pendingModuleSnapshot == JsonSerializer.Serialize(choice, Options);
         CancelModuleChange();
         if (!valid) { _error = "Choice changed; review renderer replacement again."; return; }
         choice.Module = module;
@@ -286,6 +312,7 @@
     private void CancelModuleChange() { _pendingChoice = null; _pendingModule = null; _pendingModuleSnapshot = null; }
     private async Task ReplaceJson(ChangeEventArgs args)
     {
+        if (!IsCurrentSource()) return;
         var snapshot = new ChoiceSnapshot(true, args.Value?.ToString() ?? "");
         if (snapshot == _currentSnapshot) return;
         Push(_undo, _currentSnapshot); _redo.Clear();
