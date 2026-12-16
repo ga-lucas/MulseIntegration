@@ -66,7 +66,6 @@ public sealed class XsltSchemaInsertionTests
     }
 
     [Theory]
-    [InlineData("o:Optional")]
     [InlineData("o:First")]
     [InlineData("o:Unknown")]
     [InlineData("Last")]
@@ -76,6 +75,32 @@ public sealed class XsltSchemaInsertionTests
         var root = Assert.Single(analysis.Parents, item => item.Name == XName.Get("Result", "urn:out"));
         Assert.Throws<ArgumentException>(() => analysis.AppendWithTargetSchema(Source, root.Handle, child, Schema, Token));
         Assert.Equal(Source, XsltVisualProposalTests.Analyze(Source).ProposedXslt);
+    }
+
+    [Fact]
+    public async Task AppendTargetSequence_AllowsOrderedIncompleteTailButNotSkippingRequiredElements()
+    {
+        var empty = Source.Replace("<!-- retained --><o:First><xsl:value-of select='/Input/Value'/></o:First>", "", StringComparison.Ordinal);
+        var initial = XsltStructuralInsertion.Analyze(empty, Token);
+        var root = Assert.Single(initial.Parents, item => item.Name == XName.Get("Result", "urn:out"));
+        Assert.Throws<ArgumentException>(() => initial.AppendWithTargetSchema(empty, root.Handle, "o:Last", Schema, Token));
+        var first = initial.AppendWithTargetSchema(empty, root.Handle, "o:First", Schema, Token);
+        const string inputSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var sourceField = Assert.Single(XmlSchemaInspector.Analyze([inputSchema], Token).Roots.Single().Fields, field => field.LocalPath == "/Input/Value");
+        var targetField = Assert.Single(XmlSchemaInspector.Analyze([Schema], Token).Roots.Single().Fields, field => field.LocalPath == "/Result/First");
+        var connection = XsltStructuralInsertion.Analyze(first, Token, staticRootConnectOnly: true);
+        var target = Assert.Single(connection.Parents, item => item.Name == XName.Get("First", "urn:out"));
+        var connected = connection.ConnectStaticRootField(first, target.Handle, inputSchema, sourceField.Path, Schema, targetField.Path, Token);
+        Assert.Equal("mapped", XDocument.Parse(await Render(connected, "<Input><Value>mapped</Value></Input>")).Root!.Element(XName.Get("First", "urn:out"))!.Value);
+        var next = XsltStructuralInsertion.Analyze(connected, Token);
+        var nextRoot = Assert.Single(next.Parents, item => item.Name == XName.Get("Result", "urn:out"));
+        var optional = next.AppendWithTargetSchema(connected, nextRoot.Handle, "o:Optional", Schema, Token);
+        var finalAnalysis = XsltStructuralInsertion.Analyze(optional, Token);
+        var finalRoot = Assert.Single(finalAnalysis.Parents, item => item.Name == XName.Get("Result", "urn:out"));
+        var complete = finalAnalysis.AppendWithTargetSchema(optional, finalRoot.Handle, "o:Last", Schema, Token);
+        var output = await Render(complete, "<Input/>");
+        Assert.Equal(new[] { "First", "Optional", "Last" }, XDocument.Parse(output).Root!.Elements().Select(element => element.Name.LocalName));
+        XmlMappingSchemas.Validate(output, XmlMappingSchemas.Compile([Schema], Token), "target", Token);
     }
 
     [Theory]

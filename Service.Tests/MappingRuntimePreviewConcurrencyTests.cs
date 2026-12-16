@@ -92,6 +92,35 @@ public sealed class MappingRuntimePreviewConcurrencyTests
     }
 
     [Fact]
+    public async Task NonCooperativeBackends_ContinueAfterDeadlineButCannotPublishLateOutput()
+    {
+        var renderer = new NonCooperativeRenderInvoker(TestContext.Current.CancellationToken);
+        var transform = new NonCooperativeTransformInvoker(TestContext.Current.CancellationToken);
+        using var services = Services(renderInvoker: renderer, moduleInvoker: transform);
+        var renderPreview = MappingRuntimePreview.EvaluateAsync(DispatchRequest("A", "sample"), services, TestContext.Current.CancellationToken);
+        var joinPreview = MappingRuntimePreview.EvaluateAsync(JoinRequest("A", 1), services, TestContext.Current.CancellationToken);
+        try
+        {
+            await Task.WhenAll(renderer.DeadlineObserved, transform.DeadlineObserved).WaitAsync(TestContext.Current.CancellationToken);
+            Assert.False(renderPreview.IsCompleted);
+            Assert.False(joinPreview.IsCompleted);
+            renderer.Release();
+            transform.Release();
+            foreach (var preview in new[] { renderPreview, joinPreview })
+            {
+                var exception = await Assert.ThrowsAsync<ArgumentException>(() => preview);
+                Assert.Contains("15-second cooperative execution budget", exception.Message, StringComparison.Ordinal);
+                Assert.Contains("not a hard timeout", exception.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            renderer.Release();
+            transform.Release();
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentPreviews_RealModuleInvokerHoldsIndependentSharedTransformLeasesThroughCompletionAndCancellation()
     {
         var sharedModule = new LeaseTrackingTransform();
@@ -243,6 +272,38 @@ public sealed class MappingRuntimePreviewConcurrencyTests
 
         public void Release(string marker) => _release.GetOrAdd(marker, _ => NewSignal()).TrySetResult();
         private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class NonCooperativeRenderInvoker(CancellationToken testToken) : IRenderModuleInvoker
+    {
+        private readonly TaskCompletionSource _deadlineObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task DeadlineObserved => _deadlineObserved.Task;
+        public void Release() => _release.TrySetResult();
+
+        public async Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            using var registration = cancellationToken.Register(() => _deadlineObserved.TrySetResult());
+            await _release.Task.WaitAsync(testToken);
+            return batch;
+        }
+    }
+
+    private sealed class NonCooperativeTransformInvoker(CancellationToken testToken) : IModuleInvoker
+    {
+        private readonly TaskCompletionSource _deadlineObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task DeadlineObserved => _deadlineObserved.Task;
+        public void Release() => _release.TrySetResult();
+
+        public async Task<JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context, IReadOnlyList<JsonNode?> inputs,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            using var registration = cancellationToken.Register(() => _deadlineObserved.TrySetResult());
+            await _release.Task.WaitAsync(testToken);
+            return JsonValue.Create("late");
+        }
     }
 
     private sealed class BlockingRenderInvoker : IRenderModuleInvoker

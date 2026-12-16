@@ -25,6 +25,180 @@ public sealed class XsltVisualProposalUiTests
     private const string StructuralSource = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><!--keep--><First><xsl:value-of select='/Input/Value'/></First></Result></xsl:template></xsl:stylesheet>";
     private const string StructuralSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='First' type='xs:string'/><xs:element name='Last' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyMap_CreateAndUndoPreservesOriginalSettings(bool hasBlankSource)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("empty map");
+            var settings = new Dictionary<string, string> { ["parametersJson"] = "{}", ["unknown"] = "keep" };
+            if (hasBlankSource) settings["xsltText"] = "  ";
+            var original = JsonSerializer.Serialize(settings);
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(root, "Create empty XSLT map");
+            Assert.Contains("<Result", settings["xsltText"]);
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input/>"), "application/xml", new Dictionary<string, string>())]);
+            var output = await new XsltRenderModule().RenderAsync(new("test", "empty-map", DateTimeOffset.UtcNow), batch,
+                new() { Module = "xslt-render", Settings = new(settings) }, TestContext.Current.CancellationToken);
+            Assert.Equal("Result", XDocument.Parse(Assert.Single(output.Payloads).GetText()).Root!.Name.LocalName);
+            await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyMap_StarterInputFollowsOwnerWithoutMutatingSource(bool useWorkspace)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var first = new Dictionary<string, string>();
+            var second = new Dictionary<string, string>();
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("starter inputs");
+            var root = useWorkspace ? await renderer.MountWorkspaceAsync(first, workspace) : await renderer.MountAsync(first);
+            var nameId = (string)Field(renderer.Editor, "_newRootNameId").GetValue(renderer.Editor)!;
+            var nsId = (string)Field(renderer.Editor, "_newRootNamespaceId").GetValue(renderer.Editor)!;
+            await renderer.EventAsync(root, "id", nameId, "oninput", new ChangeEventArgs { Value = "Invoice" });
+            await renderer.EventAsync(root, "id", nsId, "oninput", new ChangeEventArgs { Value = "urn:invoice" });
+            await renderer.ReplaceAsync(root, second);
+            Assert.Equal("Result", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+            Assert.Equal("", Field(renderer.Editor, "_newRootNamespace").GetValue(renderer.Editor));
+            await renderer.ReplaceAsync(root, first);
+            Assert.Equal("Invoice", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+            Assert.Equal("urn:invoice", Field(renderer.Editor, "_newRootNamespace").GetValue(renderer.Editor));
+            Assert.Empty(first);
+            Assert.Empty(second);
+            if (useWorkspace)
+            {
+                root = await renderer.MountWorkspaceAsync(first, workspace);
+                Assert.Equal("Invoice", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+                Assert.Equal("urn:invoice", Field(renderer.Editor, "_newRootNamespace").GetValue(renderer.Editor));
+                workspace.BeginDraft("new draft");
+                await renderer.ReplaceAsync(root, first);
+                Assert.Equal("Result", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+                Assert.Equal("", Field(renderer.Editor, "_newRootNamespace").GetValue(renderer.Editor));
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("/missing:Invoice")]
+    [InlineData("/Invoice/Child")]
+    [InlineData("Invoice")]
+    public async Task EmptyMap_InvalidSchemaRootDoesNotChangeDraft(string path)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string>();
+            await renderer.MountAsync(settings);
+            var selection = new XmlSchemaRootSelectionViewModel(new("Invoice", path, []), new Dictionary<string, string>());
+            Invoke(renderer.Editor, "SelectStarterRoot", selection);
+            Assert.Empty(settings);
+            Assert.Equal("Result", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+        });
+    }
+
+    [Fact]
+    public async Task EmptyMap_NamespacedRootUsesProductionRenderer()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string>();
+            var root = await renderer.MountAsync(settings);
+            Field(renderer.Editor, "_newRootName").SetValue(renderer.Editor, "Invoice");
+            Field(renderer.Editor, "_newRootNamespace").SetValue(renderer.Editor, "urn:invoice");
+            await renderer.ButtonAsync(root, "Create empty XSLT map");
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input/>"), "application/xml", new Dictionary<string, string>())]);
+            var output = await new XsltRenderModule().RenderAsync(new("test", "empty-map", DateTimeOffset.UtcNow), batch,
+                new() { Module = "xslt-render", Settings = new(settings) }, TestContext.Current.CancellationToken);
+            Assert.Equal(XName.Get("Invoice", "urn:invoice"), XDocument.Parse(Assert.Single(output.Payloads).GetText()).Root!.Name);
+        });
+    }
+
+    [Theory]
+    [InlineData("prefix:Root", "")]
+    [InlineData("1Root", "")]
+    [InlineData("Root", "relative")]
+    [InlineData("Root", "http://www.w3.org/1999/XSL/Transform")]
+    public async Task EmptyMap_InvalidRootNeverMutatesSettings(string name, string ns)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["unknown"] = "keep" };
+            var root = await renderer.MountAsync(settings);
+            Field(renderer.Editor, "_newRootName").SetValue(renderer.Editor, name);
+            Field(renderer.Editor, "_newRootNamespace").SetValue(renderer.Editor, ns);
+            await renderer.ButtonAsync(root, "Create empty XSLT map");
+            Assert.Equal(new Dictionary<string, string> { ["unknown"] = "keep" }, settings);
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+        });
+    }
+
+    [Theory]
+    [InlineData("xsltText", "<existing/>")]
+    [InlineData("xsltPath", "existing.xslt")]
+    [InlineData("unknown", "changed")]
+    public async Task EmptyMap_StaleCreationNeverOverwritesNewerSettings(string key, string value)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string>();
+            await renderer.MountAsync(settings);
+            settings[key] = value;
+            var newer = JsonSerializer.Serialize(settings);
+            await Call(renderer.Editor, "CreateEmptyStylesheetAsync");
+            Assert.Equal(newer, JsonSerializer.Serialize(settings));
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyMap_StaleAncestorOrDraftCannotCreateStylesheet(bool replaceDraft)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("empty map");
+            var settings = new Dictionary<string, string>();
+            await renderer.MountWorkspaceAsync(settings, workspace);
+            if (replaceDraft) workspace.BeginDraft("replacement");
+            else workspace.RecordMutation(workspace.Root.Identity);
+            var selection = new XmlSchemaRootSelectionViewModel(new("Invoice", "/p:Invoice", []), new Dictionary<string, string> { ["p"] = "urn:invoice" });
+            Invoke(renderer.Editor, "SelectStarterRoot", selection);
+            Assert.Equal("Result", Field(renderer.Editor, "_newRootName").GetValue(renderer.Editor));
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+            await Call(renderer.Editor, "CreateEmptyStylesheetAsync");
+            Assert.Empty(settings);
+            Assert.NotNull(Field(renderer.Editor, "_error").GetValue(renderer.Editor));
+        });
+    }
+
     [Fact]
     public async Task StructuralAppend_RenderedReviewApplyReopenAndUndoPreserveSettings()
     {
@@ -875,6 +1049,35 @@ public sealed class XsltVisualProposalUiTests
         Assert.Contains("undo is blocked", (string)Field(editor, "_error").GetValue(editor)!);
     }
 
+    [Fact]
+    public async Task ManualConnection_OwnerChangeRejectsDelayedProposalAndRetainsPendingInput()
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        using var editor = Editor(http);
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+        Settings(editor)["xsltText"] = source;
+        Invoke(editor, "OnParametersSet");
+        var (workspace, parent) = AttachWorkspace(editor);
+        await Call(editor, "AnalyzeAsync");
+        var field = Assert.Single(Analysis(editor).Fields, item => item.CanConnect);
+        Invoke(editor, "SetManualConnectionDraft", new XsltVisualEditViewModel(field.Id, "/Input/Value"));
+        var inputs = (PendingMappingInputs)Field(editor, "_localInputs").GetValue(editor)!;
+        Assert.True(inputs.HasEntries);
+        handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = (Task)Invoke(editor, "BuildManualConnectionAsync", field.Id)!;
+        var first = await Task.WhenAny(handler.Entered.Task, pending).WaitAsync(TestContext.Current.CancellationToken);
+        if (first == pending) await pending;
+        Assert.Same(handler.Entered.Task, first);
+        workspace.RecordMutation(parent.Identity, "changed");
+        Invoke(editor, "OnParametersSet");
+        handler.Pause.SetResult(true);
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(editor, "_proposed").GetValue(editor));
+        Assert.True(inputs.HasEntries);
+        Assert.Equal(source, Settings(editor)["xsltText"]);
+    }
+
     [Theory]
     [InlineData("analyze")]
     [InlineData("proposal")]
@@ -1271,6 +1474,60 @@ public sealed class XsltVisualProposalUiTests
         Invoke(editor, "OnParametersSet");
         Assert.Equal("<Second />", Field(editor, "_sample").GetValue(editor));
         Assert.Equal(first, second);
+    }
+
+    [Theory]
+    [InlineData("render-dispatch", false)]
+    [InlineData("render-dispatch", true)]
+    [InlineData("map-dispatch-augment", true)]
+    [InlineData("native", true)]
+    [InlineData("odx", true)]
+    public async Task EmptyMap_NestedCreationAndUndoPreserveSiblingChoices(string owner, bool pipeline)
+    {
+        using var http = Client(new ProposalHandler());
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var empty = new Dictionary<string, string> { ["custom"] = "keep" };
+            var sibling = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["custom"] = "sibling" };
+            var stages = JsonSerializer.Serialize(new[] { new { module = "xslt-render", settings = empty }, new { module = "xslt-render", settings = sibling } });
+            var top = new Dictionary<string, string> { ["metadataKey"] = "Map", ["batchMode"] = "PerSelection", ["casesJson"] = JsonSerializer.Serialize(new[]
+            {
+                new { value = "North", module = pipeline ? "render-pipeline" : "xslt-render", settings = pipeline ? new Dictionary<string, string> { ["stagesJson"] = stages } : empty },
+                new { value = "South", module = "xslt-render", settings = sibling }
+            }) };
+            ModuleViewModel[] modules = [new("xslt-render", "XSLT", "Render", "Custom stylesheet", [], [], [], []), new("render-pipeline", "Pipeline", "Render", "Ordered maps", [], [], [], [])];
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("nested empty map");
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<RenderDispatchEditor>(0);
+                builder.AddAttribute(1, "Settings", top);
+                builder.AddAttribute(2, "Modules", modules);
+                builder.AddAttribute(3, "NativeSelectionMode", owner == "native");
+                builder.AddAttribute(4, "OdxMode", owner == "odx");
+                builder.AddAttribute(5, "SettingsModule", owner);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<MappingWorkspaceSession>>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Value"] = workspace, ["ChildContent"] = child }));
+            Assert.True(activator.Dispatch.TryOpenChoice("North"));
+            var editor = activator.Target(pipeline);
+            Assert.Same(workspace, editor.MappingWorkspace);
+            await Call(editor, "CreateEmptyStylesheetAsync");
+            var choices = Mulse.Modules.Mapping.RenderDispatchDefinition.Read(top["casesJson"]);
+            Assert.Equal(JsonSerializer.Serialize(sibling), JsonSerializer.Serialize(choices[1].Settings));
+            var selected = pipeline ? Mulse.Modules.Mapping.RenderPipelineDefinition.Read(choices[0].Settings["stagesJson"])[0].Settings : choices[0].Settings;
+            Assert.Contains("<Result", selected["xsltText"]);
+            Assert.Equal("keep", selected["custom"]);
+            await Call(editor, "UndoAsync");
+            choices = Mulse.Modules.Mapping.RenderDispatchDefinition.Read(top["casesJson"]);
+            selected = pipeline ? Mulse.Modules.Mapping.RenderPipelineDefinition.Read(choices[0].Settings["stagesJson"])[0].Settings : choices[0].Settings;
+            Assert.False(selected.ContainsKey("xsltText"));
+            Assert.Equal("keep", selected["custom"]);
+            Assert.Equal(JsonSerializer.Serialize(sibling), JsonSerializer.Serialize(choices[1].Settings));
+        });
     }
 
     [Theory]

@@ -409,6 +409,8 @@ public sealed class MappingRuntimePreviewApiTests
         var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings, [payload]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("Every synthetic input must select a configured renderer", body, StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
     }
 
@@ -509,7 +511,7 @@ public sealed class MappingRuntimePreviewApiTests
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.Contains("Bad Request", body, StringComparison.Ordinal);
+        Assert.Contains("100000-comparison work limit", body, StringComparison.Ordinal);
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
 
         using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoopTransformInvoker>().BuildServiceProvider();
@@ -621,6 +623,7 @@ public sealed class MappingRuntimePreviewApiTests
             [Payload("input", "1.xml", "one", "A")]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("allows only xml-mapping-render and xslt-render", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
     }
 
@@ -642,6 +645,72 @@ public sealed class MappingRuntimePreviewApiTests
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.DoesNotContain("one|xml-mapping-render", body, StringComparison.Ordinal);
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("argument", HttpStatusCode.BadRequest)]
+    [InlineData("invalid-operation", HttpStatusCode.Conflict)]
+    [InlineData("unexpected", HttpStatusCode.InternalServerError)]
+    [InlineData("cancelled", HttpStatusCode.InternalServerError)]
+    public async Task BackendFailure_DoesNotDiscloseExceptionContentInResponseOrLogs(string kind, HttpStatusCode status)
+    {
+        const string secret = "private-payload-and-settings";
+        var logs = new CaptureLogProvider();
+        var invoker = new FailingRenderInvoker(kind, secret + new string('x', 100_000));
+        await using var server = await StartAsync(renderInvoker: invoker, logProvider: logs);
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic",
+            DispatchSettings("PerPayload", ""), [Payload("input", "input.xml", secret, "A")]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(status, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(secret, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+        Assert.True(body.Length < 2_000);
+        Assert.Contains(logs.Messages, message => message.Contains("Synthetic mapping preview failed", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TrustedTransformFailure_DoesNotDiscloseExceptionContentInResponseOrLogs()
+    {
+        const string secret = "private-transform-detail";
+        var logs = new CaptureLogProvider();
+        await using var server = await StartAsync(moduleInvoker: new FailingTransformInvoker(secret + new string('x', 100_000)), logProvider: logs);
+        var settings = JoinSettings();
+        settings["mappingJson"] = "[{\"sourceKind\":\"Transform\",\"targetField\":\"value\",\"transformModule\":\"trusted-transform\",\"transformInputs\":[{\"sourceKind\":\"Left\",\"sourcePath\":\"$.id\"}]}]";
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+            [Payload("L", "left.json", "{\"id\":1,\"sku\":\"A\"}", "L"), Payload("R", "right.json", "{\"id\":1,\"sku\":\"A\"}", "R")],
+            AllowTrustedPlugins: true);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.False(response.IsSuccessStatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(secret, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+        Assert.True(body.Length < 2_000);
+        Assert.Contains(logs.Messages, message => message.Contains("Synthetic mapping preview failed", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InvalidConfiguration_DoesNotDiscloseItsContents()
+    {
+        const string secret = "private-config-value";
+        var settings = DispatchSettings("PerPayload", "");
+        settings["casesJson"] = "[{\"value\":\"" + secret + "\",\"module\":]";
+        var logs = new CaptureLogProvider();
+        await using var server = await StartAsync(logProvider: logs);
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "input.xml", "sample", "A")]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.False(response.IsSuccessStatusCode);
+        Assert.DoesNotContain(secret, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -696,11 +765,12 @@ public sealed class MappingRuntimePreviewApiTests
     private static MappingRuntimePreviewPayload Payload(string sourceId, string file, string content, string selected)
         => new(file, content, "application/json", new Dictionary<string, string> { ["map"] = selected, ["sourceId"] = sourceId });
 
-    private static async Task<TestServer> StartAsync(IRenderModuleInvoker? renderInvoker = null, IModuleInvoker? moduleInvoker = null)
+    private static async Task<TestServer> StartAsync(IRenderModuleInvoker? renderInvoker = null, IModuleInvoker? moduleInvoker = null, ILoggerProvider? logProvider = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
+        if (logProvider is not null) builder.Logging.AddProvider(logProvider);
         builder.Services.AddProblemDetails();
         builder.Services.AddExceptionHandler<ApiExceptionHandler>();
         builder.Services.AddSingleton(moduleInvoker ?? new NoopTransformInvoker());
@@ -734,6 +804,13 @@ public sealed class MappingRuntimePreviewApiTests
             => Task.FromResult<System.Text.Json.Nodes.JsonNode?>(System.Text.Json.Nodes.JsonValue.Create("trusted-transform-result"));
     }
 
+    private sealed class FailingTransformInvoker(string message) : IModuleInvoker
+    {
+        public Task<System.Text.Json.Nodes.JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context,
+            IReadOnlyList<System.Text.Json.Nodes.JsonNode?> inputs, IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => throw new InvalidOperationException(message);
+    }
+
     private sealed class XmlOutputDispatchRenderInvoker : IRenderModuleInvoker
     {
         public List<string> Modules { get; } = [];
@@ -748,6 +825,34 @@ public sealed class MappingRuntimePreviewApiTests
                 "application/xml", payload.Metadata)).ToArray();
             return Task.FromResult(new IntegrationBatch(results));
         }
+    }
+
+    private sealed class CaptureLogProvider : ILoggerProvider
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new();
+        public ILogger CreateLogger(string categoryName) => new CaptureLogger(Messages);
+        public void Dispose() { }
+
+        private sealed class CaptureLogger(System.Collections.Concurrent.ConcurrentQueue<string> messages) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+                => messages.Enqueue(formatter(state, exception) + exception);
+        }
+    }
+
+    private sealed class FailingRenderInvoker(string kind, string message) : IRenderModuleInvoker
+    {
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => throw kind switch
+            {
+                "argument" => new ArgumentException(message),
+                "invalid-operation" => new InvalidOperationException(message),
+                "cancelled" => new OperationCanceledException(message),
+                _ => new Exception(message)
+            };
     }
 
     private sealed class RecordingRenderInvoker : IRenderModuleInvoker

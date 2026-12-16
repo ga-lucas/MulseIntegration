@@ -76,6 +76,7 @@ public sealed record XmlMappingImportRequestViewModel(string MapXml, IReadOnlyLi
 public sealed record NativeMapConversionViewModel(string MappingJson, string Xslt, IReadOnlyList<string> Warnings, IReadOnlyList<string>? PendingFunctions = null);
 public sealed record XmlSchemaTreeViewModel(IReadOnlyDictionary<string, string> Namespaces, IReadOnlyList<XmlSchemaRootViewModel> Roots);
 public sealed record XmlSchemaRootViewModel(string Name, string Path, IReadOnlyList<XmlSchemaFieldViewModel> Fields);
+public sealed record XmlSchemaRootSelectionViewModel(XmlSchemaRootViewModel Root, IReadOnlyDictionary<string, string> Namespaces);
 public sealed record XmlSchemaFieldViewModel(string Path, string LocalPath, bool Scalar, bool Required, bool Repeating, bool HasDefaultOrFixed, string? UnsupportedReason, bool SelfRepeating = false, bool Nillable = false, bool GroupRepeating = false);
 public sealed record XmlSchemaSelectionViewModel(XmlSchemaRootViewModel Root, XmlSchemaFieldViewModel Field, IReadOnlyDictionary<string, string> Namespaces);
 public sealed record XmlSchemaFieldPairViewModel(XmlSchemaSelectionViewModel Source, XmlSchemaSelectionViewModel Target, string? ManualInputKind = null, object? ManualInputOwner = null);

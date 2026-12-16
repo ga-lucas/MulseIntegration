@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Mulse.CompatibilityPack;
+using Mulse.Ui.Models;
 using Service.Mapping;
 
 namespace Service.Tests;
@@ -49,6 +50,45 @@ public sealed class XsltStructuralInsertionTests
         var schemaA = Assert.Single(schemaAnalysis.Parents, item => item.Name == "A");
         var schemaB = Assert.Single(schemaAnalysis.Parents, item => item.Name == "B");
         Assert.Contains("out of order", Assert.Throws<ArgumentException>(() => schemaAnalysis.ReorderStaticRootSiblings(schemaSource, schemaB.Handle, schemaA.Handle, targetSchema, Token)).Message);
+    }
+
+    [Fact]
+    public async Task NestedStaticReorder_UsesExactTargetSequenceAndProductionRenderer()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Group>\n  <A/>\n  <B/>\n</Group></Result></xsl:template></xsl:stylesheet>";
+        const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Group'><xs:complexType><xs:sequence><xs:element name='A' type='xs:string'/><xs:element name='B' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootReorderOnly: true);
+        var a = Assert.Single(analysis.Parents, item => item.Path == "/Result/Group/A");
+        var b = Assert.Single(analysis.Parents, item => item.Path == "/Result/Group/B");
+        var proposed = analysis.ReorderStaticRootSiblings(source, b.Handle, a.Handle, null, Token);
+        var output = XDocument.Parse(proposed, LoadOptions.PreserveWhitespace);
+        Assert.Equal(new[] { "B", "A" }, output.Descendants("Group").Single().Elements().Select(element => element.Name.LocalName));
+        Assert.Contains("out of order", Assert.Throws<ArgumentException>(() => analysis.ReorderStaticRootSiblings(source, b.Handle, a.Handle, targetSchema, Token)).Message);
+        var rendered = XDocument.Parse(await Render(proposed, "<Input/>"));
+        Assert.Equal(new[] { "B", "A" }, rendered.Root!.Element("Group")!.Elements().Select(element => element.Name.LocalName));
+    }
+
+    [Fact]
+    public void NestedStructuralOperations_DisambiguateRepeatedParentsAndRejectCrossParentReorder()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Group><Item/><Item/></Group><Group><Item/><!--keep--><Item/></Group></Result></xsl:template></xsl:stylesheet>";
+        var reorder = XsltStructuralInsertion.Analyze(source, Token, staticRootReorderOnly: true);
+        var first = Assert.Single(reorder.Parents, item => item.Path == "/Result/Group[1]/Item[1]");
+        var second = Assert.Single(reorder.Parents, item => item.Path == "/Result/Group[1]/Item[2]");
+        var otherFirst = Assert.Single(reorder.Parents, item => item.Path == "/Result/Group[2]/Item[1]");
+        var otherSecond = Assert.Single(reorder.Parents, item => item.Path == "/Result/Group[2]/Item[2]");
+        Assert.Equal(first.ParentNodeIndex, second.ParentNodeIndex);
+        Assert.NotEqual(first.ParentNodeIndex, otherFirst.ParentNodeIndex);
+        Assert.Throws<ArgumentException>(() => reorder.ReorderStaticRootSiblings(source, first.Handle, otherFirst.Handle, null, Token));
+        Assert.Contains("cannot cross", Assert.Throws<ArgumentException>(() => reorder.ReorderStaticRootSiblings(source, otherFirst.Handle, otherSecond.Handle, null, Token)).Message);
+
+        var removal = XsltStructuralInsertion.Analyze(source, Token, staticRootRemovalOnly: true);
+        var target = Assert.Single(removal.Parents, item => item.Path == "/Result/Group[1]/Item[2]");
+        var proposed = XDocument.Parse(removal.RemoveStaticRootChild(source, target.Handle, null, Token), LoadOptions.PreserveWhitespace);
+        var groups = proposed.Descendants("Group").ToArray();
+        Assert.Single(groups[0].Elements("Item"));
+        Assert.Equal(2, groups[1].Elements("Item").Count());
+        Assert.Contains(groups[1].Nodes(), node => node is XComment { Value: "keep" });
     }
 
     [Fact]
@@ -147,7 +187,7 @@ public sealed class XsltStructuralInsertionTests
         var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>" + output + "<xsl:template match='/'>" + root + "</xsl:template></xsl:stylesheet>";
         var analysis = XsltStructuralInsertion.Analyze(source, Token);
         var parent = analysis.Parents.First();
-        Assert.Throws<ArgumentException>(() => analysis.AppendToStaticRoot(source, parent.Handle, "Added", Token));
+        Assert.Throws<ArgumentException>(() => analysis.AppendToStaticOutputPath(source, parent.Handle, "Added", Token));
     }
 
     [Fact]
@@ -156,16 +196,16 @@ public sealed class XsltStructuralInsertionTests
         var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/Input'><Root/></xsl:template></xsl:stylesheet>";
         var analysis = XsltStructuralInsertion.Analyze(source, Token);
         var parent = Assert.Single(analysis.Parents);
-        Assert.Throws<ArgumentException>(() => analysis.AppendToStaticRoot(source, parent.Handle, "Added", Token));
+        Assert.Throws<ArgumentException>(() => analysis.AppendToStaticOutputPath(source, parent.Handle, "Added", Token));
     }
 
     [Fact]
-    public void StaticRootAnalysis_OnlyReturnsEligibleDocumentRoot()
+    public void StaticRootAnalysis_ReturnsEligibleStaticOutputContainersWithPaths()
     {
         var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Root><Child/></Root></xsl:template></xsl:stylesheet>";
         var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootOnly: true);
-        var parent = Assert.Single(analysis.Parents);
-        Assert.Equal(XName.Get("Root"), parent.Name);
+        Assert.Equal(new[] { "/Root", "/Root/Child" }, analysis.Parents.Select(parent => parent.Path));
+        Assert.Equal(XName.Get("Root"), analysis.Parents[0].Name);
     }
 
     [Fact]
@@ -174,6 +214,35 @@ public sealed class XsltStructuralInsertionTests
         var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Root>text<Child/></Root></xsl:template></xsl:stylesheet>";
         var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootOnly: true);
         Assert.Empty(analysis.Parents);
+    }
+
+    [Theory]
+    [InlineData("<Group>text</Group>")]
+    [InlineData("<Group><![CDATA[text]]></Group>")]
+    [InlineData("<Group><xsl:if test='/Input'><Value/></xsl:if></Group>")]
+    public void NestedStaticAnalysis_ExcludesContainersWithContentBarriers(string nested)
+    {
+        var source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result>" + nested + "</Result></xsl:template></xsl:stylesheet>";
+        var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootOnly: true);
+        Assert.Contains(analysis.Parents, parent => parent.Path == "/Result");
+        Assert.DoesNotContain(analysis.Parents, parent => parent.Path == "/Result/Group");
+    }
+
+    [Fact]
+    public async Task NestedStaticOutputAppend_ValidatesTheExactTargetSequenceAndRunsThroughProductionRenderer()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Group><Value/></Group></Result></xsl:template></xsl:stylesheet>";
+        const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Group'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/><xs:element name='Extra' type='xs:string' minOccurs='0'/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootOnly: true);
+        var parent = Assert.Single(analysis.Parents, item => item.Path == "/Result/Group");
+        var proposed = analysis.AppendWithTargetSchema(source, parent.Handle, "Extra", targetSchema, Token);
+        var proposedDocument = XDocument.Parse(proposed);
+        Assert.Equal(new[] { "Value", "Extra" }, proposedDocument.Descendants("Group").Single().Elements().Select(element => element.Name.LocalName));
+        Assert.Contains("<Result>", proposed);
+        Assert.Equal("FullySupported", XsltVisualProposal.Analyze(new(source), Token).Classification);
+        Assert.Throws<ArgumentException>(() => analysis.AppendWithTargetSchema(source, parent.Handle, "Missing", targetSchema, Token));
+        var rendered = XDocument.Parse(await Render(proposed, "<Input/>"));
+        Assert.Equal(new[] { "Value", "Extra" }, rendered.Root!.Element("Group")!.Elements().Select(element => element.Name.LocalName));
     }
 
     [Fact]
@@ -193,6 +262,24 @@ public sealed class XsltStructuralInsertionTests
         Assert.Single(before.Root!.Elements("First"));
         Assert.Empty(after.Root!.Elements("First"));
         Assert.Equal("fixed", after.Root.Element("Last")!.Value);
+    }
+
+    [Fact]
+    public async Task NestedStaticRemoval_ValidatesTheSelectedParentPathAndRunsThroughProductionRenderer()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Group><First>fixed</First><Last>kept</Last></Group></Result></xsl:template></xsl:stylesheet>";
+        const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Group'><xs:complexType><xs:sequence><xs:element name='First' type='xs:string' minOccurs='0'/><xs:element name='Last' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootRemovalOnly: true);
+        var first = Assert.Single(analysis.Parents, item => item.Path == "/Result/Group/First");
+        var requiredLast = Assert.Single(analysis.Parents, item => item.Path == "/Result/Group/Last");
+        var proposed = analysis.RemoveStaticRootChild(source, first.Handle, targetSchema, Token);
+        var proposedDocument = XDocument.Parse(proposed);
+        Assert.Empty(proposedDocument.Descendants("First"));
+        Assert.Equal("kept", proposedDocument.Descendants("Last").Single().Value);
+        Assert.Contains("required element", Assert.Throws<ArgumentException>(() => analysis.RemoveStaticRootChild(source, requiredLast.Handle, targetSchema, Token)).Message);
+        var rendered = XDocument.Parse(await Render(proposed, "<Input/>"));
+        Assert.Empty(rendered.Descendants("First"));
+        Assert.Equal("kept", rendered.Descendants("Last").Single().Value);
     }
 
     [Theory]
@@ -272,7 +359,7 @@ public sealed class XsltStructuralInsertionTests
     }
 
     [Fact]
-    public void SchemaConnection_RejectsRepeatsBadTypesAndMissingNamespaceBindings()
+    public void SchemaConnection_RejectsRepeatsAndBadTypes()
     {
         const string sourceSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
         const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
@@ -283,10 +370,34 @@ public sealed class XsltStructuralInsertionTests
         var target = Assert.Single(analysis.Parents, item => item.Name == XName.Get("Value"));
         Assert.Throws<ArgumentException>(() => analysis.ConnectStaticRootField(source, target.Handle, sourceSchema.Replace("type='xs:string'", "type='xs:int'", StringComparison.Ordinal), sourceField.Path, targetSchema, targetField.Path, Token));
         Assert.Throws<ArgumentException>(() => analysis.ConnectStaticRootField(source, target.Handle, sourceSchema.Replace("type='xs:string'", "type='xs:string' maxOccurs='unbounded'", StringComparison.Ordinal), sourceField.Path, targetSchema, targetField.Path, Token));
-        var namespaced = sourceSchema.Replace("<xs:element name='Value'", "<xs:element name='Value'", StringComparison.Ordinal)
-            .Replace("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>", "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:input' xmlns:i='urn:input' elementFormDefault='qualified'>", StringComparison.Ordinal);
-        var namespacedField = Assert.Single(XmlSchemaInspector.Analyze([namespaced], Token).Roots.Single().Fields, field => field.LocalPath == "/Input/Value");
-        Assert.Throws<ArgumentException>(() => analysis.ConnectStaticRootField(source, target.Handle, namespaced, namespacedField.Path, targetSchema, targetField.Path, Token));
+        Assert.Equal(source, XsltVisualProposalTests.Analyze(source).ProposedXslt);
+    }
+
+    [Theory]
+    [InlineData("<Value/>")]
+    [InlineData("<Value><xsl:value-of select='/Old'/></Value>")]
+    public async Task SchemaConnection_DeclaresMissingPrefixLocallyWithoutChangingOtherOutput(string value)
+    {
+        const string sourceSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:input' elementFormDefault='qualified'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/><xs:element name='Other' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var source = $"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:src1='urn:other' exclude-result-prefixes='src1'><xsl:template match='/'><Result>{value}<Other>unchanged</Other></Result></xsl:template></xsl:stylesheet>";
+        var sourceField = Assert.Single(XmlSchemaInspector.Analyze([sourceSchema], Token).Roots.Single().Fields, field => field.LocalPath == "/Input/Value");
+        var targetField = Assert.Single(XmlSchemaInspector.Analyze([targetSchema], Token).Roots.Single().Fields, field => field.LocalPath == "/Result/Value");
+        var analysis = XsltStructuralInsertion.Analyze(source, Token, staticRootConnectOnly: true);
+        var target = Assert.Single(analysis.Parents, item => item.Name == XName.Get("Value"));
+        var proposed = analysis.ConnectStaticRootField(source, target.Handle, sourceSchema, sourceField.Path, targetSchema, targetField.Path, Token);
+        var instruction = XDocument.Parse(proposed).Descendants(XName.Get("value-of", "http://www.w3.org/1999/XSL/Transform")).Single();
+        Assert.Equal("urn:input", instruction.GetNamespaceOfPrefix("src2")?.NamespaceName);
+        Assert.Equal("/src2:Input/src2:Value", (string?)instruction.Attribute("select"));
+        var reopened = XsltVisualProposalTests.Analyze(proposed);
+        var view = new XsltVisualProposalResponseViewModel(reopened.Classification, reopened.Diagnostics,
+            reopened.Outline.Select(node => new XsltVisualOutlineViewModel(node.Depth, node.Label, node.Line)).ToArray(),
+            reopened.Fields.Select(field => new XsltVisualFieldViewModel(field.Id, field.Label, field.Value, field.Line, field.NodeIndex)).ToArray(), reopened.ProposedXslt);
+        var graph = XsltTreeMappingProjection.Build(view, new Dictionary<string, string>());
+        Assert.Equal(["/{urn:input}Input/{urn:input}Value"], Assert.Single(graph.Connections, connection => connection.Kind == "Field").SourcePaths);
+        var output = XDocument.Parse(await Render(proposed, "<Input xmlns='urn:input'><Value>mapped</Value></Input>"));
+        Assert.True(XNode.DeepEquals(XDocument.Parse("<Result><Value>mapped</Value><Other>unchanged</Other></Result>"), output));
+        Assert.DoesNotContain("urn:input", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(source, XsltVisualProposalTests.Analyze(source).ProposedXslt);
     }
 

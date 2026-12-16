@@ -1,4 +1,8 @@
 <Solution>
+  <Folder Name="/Mulse.Ui.Tests/" />
+  <Folder Name="/Mulse.Ui.Tests/BrowserHarness/">
+    <Project Path="Mulse.Ui.Tests/BrowserHarness/Mulse.Ui.BrowserHarness.csproj" />
+  </Folder>
   <Project Path="Mulse.AppHost/Mulse.AppHost.csproj" />
   <Project Path="Mulse.CompatibilityPack/Mulse.CompatibilityPack.csproj" />
   <Project Path="Mulse.Dbms.SqlServer/Mulse.Dbms.SqlServer.csproj" />
@@ -11,6 +15,7 @@
   <Project Path="Mulse.Persistence/Mulse.Persistence.csproj" />
   <Project Path="Mulse.SamplePlugin/Mulse.SamplePlugin.csproj" />
   <Project Path="Mulse.ServiceDefaults/Mulse.ServiceDefaults.csproj" />
+  <Project Path="Mulse.Ui.BrowserTests/Mulse.Ui.BrowserTests.csproj" />
   <Project Path="Mulse.Ui/Mulse.Ui.csproj" />
   <Project Path="Service.Tests/Service.Tests.csproj" />
   <Project Path="Service/Service.csproj" />

@@ -15,7 +15,7 @@
     <p class="field-hint">Map implementations are configurable native renderers: choose a visual XML mapping, an ordered renderer pipeline, or a loaded plugin. BizTalk development tools and reference input/output files are not required to configure these choices. Reference fixtures are optional parity evidence; configuring a replacement does not verify equivalence or enable an imported flow.</p>
     @if (OdxMode)
     {
-        <p>ODX transform statements select an exact configured source map identity. Named input messages are passed in source argument order. Unknown identities fail; no CLR type is loaded. Choices may be empty when the program has no dynamic transforms.</p>
+        <p>Supported ODX static and dynamic transforms select an exact case-sensitive configured map identity. Named input messages are passed in source order. Unsupported shapes and unknown identities fail; no CLR type is loaded. Choices may be empty when the program has no transforms. Configuration does not establish source-map equivalence.</p>
     }
     else if (NativeSelectionMode)
     {

@@ -1,0 +1,23 @@
+@rendermode InteractiveServer
+@inject NavigationManager Navigation
+
+<main>
+    <XsltVisualProposalEditor Settings="_settings" Tabbed="true" AutoAnalyze="true" />
+</main>
+
+@code {
+    private readonly Dictionary<string, string> _settings = new()
+    {
+        ["xsltText"] = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:i='urn:input'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Group><Value/></Group><First/><Second/></Result></xsl:template></xsl:stylesheet>",
+        ["parametersJson"] = "{}"
+    };
+
+    protected override void OnInitialized()
+    {
+        var query = new Uri(Navigation.Uri).Query;
+        if (query == "?empty=1") _settings.Remove("xsltText");
+        if (query == "?branches=1") _settings["xsltText"] = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><xsl:if test='/Input/A'><Value>first</Value></xsl:if><xsl:if test='/Input/B'><Value>second</Value></xsl:if></Result></xsl:template></xsl:stylesheet>";
+        if (query == "?sources=1") _settings["xsltText"] = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><First><xsl:value-of select='/Input/Value'/></First><Second><xsl:value-of select='/Input/Value'/></Second></Result></xsl:template></xsl:stylesheet>";
+        if (query == "?duplicates=1") _settings["xsltText"] = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Group><Value/><Value/></Group></Result></xsl:template></xsl:stylesheet>";
+    }
+}

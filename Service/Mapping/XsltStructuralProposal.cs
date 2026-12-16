@@ -28,14 +28,18 @@ internal sealed class XsltStructuralProposal(IDataProtectionProvider provider)
         var id = Guid.NewGuid();
         var sourceHash = Hash(request.Xslt);
         var schemaHash = request.TargetSchema is null ? null : Hash(request.TargetSchema);
-        var parents = new List<XsltStructuralParent>(analysis.Parents.Count);
-        foreach (var parent in analysis.Parents)
+        var candidates = request.StaticRootConnectOnly
+            ? analysis.MatchingConnectionTargets(request.SourceSchema!, request.SourcePath!, request.TargetSchema!, request.TargetPath!, cancellationToken)
+            : analysis.Parents;
+        var parents = new List<XsltStructuralParent>(candidates.Count);
+        foreach (var parent in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var data = new HandleData(id, request.Owner, request.Revision, sourceHash, schemaHash, parent.NodeIndex,
                 request.StaticRootOnly, request.StaticRootRemovalOnly, request.StaticRootConnectOnly,
                 request.SourceSchema is null ? null : Hash(request.SourceSchema), request.SourcePath, request.TargetPath, request.StaticRootReorderOnly);
-            parents.Add(new(_protector.Protect(JsonSerializer.Serialize(data), HandleLifetime), parent.Name.ToString(), parent.NodeIndex, parent.Line));
+            parents.Add(new(_protector.Protect(JsonSerializer.Serialize(data), HandleLifetime), parent.Name.ToString(), parent.NodeIndex, parent.Line,
+                parent.Path, parent.ParentNodeIndex, parent.SiblingIndex));
         }
         return new(id, parents);
     }
@@ -68,7 +72,7 @@ internal sealed class XsltStructuralProposal(IDataProtectionProvider provider)
         var proposed = request.TargetSchema is not null
             ? analysis.AppendWithTargetSchema(request.Xslt, parent.Handle, request.QualifiedName, request.TargetSchema, cancellationToken)
             : request.StaticRootOnly
-                ? analysis.AppendToStaticRoot(request.Xslt, parent.Handle, request.QualifiedName, cancellationToken)
+                ? analysis.AppendToStaticOutputPath(request.Xslt, parent.Handle, request.QualifiedName, cancellationToken)
                 : analysis.Append(request.Xslt, parent.Handle, request.QualifiedName, false, cancellationToken);
         return new(proposed);
     }

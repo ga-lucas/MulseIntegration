@@ -39,7 +39,8 @@ public static class XsltVisualProposal
             void Field(XObject node, string label, string value, bool optionalEmpty = false)
             {
                 var id = fields.Count.ToString(CultureInfo.InvariantCulture);
-                fields.Add(new(id, label, value, Line(node), nodeIndex));
+                fields.Add(new(id, label, value, Line(node), nodeIndex,
+                    node is XElement element && element.Name.Namespace != Xsl && !element.Nodes().Any()));
                 targets.Add(id, node);
                 if (optionalEmpty) optionalEmptyFields.Add(id);
             }
@@ -127,7 +128,7 @@ public static class XsltVisualProposal
             if (fields.Count > 512) throw new ArgumentException("Visual proposals support at most 512 editable fields.");
             if (diagnostics.Count > 0)
             {
-                if (request.Edits is { Count: > 0 }) throw new ArgumentException("Unsupported stylesheets are read-only; no partial rewrite is permitted.");
+                if (request.Edits is { Count: > 0 } || request.Connection is not null) throw new ArgumentException("Unsupported stylesheets are read-only; no partial rewrite is permitted.");
                 return new(fields.Count == 0 ? "Unsupported" : "PartiallySupported", diagnostics, outline, [], null);
             }
             Compile(document);
@@ -135,8 +136,20 @@ public static class XsltVisualProposal
                 ? new[] { "Empty and whitespace-only text controls are unavailable because this map exceeds the 512-field visual limit with them included; other values remain editable." }
                 : Array.Empty<string>();
             if (request.Edits is { Count: > 512 }) throw new ArgumentException("At most 512 visual edits are supported.");
+            if (request.Connection is not null && request.Edits is { Count: > 0 })
+                throw new ArgumentException("A connection proposal cannot be combined with visual field edits.");
             var used = new HashSet<string>(StringComparer.Ordinal);
             var changed = false;
+            if (request.Connection is { } connection)
+            {
+                if (connection.Id is null || connection.SourcePath is null || !targets.TryGetValue(connection.Id, out var connectionTarget)
+                    || connectionTarget is not XElement target || target.Name.Namespace == Xsl || target.Nodes().Any())
+                    throw new ArgumentException("Choose an analyzed empty literal output element for the connection.");
+                if (!Matches(connection.SourcePath, "^" + Path + "$"))
+                    throw new ArgumentException("A connection requires a simple XPath without functions, predicates, variables or //.");
+                target.Add(new XElement(Xsl + "value-of", new XAttribute("select", connection.SourcePath)));
+                changed = true;
+            }
             foreach (var edit in request.Edits ?? [])
             {
                 cancellationToken.ThrowIfCancellationRequested();

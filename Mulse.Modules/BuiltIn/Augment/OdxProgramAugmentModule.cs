@@ -26,7 +26,7 @@ public sealed class OdxProgramAugmentModule(IFlowOrchestrationStateStore store, 
             new("inputOperationMessage", "Incoming operation message", "Exact source Request/Response identity when present on receives.", false),
             new("receiveCorrelationKeysJson", "Receive correlation metadata keys", "Additional exact metadata keys pinned from the first input. Source correlation declarations are compiled separately.", false, ModuleSettingInputKind.TextArea, "[]"),
             new("delaysJson", "Explicit native timer bindings", "Array of {nodeId, seconds}; 0-31622400 seconds, pinned once at each entered wait. This is an explicit native timer, not source DateTime interpretation.", false, ModuleSettingInputKind.TextArea, "[]"),
-            new("casesJson", "Dynamic map choices", "Allowlisted source map identities, renderer modules and settings. Empty array when no dynamic transforms are used.", false, ModuleSettingInputKind.TextArea, "[]"),
+            new("casesJson", "Map choices", "Allowlisted exact static or dynamic source map identities, renderer modules and settings. Empty array when no transforms are used.", false, ModuleSettingInputKind.TextArea, "[]"),
             new("sendsJson", "Outbound send adapters", "Array of {nodeId, module, settings, pipeline:[{module, settings}]} for exact source Send nodes. Pipeline stages must be verified renderer equivalents, not untranslated BizTalk components. Responses use replyPort instead.", false, ModuleSettingInputKind.TextArea, "[]"),
             new("outputMessage", "Completed output message", "Named message returned to downstream render/delivery. Blank preserves the working batch.", false),
             new("replyPort", "Request/reply port", "Optional logical request port whose Response sends are captured as native replies, not delivered remotely.", false)
@@ -101,6 +101,19 @@ public sealed class OdxProgramAugmentModule(IFlowOrchestrationStateStore store, 
             throw new ArgumentException("Outbound send adapters must reference exact non-Response source Send nodes.");
         var messages = nodes.Where(node => node.ShapeType == "MessageDeclaration").Select(node => node.Name)
             .Concat(nodes.Where(node => node.ShapeType == "Receive").Select(node => node.Properties.GetValueOrDefault("MessageName") ?? "")).ToHashSet(StringComparer.Ordinal);
+        foreach (var transform in nodes.Where(node => node.ShapeType == "Transform"))
+        {
+            var construct = nodes.SingleOrDefault(node => node.Id == transform.ParentId)
+                ?? throw new NotSupportedException($"Static ODX transform {transform.Id} requires an enclosing construct.");
+            var bound = OdxStaticTransformBindings.Bind(transform, construct, entry, nodes, choices, renderers);
+            bindings.Execution.Activities[transform.Id] = bound.Activity;
+            bindings.FrameLocalActivities.Remove(transform.Id);
+            foreach (var id in bound.DeclarationIds.Append(bound.OutputReferenceId))
+            {
+                bindings.Execution.Activities[id] = static (_, _, token) => { token.ThrowIfCancellationRequested(); return Task.CompletedTask; };
+                bindings.FrameLocalActivities.Add(id);
+            }
+        }
         foreach (var node in nodes)
         {
             if (node.ShapeType == "Receive")

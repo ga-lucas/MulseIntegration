@@ -499,6 +499,14 @@ source tuples only when all sets initialize on the first receive; other models n
 Scoped sets reset on re-entry and are removed on exit/unwind. Sends validate correlation before any external intent.
 Unmatched new activations create no checkpoint; rejected arrivals never acknowledge retained source receipts.
 Uninitialized/scoped scalar/non-scalar declarations and correlation parameters remain blocked.
+A bounded static Transform construct can invoke an exact case-sensitive choice from `casesJson`: it requires
+1–32 distinct whole-message inputs in source order, one separate whole-message output, unique uninitialized
+service-level message declarations and a matching construct output reference. The Transform and construct
+output reference must have no `ParentLink`; input and output message-part references require the recognized
+Transform links. Unsupported metadata, message parts and unresolved choices block before effects. Each input
+and the renderer result must be one payload; renderer execution is journaled as an external effect. Message
+schema compatibility and equivalence to the original map are not inferred, so verify them independently before
+enabling a flow.
 Configure **Outbound send adapters** (`sendsJson`) for exact source Send IDs, ordered renderer-stage equivalents and
 leased delivery modules. Request-port Response sends remain separate native replies. All pipeline/delivery dependencies
 must be loaded before fetching. Older interpreter checkpoints require their pinned runtime; no cursor migration is guessed.
@@ -1412,7 +1420,10 @@ declarations, attribute order and element-only indentation. Whitespace-only valu
 compare exactly without XML or HTML syntax validation. XSLT auto-detect output is conservatively compared
 as exact text. Unsupported content types and malformed JSON/XML are reported in per-output format
 diagnostics; differing output counts are reported separately. Comparison covers content, not output names
-or metadata.
+or metadata. Runtime-preview execution failures return fixed bounded details rather than arbitrary exception
+messages; a small set of fixed policy and limit messages remains specific. The endpoint logs status and trace
+identity without exception text. This does not constrain logging performed by trusted plugins, sanitize other
+preview endpoints, or isolate plugin execution.
 
 The `Mapping regression` GitHub Actions workflow runs mapping, join, XSLT, dispatch and pipeline test
 classes on every push and pull request, including changes to serialization, module contracts, runtime
@@ -1521,7 +1532,7 @@ walkthroughs remain separate verification work.
 
 The product direction is one graphical tree-to-tree mapping experience for all maps, reusable inside the flow designer or separately. Users should primarily work with source and target trees, connections, transformations, conditions and repeats; XML, JSON and other tree-shaped data should share that interaction. JSON, XSLT or another backing format is a secondary implementation detail. Existing maps should open in the same experience without silently discarding or changing unsupported logic; safe representation and execution boundaries still need design.
 
-This is a goal, not the current implementation. Parsed-data and native XML maps share a tree-and-connection surface, with separate adapters and unchanged runtimes. For native XML, select supported schema fields in the shared trees and use **Connect fields**; compatible first repeating records and source replacement require review, and scalar links inside matching repeat scopes are supported. Select mapped fields, repeats or record conditions to open their settings. Inspect XSDs or infer synthetic sample hints to expose unmapped fields; saved paths without schema or sample information cannot create links on this surface. Cardinality and unsupported-node status are displayed for selections. XML formula value inputs are linked; condition inputs are not represented as value links. The map's saved XML definition remains authoritative, and further XML controls remain under **XML schema and advanced graphical controls**. Supported XSLT maps also use the shared tree surface, with exact-field property editing through the existing reviewed proposal workflow; their original source-structure graph is secondary. Adding/removing/reordering its structure and schema-assisted XSLT connections remain future work. The advanced XSLT outline is not a universal mapper.
+This is a goal, not the current implementation. Parsed-data and native XML maps share a tree-and-connection surface, with separate adapters and unchanged runtimes. For native XML, select supported schema fields in the shared trees and use **Connect fields**; compatible first repeating records and source replacement require review, and scalar links inside matching repeat scopes are supported. Select mapped fields, repeats or record conditions to open their settings. Inspect XSDs or infer synthetic sample hints to expose unmapped fields; saved paths without schema or sample information cannot create links on this surface. Cardinality and unsupported-node status are displayed for selections. XML formula value inputs are linked; condition inputs are not represented as value links. The map's saved XML definition remains authoritative, and further XML controls remain under **XML schema and advanced graphical controls**. Supported XSLT maps also use the shared tree surface, with exact-field property editing through the reviewed proposal workflow; their original source-structure graph is secondary. Selecting a source or target path opens its sole existing value or lists multiple values for explicit selection, including their scopes; it does not create a connection. Bounded static output append, removal and reorder and schema-assisted simple-string connections are available through reviewed proposals; other structural edits remain unavailable. Missing source namespace prefixes are declared locally on proposed value instructions. The advanced XSLT outline is not a universal mapper.
 
 XSLT source and target XSD inspection provides transient hints only; it does not attach validation or save schema data. Hints and selections are cleared when the editor switches to a different settings owner, and late inspection responses from the previous owner are discarded. Ordinary rerenders of the same owner retain them; switching back does not restore cleared hints. Synthetic proposal comparison inputs are retained separately for each settings object during the editor session, restored on return to that object, and discarded when the editor is disposed; they are not saved with the flow. Replacing the settings object starts a separate fixture even if its contents are identical.
 
@@ -2240,8 +2251,23 @@ dotnet test .\Service.Tests\Service.Tests.csproj
 node --test .\Mulse.Ui.Tests\*.test.cjs .\Service.Tests\*.test.mjs
 ```
 
-The JavaScript suites need no npm dependencies. Workspace persistence tests always exercise SQLite.
-To run the same contracts against SQL Server/PostgreSQL, set `MULSE_TEST_SQLSERVER` and/or
+The JavaScript unit suites do not require npm dependencies. The C# Playwright browser project exercises
+production UI components using an isolated in-memory test host; it does not require OIDC credentials or
+connect to a live flow service. Build the project and install Playwright's Chromium once, then run the
+suite from the repository root:
+
+```powershell
+dotnet build .\Mulse.Ui.BrowserTests\Mulse.Ui.BrowserTests.csproj
+.\Mulse.Ui.BrowserTests\bin\Debug\net11.0\playwright.ps1 install chromium
+dotnet run --project .\Mulse.Ui.BrowserTests\Mulse.Ui.BrowserTests.csproj --no-build
+```
+
+The project is also included in `Mulse.slnx` and its tests can be run from Visual Studio Test Explorer.
+The harness loads the generated UI scoped CSS for the test build configuration from `Mulse.Ui\obj`, along
+with the application styles; building the project first is required. Its mapping host is an isolated
+component fixture, not a persistent-flow save/reopen or full-designer test.
+
+Workspace persistence tests always exercise SQLite. To run the same contracts against SQL Server/PostgreSQL, set `MULSE_TEST_SQLSERVER` and/or
 `MULSE_TEST_POSTGRESQL` to test-server connections and run:
 
 ```powershell

@@ -25,6 +25,14 @@
     @if (_targetTree is { } targetTree)
     {
         <p role="status">Target structure from supplied XSD (inspection only; not a runtime validation contract).</p>
+        @if (TargetRootSelected.HasDelegate)
+        {
+            <p class="field-hint">Use a target root as a starter-map hint; this does not create a map or attach validation.</p>
+            @foreach (var root in targetTree.Roots)
+            {
+                <button type="button" class="secondary-button" aria-label="@($"Use target root {root.Path} for starter map")" @onclick="() => SelectStarterRootAsync(targetTree, root)">Use @root.Path as output root</button>
+            }
+        }
         <XmlSchemaBrowser Tree="targetTree" Side="target" Selected="SelectTarget" />
         @if (_targetSelection is { } targetSelection) { <p>Selected target structure: <code>@targetSelection.Field.Path</code></p> }
     }
@@ -33,6 +41,7 @@
 @code {
     [Parameter, EditorRequired] public object Owner { get; set; } = default!;
     [Parameter] public Action<object>? TargetSchemaChanged { get; set; }
+    [Parameter] public EventCallback<XmlSchemaRootSelectionViewModel> TargetRootSelected { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private readonly CancellationTokenSource _lifetime = new();
@@ -237,6 +246,16 @@
         SaveCurrentDraft();
         TargetSchemaChanged?.Invoke(Owner);
         return Task.CompletedTask;
+    }
+
+    private Task SelectStarterRootAsync(XmlSchemaTreeViewModel tree, XmlSchemaRootViewModel root)
+    {
+        if (!ReferenceEquals(tree, _targetTree) || !ReferenceEquals(Owner, _loadedOwner) || !tree.Roots.Contains(root))
+        {
+            _error = "The target schema or map owner changed; inspect the current schema again.";
+            return Task.CompletedTask;
+        }
+        return TargetRootSelected.InvokeAsync(new(root, tree.Namespaces));
     }
 
     private Task SelectTarget(XmlSchemaSelectionViewModel selection)

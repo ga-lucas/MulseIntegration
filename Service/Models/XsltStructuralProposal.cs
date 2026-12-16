@@ -15,7 +15,7 @@ public sealed record XsltStructuralAnalysisRequest(
     [property: StringLength(2048)] string? TargetPath = null,
     bool StaticRootReorderOnly = false);
 
-public sealed record XsltStructuralParent(string Handle, string Name, int NodeIndex, int Line);
+public sealed record XsltStructuralParent(string Handle, string Name, int NodeIndex, int Line, string Path = "", int ParentNodeIndex = -1, int SiblingIndex = -1);
 public sealed record XsltStructuralAnalysisResponse(Guid AnalysisId, IReadOnlyList<XsltStructuralParent> Parents);
 public sealed record XsltStructuralAppendRequest(
     [property: Required, StringLength(1_000_000)] string Xslt,

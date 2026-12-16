@@ -13,12 +13,50 @@
         @if (Editable)
         {
             <h5>Source to target <HelpTooltip Label="XSLT tree paths">Paths use expanded namespace names ({namespace}name); ~1 and ~0 escape slashes and tildes inside a name, not XPath syntax. Relative sources resolve against their template and repeat context. Repeated outputs and alternative branches may share a target path; their cards retain distinct field identities and enclosing scopes. Conditions and repeats are control cards, not source-value lines.</HelpTooltip></h5>
-            <p class="field-hint">Select a connection to edit its existing value in Node properties. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Creating other connections or changing structure is not supported yet.</p>
+            <p class="field-hint">Select a connection, source path or target path to inspect existing values in Node properties. A path with multiple values requires an explicit choice; selecting a path never creates a connection. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Use Structural XSLT edits below for supported schema connections and static output changes; other structural edits remain unavailable.</p>
             @if (_tree.Connections.Any(connection => connection.Kind == "Field" && connection.SourcePaths.Count == 0))
             {
                 <p role="status">Some draft source paths or repeat contexts cannot be resolved. Their source lines are not drawn; use the connection properties to repair the draft, or undo the field edit. The saved XSLT is unchanged.</p>
             }
-            <TreeMappingSurface OutputPaths="@_tree.OutputPaths" Connections="@_tree.Connections" SelectedConnection="@TreeSelectedIndex" ConnectionSelected="SelectTreeConnection" />
+            <TreeMappingSurface OutputPaths="@_tree.OutputPaths" Connections="@_tree.Connections" SelectedInput="@_selectedSourcePath" InputSelected="SelectSourcePath" SelectedOutput="@_selectedTargetPath" OutputSelected="SelectTargetPath" SelectedConnection="@TreeSelectedIndex" ConnectionSelected="SelectTreeConnection" />
+            @if (_selectedSourcePath is { } selectedSource)
+            {
+                var sourceConnections = _tree.Connections.Select((connection, index) => (connection, index)).Where(item => item.connection.SourcePaths.Contains(selectedSource, StringComparer.Ordinal)).ToArray();
+                <div role="group" aria-label="Selected XSLT source values">
+                    <h5>Values from @selectedSource</h5>
+                    @if (sourceConnections.Length == 0)
+                    {
+                        <p role="status">This source path has no directly connected values. Select a child source or a connection card.</p>
+                    }
+                    else
+                    {
+                        <p role="status">@sourceConnections.Length value(s) from this source. Choose a value to inspect its exact target and scope.</p>
+                        @foreach (var (connection, index) in sourceConnections)
+                        {
+                            <button type="button" class="secondary-button" aria-label="@($"Inspect source value {_tree.Fields[index].Id}: {_tree.Fields[index].Label}")" aria-pressed="@(TreeSelectedIndex == index ? "true" : "false")" @onclick="() => SelectTreeConnection(index)">@connection.Kind to @connection.TargetPath: @connection.Description</button>
+                        }
+                    }
+                </div>
+            }
+            @if (_selectedTargetPath is { } selectedTarget)
+            {
+                var targetConnections = _tree.Connections.Select((connection, index) => (connection, index)).Where(item => item.connection.TargetPath == selectedTarget).ToArray();
+                <div role="group" aria-label="Selected XSLT target values">
+                    <h5>Values for @selectedTarget</h5>
+                    @if (targetConnections.Length == 0)
+                    {
+                        <p role="status">This target has no directly editable values. Select a child target or use the structural controls below.</p>
+                    }
+                    else
+                    {
+                        <p role="status">@targetConnections.Length value(s) at this target. Choose a value to inspect its exact source and scope.</p>
+                        @foreach (var (connection, index) in targetConnections)
+                        {
+                            <button type="button" class="secondary-button" aria-label="@($"Inspect target value {_tree.Fields[index].Id}: {_tree.Fields[index].Label}")" aria-pressed="@(TreeSelectedIndex == index ? "true" : "false")" @onclick="() => SelectTreeConnection(index)">@connection.Kind: @connection.Description</button>
+                        }
+                    }
+                </div>
+            }
         }
         else
         {
@@ -136,7 +174,7 @@
                 }
                 @if (node.Fields.Count == 0)
                 {
-                    <p>This node has no editable values in the supported subset. Select a child or connected value node to edit a path, test or constant. Adding, removing and reordering structure are not supported.</p>
+                    <p>This node has no editable values in the supported subset. Select a child or connected value node to edit a path, test or constant. Supported structural proposals are available below the canvas.</p>
                 }
                 @if (_selectedFieldId is not null && node.Fields.Count > 1)
                 {
@@ -152,6 +190,14 @@
                     {
                         <p class="field-hint">Original: <code>@field.Value</code></p>
                         <button type="button" class="secondary-button" disabled="@Disabled" aria-label="@($"Revert XSLT canvas field {field.Id}")" @onclick="() => ChangeFieldAsync(field, field.Value)">Revert this field</button>
+                    }
+                    @if (field.CanConnect && Editable)
+                    {
+                        <label class="field-label">Connect empty output to source XPath
+                            <input class="mapping-input" spellcheck="false" maxlength="65536" aria-label="@($"Source XPath for empty output {field.Id}")" disabled="@Disabled" value="@ConnectionDrafts.GetValueOrDefault(field.Id, "")" @oninput="e => ConnectionDraftChanged.InvokeAsync(new(field.Id, e.Value?.ToString() ?? string.Empty))" />
+                        </label>
+                        <p class="field-hint">Use a simple XPath in this output's existing context; prefixes must already be declared. No XSD is required or checked.</p>
+                        <button type="button" class="secondary-button" disabled="@(Disabled || string.IsNullOrWhiteSpace(ConnectionDrafts.GetValueOrDefault(field.Id)))" @onclick="() => ConnectionRequested.InvokeAsync(field.Id)">Review manual connection</button>
                     }
                 }
             }
@@ -169,6 +215,9 @@
     [Parameter, EditorRequired] public IReadOnlyDictionary<string, string> Values { get; set; } = new Dictionary<string, string>();
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<XsltVisualEditViewModel> FieldChanged { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string> ConnectionDrafts { get; set; } = new Dictionary<string, string>();
+    [Parameter] public EventCallback<XsltVisualEditViewModel> ConnectionDraftChanged { get; set; }
+    [Parameter] public EventCallback<string> ConnectionRequested { get; set; }
     private XsltVisualProposalResponseViewModel? _owner;
     private XsltTreeMappingProjection _tree = new([], [], []);
     private int? TreeSelectedIndex => _tree.Fields.Select((item, index) => (item, index))
@@ -185,6 +234,8 @@
     private IReadOnlySet<int> _ancestors = new HashSet<int>();
     private int? _selectedIndex;
     private string? _selectedFieldId;
+    private string? _selectedSourcePath;
+    private string? _selectedTargetPath;
     private string _search = "";
     private bool _editedOnly;
     private bool FieldSelected(int index, string id) => _selectedIndex == index && (_selectedFieldId is null || _selectedFieldId == id);
@@ -230,9 +281,31 @@
         SetFocus(null);
         _selectedIndex = null;
         _selectedFieldId = null;
+        _selectedSourcePath = null;
+        _selectedTargetPath = null;
         _ancestors = new HashSet<int>();
         ClearFinder();
         _zoom = 100;
+    }
+    private void SelectSourcePath(string path)
+    {
+        _selectedSourcePath = path;
+        _selectedTargetPath = null;
+        SelectSingleMatch(_tree.Connections.Select((connection, index) => (connection, index))
+            .Where(item => item.connection.SourcePaths.Contains(path, StringComparer.Ordinal)).Select(item => item.index));
+    }
+    private void SelectTargetPath(string path)
+    {
+        _selectedTargetPath = path;
+        _selectedSourcePath = null;
+        SelectSingleMatch(_tree.Connections.Select((connection, index) => (connection, index))
+            .Where(item => item.connection.TargetPath == path).Select(item => item.index));
+    }
+    private void SelectSingleMatch(IEnumerable<int> indices)
+    {
+        var matches = indices.Take(2).ToArray();
+        if (matches.Length == 1) SelectTreeConnection(matches[0]);
+        else { _selectedIndex = null; _selectedFieldId = null; _ancestors = new HashSet<int>(); }
     }
     private void SelectNode(int index)
     {

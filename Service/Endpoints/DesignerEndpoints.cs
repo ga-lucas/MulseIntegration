@@ -29,8 +29,8 @@ public static class DesignerEndpoints
                 return TypedResults.Ok(new XsltStructuralProposal(protection).Analyze(request, cancellationToken));
             })
             .WithName("AnalyzeXsltStructure")
-            .WithSummary("Analyze source-bound literal output parents for a structural proposal")
-            .WithDescription("Returns time-limited opaque parent handles scoped to the supplied source, target schema, owner and revision. No flow is changed. The owner and revision are client draft concurrency tokens, not authorization or server-side concurrency control.")
+            .WithSummary("Analyze source-bound literal output targets for a structural proposal")
+            .WithDescription("Returns time-limited opaque handles scoped to source, schemas, selected paths, operation, owner and revision. Connection analysis validates field types and returns eligible leaves matching the exact expanded target path; proposal creation still validates the resulting sequence. No flow is changed. The owner and revision are client draft concurrency tokens, not authorization or server-side concurrency control.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
@@ -54,7 +54,7 @@ public static class DesignerEndpoints
             })
             .WithName("ProposeXsltSchemaFieldConnection")
             .WithSummary("Propose one schema-assisted source-field connection to an exact output leaf")
-            .WithDescription("Requires explicitly selected source and target XSDs, unique non-repeating simple string fields, an existing stylesheet prefix binding, and a protected target handle bound to both schemas. The proposal does not change the flow; review, synthetic comparison and explicit application are required.")
+            .WithDescription("Requires explicitly selected source and target XSDs, unique non-repeating simple string fields, and a protected target handle bound to both schemas. Missing source namespace prefixes are declared locally on the value instruction. The proposal does not change the flow; review, synthetic comparison and explicit application are required.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
@@ -249,7 +249,56 @@ public static class DesignerEndpoints
         }
         if (scenario is null)
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "The preview request must contain a JSON object.");
-        return TypedResults.Ok(await MappingRuntimePreview.EvaluateAsync(scenario, services, cancellationToken).ConfigureAwait(false));
+        try
+        {
+            return TypedResults.Ok(await MappingRuntimePreview.EvaluateAsync(scenario, services, cancellationToken).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            var statusCode = exception switch
+            {
+                ArgumentException => StatusCodes.Status400BadRequest,
+                KeyNotFoundException => StatusCodes.Status404NotFound,
+                InvalidOperationException => StatusCodes.Status409Conflict,
+                _ => StatusCodes.Status500InternalServerError
+            };
+            var detail = PreviewFailureDetail(exception, scenario.Version);
+            services.GetRequiredService<ILoggerFactory>().CreateLogger("MappingRuntimePreview")
+                .LogWarning("Synthetic mapping preview failed with status {StatusCode}; trace {TraceIdentifier}.", statusCode, request.HttpContext.TraceIdentifier);
+            return TypedResults.Problem(statusCode: statusCode, detail: detail);
+        }
+    }
+
+    private static string PreviewFailureDetail(Exception exception, int version)
+    {
+        var message = exception.Message;
+        if (exception is ArgumentException && message.StartsWith("Module 'render-dispatch' requires every payload to select a configured renderer via metadata ", StringComparison.Ordinal))
+            return "Every synthetic input must select a configured renderer using the configured metadata key; selection values are case-sensitive.";
+        if (message == $"Unsupported mapping preview scenario version {version}; expected {MappingRuntimePreview.CurrentVersion}."
+            || message is "Join mappings with transform plugins require explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview."
+                or "Mapping runtime preview executionMode must be Synthetic."
+                or "Synthetic dispatch preview allows only xml-mapping-render and xslt-render choices; plugin and other renderer code is not invoked."
+                or "Synthetic dispatch preview never resolves config/secret references; use inline settings."
+                or "Synthetic dispatch preview does not read XSLT files; use an inline stylesheet."
+                or "Synthetic multi-input XML map preview requires exactly the ordered xml-parts-render then xml-mapping-render stages; other pipeline stages are not invoked."
+                or "Synthetic multi-input XML map preview never resolves config/secret references; use inline settings."
+                or "Synthetic runtime preview supports only the multi-source join, renderer dispatch, and ordered XML parts-to-map pipeline backends."
+                or "Invalid render dispatch casesJson."
+                or "Synthetic preview exceeded its bounded backend-call or diagnostic-trace budget; no partial result was returned."
+                or "Synthetic preview exceeded its 16,000,000-byte or character whole-scenario processing budget; no partial result was returned."
+                or "Synthetic join preview exceeds the 100000-comparison work limit; no partial result was returned."
+                or "Synthetic preview exceeded its 15-second cooperative execution budget. Cancellation is cooperative; this is not a hard timeout and a non-cooperative backend may continue running."
+                or "Synthetic preview renderer xml-mapping-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."
+                or "Synthetic preview renderer xslt-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."
+                or "Synthetic preview renderer xml-parts-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned.")
+            return message;
+        return exception is ArgumentException
+            ? "The synthetic preview request or mapping is invalid or exceeds a preview limit; check the selected backend, inputs and settings. No partial result was returned."
+            : "The synthetic preview could not complete. Check the selected backend, inputs and mapping; no partial result was returned.";
     }
 
     private static IResult PreviewRequestTooLarge()

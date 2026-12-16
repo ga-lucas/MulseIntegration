@@ -63,6 +63,48 @@ public sealed class XsltVisualProposalTests
     }
 
     [Fact]
+    public void ManualConnection_UsesSelectedEmptyLeafAndExistingNamespaceContext()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:i='urn:input' exclude-result-prefixes='i'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><!--keep--><Value/><Value/><Other>unchanged</Other></Result></xsl:template></xsl:stylesheet>";
+        var analysis = Analyze(source);
+        var targets = analysis.Fields.Where(field => field.CanConnect).ToArray();
+        Assert.Equal(2, targets.Length);
+        Assert.Equal(source, analysis.ProposedXslt);
+        var proposal = XsltVisualProposal.Analyze(new(source, Connection: new(targets[1].Id, "/i:Input/i:Value")), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Contains("<!--keep-->", proposal);
+        var output = XDocument.Parse(Preview(proposal, "<Input xmlns='urn:input'><Value>first</Value><Value>second</Value></Input>"));
+        Assert.Equal(new[] { "", "first" }, output.Root!.Elements("Value").Select(element => element.Value));
+        Assert.Equal("unchanged", output.Root.Element("Other")!.Value);
+        Assert.Equal("", XDocument.Parse(Preview(proposal, "<Input xmlns='urn:input'/>" )).Root!.Elements("Value").Last().Value);
+        Assert.Equal("FullySupported", Analyze(proposal).Classification);
+    }
+
+    [Theory]
+    [InlineData("//Value")]
+    [InlineData("/Input/Value[1]")]
+    [InlineData("concat('a','b')")]
+    [InlineData("/unknown:Input")]
+    public void ManualConnection_RejectsUnsupportedOrUnboundPaths(string path)
+    {
+        var source = Wrap("<Result><Value/></Result>");
+        var field = Assert.Single(Analyze(source).Fields, field => field.CanConnect);
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, path)), TestContext.Current.CancellationToken));
+        Assert.Equal(source, Analyze(source).ProposedXslt);
+    }
+
+    [Fact]
+    public void ManualConnection_RejectsNonemptyUnknownAndCombinedEdits()
+    {
+        var source = Wrap("<Result><Empty/><Text>keep</Text><Whitespace> </Whitespace><!--comment--></Result>");
+        var fields = Analyze(source).Fields;
+        var empty = Assert.Single(fields, field => field.CanConnect);
+        var text = Assert.Single(fields, field => field.Value == "keep");
+        foreach (var id in new[] { text.Id, "missing" })
+            Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(id, "/Input")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, [new(text.Id, "changed")], new(empty.Id, "/Input")), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public void OutlineAssociatesFieldsWithExactNodesEvenWhenAllShareOneLine()
     {
         var source = Wrap("<Result category='old'><A><xsl:value-of select='/Input/A'/></A><B><xsl:value-of select='/Input/B'/></B><Note>text</Note></Result>");

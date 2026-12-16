@@ -25,6 +25,30 @@ public sealed class XsltStructuralProposalApiTests
     private const string Schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Item' type='xs:string' minOccurs='0'/><xs:element name='Added' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
 
     [Fact]
+    public void ConnectionAnalysis_OnlyReturnsExactExpandedSchemaPathAndKeepsDuplicatesDistinct()
+    {
+        const string inputSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        const string targetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:out' elementFormDefault='qualified'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Group'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/><xs:element name='Other' type='xs:string' minOccurs='0'/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:o='urn:out' xmlns:q='urn:other'><xsl:template match='/'><o:Result><o:Group><o:Value/><o:Other/><q:Value/><o:Value/></o:Group></o:Result></xsl:template></xsl:stylesheet>";
+        var target = XmlSchemaInspector.Analyze([targetSchema], Token).Roots.Single().Fields.Single(field => field.LocalPath == "/Result/Group/Value");
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var request = new XsltStructuralAnalysisRequest(source, "owner", 1, targetSchema, StaticRootConnectOnly: true,
+            SourceSchema: inputSchema, SourcePath: "/Input/Value", TargetPath: target.Path);
+
+        var result = service.Analyze(request, Token);
+
+        Assert.Equal(2, result.Parents.Count);
+        Assert.All(result.Parents, item => Assert.Equal("{urn:out}Value", item.Name));
+        Assert.NotEqual(result.Parents[0].Handle, result.Parents[1].Handle);
+        Assert.NotEqual(result.Parents[0].NodeIndex, result.Parents[1].NodeIndex);
+        var onlyOther = XmlSchemaInspector.Analyze([targetSchema], Token).Roots.Single().Fields.Single(field => field.LocalPath == "/Result/Group/Other");
+        Assert.Equal("{urn:out}Other", Assert.Single(service.Analyze(request with { TargetPath = onlyOther.Path }, Token).Parents).Name);
+        Assert.Throws<ArgumentException>(() => service.Analyze(request with { SourceSchema = inputSchema.Replace("xs:string", "xs:int", StringComparison.Ordinal) }, Token));
+        Assert.Throws<ArgumentException>(() => service.Analyze(request with { TargetPath = "/missing:Result/missing:Value" }, Token));
+        Assert.Equal(source, XsltVisualProposalTests.Analyze(source).ProposedXslt);
+    }
+
+    [Fact]
     public async Task HttpProposal_UsesExactAnalysisOwnerRevisionSourceAndSchema()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -107,7 +131,8 @@ public sealed class XsltStructuralProposalApiTests
             Assert.Equal(HttpStatusCode.BadRequest, changedMode.StatusCode);
             using var addedSchema = await http.PostAsJsonAsync(appendUrl, boundedRequest with { TargetSchema = Schema }, Token);
             Assert.Equal(HttpStatusCode.BadRequest, addedSchema.StatusCode);
-            Assert.DoesNotContain(bounded.Parents, parent => parent.Name == "Item");
+            Assert.Contains(bounded.Parents, parent => parent.Path == "/Result/Item[1]");
+            Assert.Contains(bounded.Parents, parent => parent.Path == "/Result/Item[2]");
 
             const string removeUrl = "/api/flow-designer/xslt/structure/remove";
             using var removalAnalysisResponse = await http.PostAsJsonAsync(analyzeUrl,

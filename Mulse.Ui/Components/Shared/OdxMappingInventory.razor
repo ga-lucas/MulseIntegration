@@ -2,7 +2,7 @@
 
 <fieldset>
     <legend>ODX source transform inventory</legend>
-    <p class="field-hint">Read-only static Transform shapes from the saved source program. Inputs remain in source order. Configure exact map identities in the choices below; this does not translate expression-based transforms, validate bindings, load CLR maps or approve execution. Send-adapter renderer stages appear separately below.</p>
+    <p class="field-hint">Read-only static Transform shapes from the saved source program. Inputs remain in source order. The durable runtime supports a bounded whole-message subset with exact configured map identities; unsupported shapes remain blocked. This inventory does not translate expression-based transforms, validate bindings, load CLR maps or approve execution. Send-adapter renderer stages appear separately below.</p>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     else if (_transforms.Count == 0) { <p>No static Transform shapes found. Expression-based selection may still use the configured choices.</p> }
     else
@@ -13,7 +13,7 @@
                 <li>Node @transform.Id, source line @transform.Line: @transform.Name. Map identity: <code>@transform.Map</code>. Ordered inputs: @transform.Inputs. Outputs: @transform.Outputs.
                     @if (OpenChoiceRequested.HasDelegate && !string.IsNullOrWhiteSpace(transform.Map))
                     {
-                        <button type="button" class="secondary-button" @onclick="() => OpenChoiceRequested.InvokeAsync(transform.Map.Trim())">Find configured choice for @transform.Map</button>
+                        <button type="button" class="secondary-button" @onclick="() => OpenChoiceRequested.InvokeAsync(transform.Map)">Find configured choice for @transform.Map</button>
                     }
                 </li>
             }
