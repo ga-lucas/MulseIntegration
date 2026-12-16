@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -373,6 +374,110 @@ public sealed class XmlMappingUiTests
         Assert.Null(Field(tools, "_proposal").GetValue(tools));
         Assert.Contains("existing mapping preserved", Assert.IsType<string>(Field(tools, "_error").GetValue(tools)));
         Assert.Equal(proposal.MappingJson, RenderSettings(designer)["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task NamespacedRepeatingMap_PreservesSchemasPoliciesAndRuntimeAcrossFlowSaveReopen()
+    {
+        const string sourceSchema = """
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:source" elementFormDefault="qualified">
+              <xs:element name="Order"><xs:complexType><xs:sequence>
+                <xs:element name="Item" minOccurs="1" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+                  <xs:element name="Id" type="xs:string" />
+                  <xs:element name="Amount" type="xs:int" />
+                  <xs:element name="Optional" type="xs:string" minOccurs="0" />
+                </xs:sequence></xs:complexType></xs:element>
+              </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>
+            """;
+        const string targetSchema = """
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:target" elementFormDefault="qualified">
+              <xs:element name="Result"><xs:complexType><xs:sequence>
+                <xs:element name="Row" minOccurs="1" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+                  <xs:element name="Number" type="xs:string" />
+                  <xs:element name="Amount" type="xs:int" />
+                  <xs:element name="Detail" type="xs:string" minOccurs="0" />
+                  <xs:element name="Summary" type="xs:string" minOccurs="0" />
+                </xs:sequence></xs:complexType></xs:element>
+              </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>
+            """;
+        const string sample = "<Order xmlns='urn:source'><Item><Id>a-1</Id><Amount>12</Amount></Item><Item><Id>b-2</Id><Amount>9</Amount><Optional>note</Optional></Item></Order>";
+        var definition = new XmlMappingViewModel
+        {
+            Version = 2,
+            SourceRoot = "s:Order",
+            TargetRoot = "t:Result",
+            Namespaces = new() { ["s"] = "urn:source", ["t"] = "urn:target" },
+            SourceSchemas = [sourceSchema],
+            TargetSchemas = [targetSchema],
+            ValidateSource = true,
+            ValidateTarget = true,
+            Repeats = [new() { SourcePath = "/s:Order/s:Item", TargetPath = "t:Row" }],
+            RecordConditions =
+            [
+                new() { TargetPath = "t:Row", Condition = new() { Kind = "Function", Function = "LogicalGt", Arguments = [new() { Kind = "Source", SourcePath = "/s:Order/s:Item/s:Amount" }, new() { Kind = "Constant", Constant = "0" }] } }
+            ],
+            Fields =
+            [
+                new() { SourcePath = "/s:Order/s:Item/s:Id", TargetPath = "t:Row/t:Number", Operations = [new() { Kind = "UppercaseAscii" }, new() { Kind = "Prefix", Argument = "id:" }] },
+                new() { SourcePath = "/s:Order/s:Item/s:Amount", TargetPath = "t:Row/t:Amount" },
+                new() { SourcePath = "/s:Order/s:Item/s:Optional", TargetPath = "t:Row/t:Detail", MissingValueBehavior = "Default", DefaultValue = "fallback" },
+                new() { TargetPath = "t:Row/t:Summary", Expression = new() { Kind = "Function", Function = "StringConcat", Arguments = [new() { Kind = "Source", SourcePath = "/s:Order/s:Item/s:Id" }, new() { Kind = "Constant", Constant = "-ok" }] }, Condition = new() { Kind = "Function", Function = "LogicalEq", Arguments = [new() { Kind = "Source", SourcePath = "/s:Order/s:Item/s:Id" }, new() { Kind = "Constant", Constant = "a-1" }] } }
+            ]
+        };
+        var pipeline = XmlMappingTests.Pipeline();
+        pipeline.Deliveries[0].Render.Settings["mappingJson"] = JsonSerializer.Serialize(definition, Options);
+        var handler = new SavingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var designer = new Designer();
+        Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
+        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
+        Invoke(designer, "BuildFromFlow", View(pipeline));
+        var settings = RenderSettings(designer);
+        var editor = new XmlMappingEditor();
+        Property(editor, "Value").SetValue(editor, settings["mappingJson"]);
+        Property(editor, "ValueChanged").SetValue(editor, EventCallback.Factory.Create<string>(new object(), value => settings["mappingJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)Field(editor, "_map").GetValue(editor)!;
+        map.Fields[0].Operations[1].Argument = "sku:";
+        await (Task)Invoke(editor, "WriteAsync")!;
+
+        await (Task)Invoke(designer, "SaveAsync")!;
+        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
+        var savedJson = Assert.Single(handler.Saved!.Deliveries).Render.Settings["mappingJson"];
+        Assert.Equal(settings["mappingJson"], savedJson);
+        Invoke(designer, "BuildFromFlow", View(handler.Saved));
+        var reopenedJson = RenderSettings(designer)["mappingJson"];
+        var reopenedMap = JsonSerializer.Deserialize<XmlMappingViewModel>(reopenedJson, Options)!;
+        Assert.Equal(new[] { "t:Number", "t:Amount", "t:Detail", "t:Summary" }, reopenedMap.Fields.Select(field => field.TargetPath.Split('/')[^1]));
+        Assert.Equal("sku:", reopenedMap.Fields[0].Operations[1].Argument);
+        Assert.Equal("LogicalGt", reopenedMap.RecordConditions.Single().Condition!.Function);
+        Assert.Equal("StringConcat", reopenedMap.Fields[3].Expression!.Function);
+        Assert.Equal("LogicalEq", reopenedMap.Fields[3].Condition!.Function);
+        Assert.Equal("Default", reopenedMap.Fields[2].MissingValueBehavior);
+        Assert.Equal("fallback", reopenedMap.Fields[2].DefaultValue);
+        Assert.Equal(sourceSchema, Assert.Single(reopenedMap.SourceSchemas));
+        Assert.Equal(targetSchema, Assert.Single(reopenedMap.TargetSchemas));
+        Assert.True(reopenedMap.ValidateSource);
+        Assert.True(reopenedMap.ValidateTarget);
+
+        var engine = new Mulse.CompatibilityPack.XmlMappingEngine(reopenedJson);
+        var output = System.Xml.Linq.XDocument.Parse(engine.Transform(sample, TestContext.Current.CancellationToken));
+        XNamespace target = "urn:target";
+        Assert.Equal(new[] { "sku:A-1", "sku:B-2" }, output.Root!.Elements(target + "Row").Select(row => row.Element(target + "Number")!.Value));
+        Assert.Equal(new[] { "12", "9" }, output.Root.Elements(target + "Row").Select(row => row.Element(target + "Amount")!.Value));
+        Assert.Equal(new[] { "fallback", "note" }, output.Root.Elements(target + "Row").Select(row => row.Element(target + "Detail")!.Value));
+        var rows = output.Root.Elements(target + "Row").ToArray();
+        Assert.Equal("a-1-ok", rows[0].Element(target + "Summary")!.Value);
+        Assert.Null(rows[1].Element(target + "Summary"));
+        Assert.Contains("Source XSD validation failed", Assert.Throws<ArgumentException>(() => engine.Transform(
+            "<Order xmlns='urn:source'><Item><Id>missing amount</Id></Item></Order>", TestContext.Current.CancellationToken)).Message);
+
+        var invalidTarget = JsonSerializer.Deserialize<XmlMappingViewModel>(reopenedJson, Options)!;
+        invalidTarget.Fields[1].SourcePath = "/s:Order/s:Item/s:Id";
+        var invalidTargetEngine = new Mulse.CompatibilityPack.XmlMappingEngine(JsonSerializer.Serialize(invalidTarget, Options));
+        Assert.Contains("Target XSD validation failed", Assert.Throws<ArgumentException>(() => invalidTargetEngine.Transform(sample, TestContext.Current.CancellationToken)).Message);
     }
 
     [Fact]

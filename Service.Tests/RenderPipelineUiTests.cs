@@ -26,7 +26,8 @@ public sealed class RenderPipelineUiTests
     ];
     private static object? Invoke(object instance, string name, params object?[] args) => instance.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(instance, args);
     private static void Set(object instance, string name, object? value) => instance.GetType().GetProperty(name)!.SetValue(instance, value);
-    private static object[] Items(object instance, string name) => ((IEnumerable)instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!).Cast<object>().ToArray();
+    private static FieldInfo Field(object instance, string name) => instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+    private static object[] Items(object instance, string name) => ((IEnumerable)Field(instance, name).GetValue(instance)!).Cast<object>().ToArray();
     private static async Task<string> Render<T>(Dictionary<string, object?> parameters) where T : IComponent
     {
         using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
@@ -62,6 +63,11 @@ public sealed class RenderPipelineUiTests
         await (Task)Invoke(editor, "Move", second, -1)!;
         var parsed = RenderPipelineDefinition.Read(saved);
         Assert.Equal(new[] { "second", "first" }, parsed.Select(stage => stage.Module)); Assert.Equal("default", parsed[1].Settings["option"]);
+        var reopened = new RenderPipelineEditor();
+        Set(reopened, "Value", saved); Set(reopened, "Modules", Modules); Invoke(reopened, "OnParametersSet");
+        var reopenedStages = RenderPipelineDefinition.Read(reopened.Value);
+        Assert.Equal(parsed.Select(stage => stage.Module), reopenedStages.Select(stage => stage.Module));
+        Assert.Equal(parsed[1].Settings["option"], reopenedStages[1].Settings["option"]);
         var html = await Render<RenderPipelineEditor>(new() { ["Value"] = saved, ["Modules"] = Modules });
         Assert.Contains("aria-label=\"Renderer pipeline mapping views\"", html);
         Assert.Contains("Graphical", html); Assert.Contains("Source", html); Assert.Contains("Test", html);
@@ -118,6 +124,105 @@ public sealed class RenderPipelineUiTests
             await activator.Pipeline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Owner"] = first }));
             Assert.Equal("<First />", sample.GetValue(preview));
         });
+    }
+
+    [Fact]
+    public async Task DispatchOwnerSwitchWithIdenticalCases_ClearsHistoryAndStaleReviews()
+    {
+        const string casesJson = "[{\"value\":\"North\",\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
+        var firstSettings = new Dictionary<string, string> { ["casesJson"] = casesJson };
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", firstSettings); Set(editor, "Modules", Modules); Invoke(editor, "OnParametersSet");
+        var choice = Items(editor, "_choices").Single();
+        await (Task)Invoke(editor, "SetSetting", choice, "option", "changed")!;
+        var identicalCases = firstSettings["casesJson"];
+        Assert.NotEmpty(Items(editor, "_undo"));
+        var secondSettings = new Dictionary<string, string> { ["casesJson"] = identicalCases };
+        choice = Items(editor, "_choices").Single();
+        Invoke(editor, "RequestRemove", choice);
+        await (Task)Invoke(editor, "ChangeModule", choice, new ChangeEventArgs { Value = "second" })!;
+        Assert.NotNull(Field(editor, "_pendingRemoval").GetValue(editor));
+        Assert.NotNull(Field(editor, "_pendingChoice").GetValue(editor));
+
+        Set(editor, "Settings", secondSettings);
+        Invoke(editor, "OnParametersSet");
+        Assert.Empty(Items(editor, "_undo"));
+        Assert.Null(Field(editor, "_pendingRemoval").GetValue(editor));
+        Assert.Null(Field(editor, "_pendingChoice").GetValue(editor));
+        await (Task)Invoke(editor, "ConfirmRemovalAsync")!;
+        await (Task)Invoke(editor, "ConfirmModuleChange")!;
+        Assert.Equal(identicalCases, firstSettings["casesJson"]);
+        Assert.Equal(identicalCases, secondSettings["casesJson"]);
+    }
+
+    [Fact]
+    public async Task PipelineOwnerSwitchWithIdenticalStages_ClearsHistoryAndStaleReviews()
+    {
+        const string stages = "[{\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
+        var firstOwner = new object();
+        var savedFirstOwner = stages;
+        var editor = new RenderPipelineEditor();
+        Set(editor, "Owner", firstOwner); Set(editor, "Value", stages); Set(editor, "Modules", Modules);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => savedFirstOwner = value));
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "Add")!;
+        var identicalStages = editor.Value;
+        Assert.NotEmpty(Items(editor, "_undo"));
+        var stage = Items(editor, "_stages")[0];
+        await (Task)Invoke(editor, "ChangeModule", stage, "second")!;
+        Invoke(editor, "RequestRemove", stage);
+        Assert.NotNull(Field(editor, "_pendingStage").GetValue(editor));
+        Assert.NotNull(Field(editor, "_pendingRemoval").GetValue(editor));
+
+        Set(editor, "Owner", new object());
+        Set(editor, "Value", identicalStages);
+        Invoke(editor, "OnParametersSet");
+        Assert.Empty(Items(editor, "_undo"));
+        Assert.Null(Field(editor, "_pendingStage").GetValue(editor));
+        Assert.Null(Field(editor, "_pendingRemoval").GetValue(editor));
+        await (Task)Invoke(editor, "ConfirmModuleChange")!;
+        await (Task)Invoke(editor, "ConfirmRemovalAsync")!;
+        Assert.Equal(identicalStages, editor.Value);
+        Assert.Equal(identicalStages, savedFirstOwner);
+    }
+
+    [Fact]
+    public async Task NestedDispatchPipelineEdit_PreservesParentPolicyAndSiblingSettingsAfterReopen()
+    {
+        const string stages = "[{\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
+        const string updatedStages = "[{\"module\":\"second\",\"settings\":{}},{\"module\":\"first\",\"settings\":{\"option\":\"kept\"}}]";
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "MapName",
+            ["batchMode"] = "PerSelection",
+            ["casesJson"] = JsonSerializer.Serialize(new[]
+            {
+                new RenderDispatchCase { Value = "North", Module = "render-pipeline", Settings = new() { ["stagesJson"] = stages, ["custom"] = "keep" } },
+                new RenderDispatchCase { Value = "South", Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = "{}", ["custom"] = "sibling" } }
+            }, JsonSerializerOptions.Web)
+        };
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", settings); Set(editor, "Modules", Modules); Invoke(editor, "OnParametersSet");
+        var choice = Items(editor, "_choices")[0];
+        await (Task)Invoke(editor, "SetSetting", choice, "stagesJson", updatedStages)!;
+
+        var savedChoices = RenderDispatchDefinition.Read(settings["casesJson"]);
+        Assert.Equal(new[] { "North", "South" }, savedChoices.Select(item => item.Value));
+        Assert.Equal("PerSelection", settings["batchMode"]);
+        Assert.Equal("MapName", settings["metadataKey"]);
+        Assert.Equal(updatedStages, savedChoices[0].Settings["stagesJson"]);
+        Assert.Equal("keep", savedChoices[0].Settings["custom"]);
+        Assert.Equal("{}", savedChoices[1].Settings["mappingJson"]);
+        Assert.Equal("sibling", savedChoices[1].Settings["custom"]);
+
+        var reopened = new RenderDispatchEditor();
+        var reopenedSettings = new Dictionary<string, string>(settings);
+        Set(reopened, "Settings", reopenedSettings); Set(reopened, "Modules", Modules); Invoke(reopened, "OnParametersSet");
+        var reopenedChoices = RenderDispatchDefinition.Read(reopenedSettings["casesJson"]);
+        Assert.Equal(new[] { "North", "South" }, reopenedChoices.Select(item => item.Value));
+        Assert.Equal(updatedStages, reopenedChoices[0].Settings["stagesJson"]);
+        Assert.Equal("sibling", reopenedChoices[1].Settings["custom"]);
+        Assert.Equal("PerSelection", reopenedSettings["batchMode"]);
     }
 
     [Fact]

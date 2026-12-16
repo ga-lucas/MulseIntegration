@@ -22,6 +22,29 @@ public sealed class UnifiedMappingUiTests
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
+    [Fact]
+    public void PendingDrafts_UseOpaqueEntryIdentityAndAdvanceRevisionForChangeAndRevert()
+    {
+        var inputs = new PendingMappingInputs();
+        var first = new EqualInputKey("same");
+        var second = new EqualInputKey("same");
+
+        inputs.Set(first, "first draft", "one");
+        inputs.Set(second, "second draft", "two");
+        Assert.Equal(2, inputs.Revision);
+        Assert.Equal(2, inputs.Entries.Count);
+        Assert.Equal("one", inputs.Get(first));
+        Assert.Equal("two", inputs.Get(second));
+
+        inputs.Set(first, "first draft", "changed");
+        inputs.Set(first, "first draft", "one");
+        Assert.Equal(4, inputs.Revision);
+        Assert.Equal("one", inputs.Get(first));
+        Assert.Equal("two", inputs.Get(second));
+    }
+
+    private sealed record EqualInputKey(string Value);
+
     [Theory]
     [InlineData("xslt-render", false, "source-authoritative XSLT")]
     [InlineData("xslt-render", true, "source-authoritative XSLT")]

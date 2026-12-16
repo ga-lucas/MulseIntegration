@@ -1124,14 +1124,21 @@ public sealed class ParsedDataMappingUiTests
         Assert.True((bool)Field(designer, "_showMappingDesigner").GetValue(designer)!);
         var node = Nodes(designer).Single(node => (string)Property(node, "ModuleId").GetValue(node)! == "parsed-data-map-augment");
         var settings = (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!;
-        settings["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/OrderId", TargetPath = "/Id" });
+        settings["inputFormat"] = "Json";
+        settings["mappingJson"] = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap { SourcePath = "/OrderId", TargetPath = "/Id" },
+            new ParsedDataFieldMap { SourcePath = "/Optional", TargetPath = "/Omitted", Missing = "Omit" },
+            new ParsedDataFieldMap { SourcePath = "/Optional", TargetPath = "/Nullable", Missing = "Null" });
         Assert.Equal("sheet", settings["sourceId"]);
         var parse = Nodes(designer).Single(node => Property(node, "Stage").GetValue(node)!.ToString() == "Parse");
         Invoke(designer, "RenameGraphNode", parse, "orders");
         Assert.Equal("orders", settings["sourceId"]);
         await (Task)Invoke(designer, "SaveAsync")!;
         Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
-        Assert.Equal(settings["mappingJson"], Assert.Single(handler.Saved!.Augments).Settings["mappingJson"]);
+        var savedSettings = Assert.Single(handler.Saved!.Augments).Settings;
+        Assert.Equal(settings["mappingJson"], savedSettings["mappingJson"]);
+        Assert.Equal("Json", savedSettings["inputFormat"]);
+        Assert.Equal("orders", savedSettings["sourceId"]);
         Invoke(designer, "BuildFromFlow", View(handler.Saved));
         var reopened = Nodes(designer).Single(node => (string)Property(node, "ModuleId").GetValue(node)! == "parsed-data-map-augment");
         Assert.Equal(settings["mappingJson"], ((Dictionary<string, string>)Property(reopened, "Settings").GetValue(reopened)!)["mappingJson"]);
@@ -1140,6 +1147,98 @@ public sealed class ParsedDataMappingUiTests
         Invoke(designer, "AddSourceLane");
         await (Task)Invoke(designer, "SaveAsync")!;
         Assert.Contains("missing source 'orders'", (string)Field(designer, "_errorMessage").GetValue(designer)!);
+        var reopenedSettings = (Dictionary<string, string>)Property(reopened, "Settings").GetValue(reopened)!;
+        Assert.Equal("Json", reopenedSettings["inputFormat"]);
+        Assert.Equal("orders", reopenedSettings["sourceId"]);
+        var reopenedMap = ParsedDataMapping.ReadMap(reopenedSettings["mappingJson"]);
+        Assert.Equal(new[] { "Error", "Omit", "Null" }, reopenedMap.Fields.Select(field => field.Missing));
+        Assert.Equal("[{\"Id\":\"id-1\",\"Nullable\":null}]", ParsedDataMapping.Map(reopenedSettings["mappingJson"], "{\"OrderId\":\"id-1\"}", "Json", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task JoinOwner_SaveReopenPreservesSourcesKeyAndMappingOrderAndRunsFullJoin()
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var designer = new Designer();
+        Property(designer, "ApiClient").SetValue(designer, new MulseApiClient(http));
+        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
+        var settings = new Dictionary<string, string>
+        {
+            ["leftSourceId"] = "left", ["rightSourceId"] = "right", ["joinKind"] = "Full",
+            ["resultCardinality"] = "FanOut", ["nestedTargetPath"] = "matches",
+            ["joinKeysJson"] = "[{\"leftPath\":\"id\",\"rightPath\":\"id\"},{\"leftPath\":\"sku\",\"rightPath\":\"sku\"}]",
+            ["mappingJson"] = "[{\"sourceKind\":\"Left\",\"sourcePath\":\"label\",\"targetField\":\"oldLeft\"},{\"sourceKind\":\"Right\",\"sourcePath\":\"label\",\"targetField\":\"rightLabel\"}]",
+            ["unrelated"] = "keep"
+        };
+        var pipeline = new PipelineDefinition
+        {
+            Id = "join-owner",
+            Fetches =
+            [
+                new() { Id = "left-fetch", Fetch = new() { Module = "file-system-fetch" } },
+                new() { Id = "right-fetch", Fetch = new() { Module = "file-system-fetch" } }
+            ],
+            Parses =
+            [
+                new() { Id = "left", FetchNodeIds = ["left-fetch"], Parse = new() { Module = "json-parse" } },
+                new() { Id = "right", FetchNodeIds = ["right-fetch"], Parse = new() { Module = "json-parse" } }
+            ],
+            Augments = [new() { Module = "multi-source-join-map-augment", Settings = settings }],
+            Deliveries = [new() { Render = new() { Module = "json-render" }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+        };
+        Invoke(designer, "BuildFromFlow", View(pipeline));
+        var node = Nodes(designer).Single(candidate => (string)Property(candidate, "ModuleId").GetValue(candidate)! == "multi-source-join-map-augment");
+        settings = (Dictionary<string, string>)Property(node, "Settings").GetValue(node)!;
+        Invoke(designer, "SelectNode", node);
+        var state = Invoke(designer, "EnsureJoinEditor", node)!;
+        var rows = ((IEnumerable)Property(state, "Mappings").GetValue(state)!).Cast<object>().ToArray();
+        var targetField = Enum.Parse(typeof(Designer).GetNestedType("JoinMappingField", BindingFlags.NonPublic)!, "TargetField");
+        Invoke(designer, "SetJoinMappingField", node, rows[0], targetField, "leftLabel");
+        Assert.Contains("leftLabel", settings["mappingJson"]);
+        await (Task)Invoke(designer, "SaveAsync")!;
+        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
+        var savedSettings = Assert.Single(handler.Saved!.Augments).Settings;
+        Assert.Equal("left", savedSettings["leftSourceId"]);
+        Assert.Equal("right", savedSettings["rightSourceId"]);
+        Assert.Equal("Full", savedSettings["joinKind"]);
+        Assert.Equal("FanOut", savedSettings["resultCardinality"]);
+        Assert.Equal("keep", savedSettings["unrelated"]);
+        Assert.Equal(settings["joinKeysJson"], savedSettings["joinKeysJson"]);
+        Assert.Equal(settings["mappingJson"], savedSettings["mappingJson"]);
+
+        Invoke(designer, "BuildFromFlow", View(handler.Saved));
+        var reopenedNode = Nodes(designer).Single(candidate => (string)Property(candidate, "ModuleId").GetValue(candidate)! == "multi-source-join-map-augment");
+        var reopenedSettings = (Dictionary<string, string>)Property(reopenedNode, "Settings").GetValue(reopenedNode)!;
+        var reopenedState = Invoke(designer, "EnsureJoinEditor", reopenedNode)!;
+        Assert.Equal(new[] { "id", "sku" }, ((IEnumerable)Property(reopenedState, "Keys").GetValue(reopenedState)!).Cast<object>()
+            .Select(key => (string)Property(key, "LeftPath").GetValue(key)!));
+        Assert.Equal(new[] { "leftLabel", "rightLabel" }, ((IEnumerable)Property(reopenedState, "Mappings").GetValue(reopenedState)!).Cast<object>()
+            .Select(mapping => (string)Property(mapping, "TargetField").GetValue(mapping)!));
+        Assert.Equal("keep", reopenedSettings["unrelated"]);
+
+        var input = new IntegrationBatch(
+        [
+            new("left.json", BinaryData.FromString("[{\"id\":1,\"sku\":\"A\",\"label\":\"L1\"},{\"id\":1,\"sku\":\"A\",\"label\":\"L2\"},{\"id\":null,\"sku\":\"A\",\"label\":\"LN\"},{\"sku\":\"A\",\"label\":\"LM\"}]"), "application/json", new Dictionary<string, string> { ["sourceId"] = "left" }),
+            new("right.json", BinaryData.FromString("[{\"id\":1,\"sku\":\"A\",\"label\":\"R1\"},{\"id\":1,\"sku\":\"A\",\"label\":\"R2\"},{\"id\":null,\"sku\":\"A\",\"label\":\"RN\"},{\"sku\":\"A\",\"label\":\"RM\"}]"), "application/json", new Dictionary<string, string> { ["sourceId"] = "right" })
+        ]);
+        var joinModule = new Mulse.Modules.Workflow.MultiSourceJoinMapAugmentModule(ParsedDataMappingTests.TransformInvoker());
+        var output = await joinModule.AugmentAsync(ParsedDataMappingTests.Context, input,
+            new() { Module = "multi-source-join-map-augment", Settings = reopenedSettings }, TestContext.Current.CancellationToken);
+        using var first = JsonDocument.Parse(output.Payloads[0].GetText());
+        Assert.Equal(new[] { "L1", "R1" }, new[] { first.RootElement.GetProperty("leftLabel").GetString(), first.RootElement.GetProperty("rightLabel").GetString() });
+        using var lastMatched = JsonDocument.Parse(output.Payloads[3].GetText());
+        Assert.Equal(new[] { "L2", "R2" }, new[] { lastMatched.RootElement.GetProperty("leftLabel").GetString(), lastMatched.RootElement.GetProperty("rightLabel").GetString() });
+        Assert.Equal(8, output.Payloads.Count);
+        using var unmatchedLeftNull = JsonDocument.Parse(output.Payloads[4].GetText());
+        Assert.Equal("LN", unmatchedLeftNull.RootElement.GetProperty("leftLabel").GetString());
+        Assert.False(unmatchedLeftNull.RootElement.TryGetProperty("rightLabel", out _));
+        using var unmatchedLeftMissing = JsonDocument.Parse(output.Payloads[5].GetText());
+        Assert.Equal("LM", unmatchedLeftMissing.RootElement.GetProperty("leftLabel").GetString());
+        using var unmatchedRightNull = JsonDocument.Parse(output.Payloads[6].GetText());
+        Assert.Equal("RN", unmatchedRightNull.RootElement.GetProperty("rightLabel").GetString());
+        using var unmatchedRightMissing = JsonDocument.Parse(output.Payloads[7].GetText());
+        Assert.Equal("RM", unmatchedRightMissing.RootElement.GetProperty("rightLabel").GetString());
     }
 
     [Fact]

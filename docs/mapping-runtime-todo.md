@@ -34,9 +34,14 @@ Runtime-preview output limits are checked after the selected backend returns, no
 ### P1 — Runtime preview allowlists, limits and diagnostics
 
 - [ ] Make preview capability explicit per backend/module: previewable built-in, previewable trusted plugin, source-only/not previewable, and reason. Validate allowlists before invoking any transform or renderer.
+  - [x] Publish `/api/flow-designer/maps/runtime-preview/capabilities` with backend/module classes, reasons and current preview limitations; retain fail-closed allowlist validation before invocation.
 - [ ] Apply request, input count, per-payload bytes/chars, aggregate bytes/chars, output count/size, trace size, elapsed-time and cancellation budgets across the whole scenario and all stages. Reject excess before retaining unbounded data; return a clear limit diagnostic and no partial result.
+  - [x] Enforce runtime-preview input/metadata bounds, 128 backend calls and 16,384 diagnostic-trace characters, a cooperative 15-second deadline, per-stage renderer output bounds, and join-only 10,000 rows/source, 100,000 comparisons, 64 outputs, 1,000,000 bytes/chars per output and 4,000,000 aggregate bytes/chars.
+  - [ ] Apply an explicit endpoint request-body limit and ensure safe, bounded error details across backend failures; plugin allocations before returning are not contained by these in-process checks.
 - [ ] Propagate cancellation through parsing, transforms, joins, renderer stages and comparison. Verify every supported module honors the token; identify non-cooperative calls rather than claiming the UI token is a hard timeout.
+  - [x] Link external cancellation and the shared cooperative deadline through runtime preview; check cancellation while reading and comparing join rows and pass the token into renderer/transform invocations and expected-output comparison. Per-backend cooperation still requires verification.
 - [ ] Return structured, bounded diagnostics with stage/module identity, source/target context when available, and safe error text. Do not serialize secrets, full settings, arbitrary exception internals, or unbounded input/output into logs.
+  - [x] Bound the optional backend-call trace and avoid including payload bodies or settings in new preview diagnostics; sanitizing all exception details and adding broader stage/source context remain open.
 - [x] Keep expected-output comparison backend-aware: JSON structural comparison, XML semantic comparison with documented namespace/order behavior, and no XML comparison for text/HTML. Include actual and expected format validation as explicit diagnostics.
 - [x] Add parity tests proving preview output equals invoking the selected runtime backend on the same synthetic inputs for parsed-data, XML/XSLT, pipelines, dispatch and joins. Document preview-only differences rather than silently normalizing them.
 

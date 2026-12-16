@@ -5,7 +5,7 @@ public sealed class PendingMappingInputs
 {
     public sealed record Entry(object Key, string Description, string Text);
 
-    private readonly Dictionary<object, Entry> _entries = [];
+    private readonly Dictionary<object, Entry> _entries = new(ReferenceEqualityComparer.Instance);
     public event Action? Changed;
     public long Revision { get; private set; }
     public bool HasEntries => _entries.Count != 0;

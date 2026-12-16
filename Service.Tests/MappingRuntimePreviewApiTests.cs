@@ -22,6 +22,29 @@ namespace Service.Tests;
 public sealed class MappingRuntimePreviewApiTests
 {
     [Fact]
+    public async Task Capabilities_DescribeBuiltInTrustedPluginAndSourceOnlyPathsWithoutInvokingModules()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        using var response = await server.Client.GetAsync("/api/flow-designer/maps/runtime-preview/capabilities", TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var capabilities = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewCapabilityResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(capabilities);
+        Assert.Equal(MappingRuntimePreview.CurrentVersion, capabilities.Version);
+        var dispatch = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderDispatchDefinition.ModuleId);
+        Assert.Equal("PreviewableBuiltIn", dispatch.Capability);
+        Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xml-mapping-render").Capability);
+        Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xslt-render").Capability);
+        Assert.Equal("SourceOnlyNotPreviewable", Assert.Single(dispatch.Modules, module => module.Module == "other-renderers").Capability);
+        var join = Assert.Single(capabilities.Backends, backend => backend.Backend == MultiSourceJoinMapAugmentModule.ModuleId);
+        Assert.Equal("PreviewableTrustedPlugin", Assert.Single(join.Modules, module => module.Module == "configured-transform").Capability);
+        var pipeline = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderPipelineDefinition.ModuleId);
+        Assert.Contains("exactly two ordered stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Contains("no hard timeout", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Fact]
     public async Task JoinScenario_UsesRuntimeSemanticsAndReturnsBoundedDiagnostics()
     {
         await using var server = await StartAsync();
@@ -454,6 +477,51 @@ public sealed class MappingRuntimePreviewApiTests
         var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
         Assert.NotNull(preview);
         Assert.Contains("without sandbox isolation", preview.ExecutionWarning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RendererOutputLimitIsAppliedAtStageBoundaryAndReturnsNoPartialResult()
+    {
+        var invoker = new FixedOutputRenderInvoker(new string('x', 1_000_001), "text/plain");
+        await using var server = await StartAsync(invoker);
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic",
+            DispatchSettings("PerPayload", ""), [Payload("input", "input.xml", "sample", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("renderer xml-mapping-render output", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task JoinCrossProductStopsAtComparisonBudgetBeforeProducingPartialOutput()
+    {
+        await using var server = await StartAsync();
+        var settings = JoinSettings();
+        settings["joinKind"] = "Inner";
+        settings["joinKeysJson"] = "[{\"leftPath\":\"$.id\",\"rightPath\":\"$.id\"}]";
+        settings["mappingJson"] = "[]";
+        var left = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(0, 317).Select(id => new { id }));
+        var right = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(1_000, 317).Select(id => new { id }));
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+            [Payload("L", "left.json", left, "L"), Payload("R", "right.json", right, "R")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("Bad Request", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+
+        using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoopTransformInvoker>().BuildServiceProvider();
+        var module = new MultiSourceJoinMapAugmentModule(services.GetRequiredService<IModuleInvoker>());
+        var batch = new IntegrationBatch([
+            new("left.json", BinaryData.FromString(left), "application/json", new Dictionary<string, string> { ["sourceId"] = "L" }),
+            new("right.json", BinaryData.FromString(right), "application/json", new Dictionary<string, string> { ["sourceId"] = "R" })]);
+        var exception = await Assert.ThrowsAsync<ArgumentException>(async () => await module.AugmentWithDiagnosticsAsync(
+            new("test", "join", DateTimeOffset.UtcNow), batch,
+            new ModuleStepDefinition { Module = MultiSourceJoinMapAugmentModule.ModuleId, Settings = settings },
+            TestContext.Current.CancellationToken,
+            new JoinExecutionLimits(10_000, 100_000, 64, 1_000_000, 4_000_000)));
+        Assert.Contains("100000-comparison work limit", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

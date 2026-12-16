@@ -31,6 +31,13 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
+        app.MapGet("/api/flow-designer/maps/runtime-preview/capabilities", () =>
+                TypedResults.Ok(Service.Mapping.MappingRuntimePreview.DescribeCapabilities()))
+            .WithName("GetMappingRuntimePreviewCapabilities")
+            .WithSummary("Describe synthetic mapping preview backends, module allowlists and execution limitations")
+            .WithDescription("Capability metadata for the runtime-preview endpoint. It does not execute modules or approve production execution.")
+            .WithTags("Designer");
+
         app.MapPost("/api/flow-designer/maps/runtime-preview", async (Service.Mapping.MappingRuntimePreviewRequest request, HttpResponse response,
             IServiceProvider services, CancellationToken cancellationToken) =>
             {
@@ -39,7 +46,7 @@ public static class DesignerEndpoints
             })
             .WithName("PreviewMappingRuntimeScenario")
             .WithSummary("Execute a versioned synthetic join, renderer-dispatch, or ordered XML parts-to-map scenario against actual backends")
-            .WithDescription("Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. Expected outputs use the selected XSLT's compiled OutputSettings.OutputMethod when available (the renderer's ContentType and metadata are not changed); other outputs use their declared content types, and expected content type is inferred from the effective actual format unless explicitly supplied. JSON uses structural equality (object property order ignored, array order significant), XML uses semantic expanded-name equality (prefixes, namespace declarations, attribute order and declarations ignored; child order significant; element-only indentation is ignored unless xml:space='preserve'; mixed-content whitespace, comments and processing instructions remain significant), and text/HTML uses exact text without XML parsing. Comparison diagnostics report validity for both actual and expected formats. Join transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. Dispatch allows only visual XML and inline XSLT, without file or config/secret references. XML multi-input preview accepts only the ordered xml-parts-render then xml-mapping-render pipeline. Runtime execution is not process-isolated or subject to a hard timeout; output limits are checked after execution.")
+            .WithDescription("Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. Expected outputs use the selected XSLT's compiled OutputSettings.OutputMethod when available (the renderer's ContentType and metadata are not changed); other outputs use their declared content types, and expected content type is inferred from the effective actual format unless explicitly supplied. JSON uses structural equality (object property order ignored, array order significant), XML uses semantic expanded-name equality (prefixes, namespace declarations, attribute order and declarations ignored; child order significant; element-only indentation is ignored unless xml:space='preserve'; mixed-content whitespace, comments and processing instructions remain significant), and text/HTML uses exact text without XML parsing. Comparison diagnostics report validity for both actual and expected formats. Join transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. Dispatch allows only visual XML and inline XSLT, without file or config/secret references. XML multi-input preview accepts only the ordered xml-parts-render then xml-mapping-render pipeline. Join preview limits rows, pair comparisons and materialized output; renderer outputs are bounded at each stage. The whole scenario has a cooperative 15-second deadline and bounded backend-call/trace budgets. These are not hard timeouts or process isolation; plugins may allocate before returning. GET /api/flow-designer/maps/runtime-preview/capabilities lists backend/module classifications and current limits.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 

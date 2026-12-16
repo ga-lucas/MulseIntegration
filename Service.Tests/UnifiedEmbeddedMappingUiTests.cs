@@ -1,9 +1,11 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Mulse.CompatibilityPack;
 using Mulse.Modules.Orchestration;
 using Mulse.Ui.Components.Shared;
 using Mulse.Ui.Models;
@@ -72,6 +74,69 @@ public sealed class UnifiedEmbeddedMappingUiTests
             Assert.Equal("Source semantics require review", reopened.Nodes[0].Children[1].BlockReason);
             model.Nodes[0].Children[0].Settings["xsltText"] = modified;
             Assert.Equal(JsonSerializer.Serialize(model, JsonSerializerOptions.Web), JsonSerializer.Serialize(reopened, JsonSerializerOptions.Web));
+        });
+    }
+
+    [Fact]
+    public async Task NativeXmlStatement_EditSaveReopenPreservesBindingsAndSiblingSource()
+    {
+        var definition = new NativeFlowEditorModel
+        {
+            Durable = true,
+            RenderChoicesJson = "[]",
+            Nodes = [new() { Id = "sequence", Kind = "Sequence", Children =
+            [
+                new() { Id = "xml-map", Name = "Invoice map", Kind = "Render", Module = "xml-mapping-render", InputMessages = ["second", "first"], MessageName = "result", Settings = new() { ["mappingJson"] = XmlMappingTests.Json(), ["custom"] = "retain" } },
+                new() { Id = "unavailable", Kind = "Render", Module = "missing-renderer", InputMessages = ["source"], MessageName = "untouched", Settings = new() { ["opaque"] = "preserve" } }
+            ] }]
+        };
+        var original = JsonSerializer.Serialize(definition, JsonSerializerOptions.Web);
+        var saved = original;
+        var activator = new Capture();
+        using var http = new HttpClient { BaseAddress = new("http://localhost/") };
+        await using var services = Services(http, activator);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var modules = Modules.Append(new ModuleViewModel("xml-mapping-render", "XML mapping", "Render", "Maps XML", [], [], [], [])).ToArray();
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = new Dictionary<string, object?>
+            {
+                ["Value"] = original,
+                ["Modules"] = modules,
+                ["MappingOnly"] = true,
+                ["ValueChanged"] = EventCallback.Factory.Create<string>(new object(), value => saved = value)
+            };
+            var rendered = await renderer.RenderComponentAsync<NativeFlowEditor>(ParameterView.FromDictionary(parameters));
+            Assert.Contains("Module: xml-mapping-render. Ordered named inputs: second, first. Output message: result.", rendered.ToHtmlString());
+            Assert.Contains("This renderer is not loaded. Its settings are preserved", rendered.ToHtmlString());
+            Assert.Equal(original, saved);
+
+            var mapEditor = Assert.Single(activator.Maps);
+            var editedJson = XmlMappingTests.Json().Replace("t:Header/t:Number", "t:Header/t:Invoice", StringComparison.Ordinal);
+            await (Task)Invoke(mapEditor, "Set", "mappingJson", editedJson)!;
+            using var savedDocument = JsonDocument.Parse(saved);
+            var savedDefinition = JsonSerializer.Deserialize<NativeFlowEditorModel>(saved, JsonSerializerOptions.Web)!;
+            var sequence = Assert.Single(savedDefinition.Nodes);
+            var statement = sequence.Children[0];
+            Assert.Equal("xml-map", statement.Id);
+            Assert.Equal(new[] { "second", "first" }, statement.InputMessages);
+            Assert.Equal("result", statement.MessageName);
+            Assert.Equal(editedJson, statement.Settings["mappingJson"]);
+            Assert.Equal("retain", statement.Settings["custom"]);
+            Assert.Equal("[]", savedDefinition.RenderChoicesJson);
+            Assert.Equal("missing-renderer", sequence.Children[1].Module);
+            Assert.Equal("preserve", sequence.Children[1].Settings["opaque"]);
+            Assert.Equal("unavailable", sequence.Children[1].Id);
+            Assert.NotNull(savedDocument.RootElement.GetProperty("nodes"));
+
+            parameters["Value"] = saved;
+            var reopened = await renderer.RenderComponentAsync<NativeFlowEditor>(ParameterView.FromDictionary(parameters));
+            Assert.Contains("Module: xml-mapping-render. Ordered named inputs: second, first. Output message: result.", reopened.ToHtmlString());
+            Assert.Equal(editedJson, JsonSerializer.Deserialize<NativeFlowEditorModel>(saved, JsonSerializerOptions.Web)!.Nodes[0].Children[0].Settings["mappingJson"]);
+            var output = System.Xml.Linq.XDocument.Parse(new XmlMappingEngine(editedJson).Transform(XmlMappingTests.Sample, TestContext.Current.CancellationToken));
+            XNamespace target = "urn:target";
+            Assert.Equal("42", output.Root!.Element(target + "Header")!.Element(target + "Invoice")!.Value);
         });
     }
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -35,6 +36,8 @@ namespace Mulse.Modules.Workflow;
 /// </summary>
 public sealed record JoinExecutionDiagnostics(int LeftRowCount, int RightRowCount, int MatchedPairCount,
     int UnmatchedLeftCount, int UnmatchedRightCount, int OutputCount, string JoinKind, string Cardinality);
+public sealed record JoinExecutionLimits(int MaximumRowsPerSide, int MaximumRowComparisons, int MaximumOutputCount,
+    int MaximumPayloadCharacters, int MaximumAggregateCharacters);
 
 public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModule
 {
@@ -95,9 +98,15 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
         FlowExecutionContext context,
         IntegrationBatch batch,
         ModuleStepDefinition step,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        JoinExecutionLimits? executionLimits = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (executionLimits is not null
+            && (executionLimits.MaximumRowsPerSide < 1 || executionLimits.MaximumRowComparisons < 1
+                || executionLimits.MaximumOutputCount < 1 || executionLimits.MaximumPayloadCharacters < 1
+                || executionLimits.MaximumAggregateCharacters < 1))
+            throw new ArgumentOutOfRangeException(nameof(executionLimits), "Join execution limits must be positive.");
 
         var leftSourceId = ModuleSettingReader.GetOptional(step.Settings, "leftSourceId") ?? WorkingDocumentSelector;
         var rightSourceId = ModuleSettingReader.GetRequired(step.Settings, "rightSourceId", Descriptor.Id);
@@ -114,15 +123,37 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
                 "nestedTargetPath");
         }
 
-        var rightRows = ReadRows(batch, payload => IsFromSource(payload, rightSourceId));
+        var rightRows = ReadRows(batch, payload => IsFromSource(payload, rightSourceId), cancellationToken, executionLimits?.MaximumRowsPerSide);
         var leftRows = IsWorkingDocumentSelector(leftSourceId)
-            ? ReadRows(batch, payload => !IsFromSource(payload, rightSourceId))
-            : ReadRows(batch, payload => IsFromSource(payload, leftSourceId));
+            ? ReadRows(batch, payload => !IsFromSource(payload, rightSourceId), cancellationToken, executionLimits?.MaximumRowsPerSide)
+            : ReadRows(batch, payload => IsFromSource(payload, leftSourceId), cancellationToken, executionLimits?.MaximumRowsPerSide);
 
         var matchedRightRows = new HashSet<int>();
         var outputs = new List<JoinOutput>();
         var matchedPairCount = 0;
         var unmatchedLeftCount = 0;
+        var rowComparisons = 0;
+        long outputBytes = 0;
+        long outputCharacters = 0;
+
+        void AddOutput(JoinOutput output)
+        {
+            if (executionLimits is null)
+            {
+                outputs.Add(output);
+                return;
+            }
+            if (outputs.Count >= executionLimits.MaximumOutputCount)
+                throw new ArgumentException($"Synthetic join preview exceeds the {executionLimits.MaximumOutputCount}-output limit; no partial result was returned.");
+            var json = output.Document!.ToJsonString(SerializerOptions);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            outputBytes += bytes;
+            outputCharacters += json.Length;
+            if (json.Length > executionLimits.MaximumPayloadCharacters || bytes > executionLimits.MaximumPayloadCharacters
+                || outputBytes > executionLimits.MaximumAggregateCharacters || outputCharacters > executionLimits.MaximumAggregateCharacters)
+                throw new ArgumentException("Synthetic join preview exceeds its bounded output size; no partial result was returned.");
+            outputs.Add(output with { Document = null, SerializedJson = json });
+        }
 
         foreach (var leftRow in leftRows)
         {
@@ -131,6 +162,9 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
             var matches = new List<JoinRow>();
             for (var rightIndex = 0; rightIndex < rightRows.Count; rightIndex++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (executionLimits is not null && ++rowComparisons > executionLimits.MaximumRowComparisons)
+                    throw new ArgumentException($"Synthetic join preview exceeds the {executionLimits.MaximumRowComparisons}-comparison work limit; no partial result was returned.");
                 if (!RowsMatch(leftRow.Node, rightRows[rightIndex].Node, joinKeys))
                 {
                     continue;
@@ -155,19 +189,19 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
 
             if (cardinality == WorkflowJoinCardinality.Nested)
             {
-                outputs.Add(await BuildNestedRecordAsync(context, leftRow, matches, mappings, nestedTargetPath!, cancellationToken).ConfigureAwait(false));
+                AddOutput(await BuildNestedRecordAsync(context, leftRow, matches, mappings, nestedTargetPath!, cancellationToken).ConfigureAwait(false));
                 continue;
             }
 
             if (matches.Count == 0)
             {
-                outputs.Add(await BuildFlatRecordAsync(context, leftRow, rightRow: null, mappings, isMatched: false, cancellationToken).ConfigureAwait(false));
+                AddOutput(await BuildFlatRecordAsync(context, leftRow, rightRow: null, mappings, isMatched: false, cancellationToken).ConfigureAwait(false));
                 continue;
             }
 
             foreach (var match in matches)
             {
-                outputs.Add(await BuildFlatRecordAsync(context, leftRow, match, mappings, isMatched: true, cancellationToken).ConfigureAwait(false));
+                AddOutput(await BuildFlatRecordAsync(context, leftRow, match, mappings, isMatched: true, cancellationToken).ConfigureAwait(false));
             }
         }
 
@@ -188,7 +222,7 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
             }
 
             var rightRow = rightRows[rightIndex];
-            outputs.Add(cardinality == WorkflowJoinCardinality.Nested
+            AddOutput(cardinality == WorkflowJoinCardinality.Nested
                 ? await BuildNestedRecordAsync(context, leftRow: null, [rightRow], mappings, nestedTargetPath!, cancellationToken).ConfigureAwait(false)
                 : await BuildFlatRecordAsync(context, leftRow: null, rightRow, mappings, isMatched: false, cancellationToken).ConfigureAwait(false));
         }
@@ -239,6 +273,7 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
         var nestedItems = new JsonArray();
         foreach (var rightRow in rightRows)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var item = new JsonObject();
             await ApplyMappingsAsync(
                 context,
@@ -333,7 +368,7 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
 
             payloads.Add(new IntegrationPayload(
                 name,
-                BinaryData.FromString(output.Document.ToJsonString(SerializerOptions)),
+                BinaryData.FromString(output.SerializedJson ?? output.Document!.ToJsonString(SerializerOptions)),
                 "application/json",
                 metadata));
         }
@@ -341,20 +376,37 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
         return payloads;
     }
 
-    private IReadOnlyList<JoinRow> ReadRows(IntegrationBatch batch, Func<IntegrationPayload, bool> selector)
+    private IReadOnlyList<JoinRow> ReadRows(IntegrationBatch batch, Func<IntegrationPayload, bool> selector,
+        CancellationToken cancellationToken, int? maximumRows)
     {
         var rows = new List<JoinRow>();
         foreach (var payload in batch.Payloads)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!selector(payload))
             {
                 continue;
             }
 
             var root = JsonPayloadNavigator.Parse(payload.Content, Descriptor.Id, payload.Name);
-            foreach (var row in JsonPayloadNavigator.ReadRows(root))
+            void AddRow(JsonNode row)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (maximumRows is not null && rows.Count >= maximumRows.Value)
+                    throw new ArgumentException($"Synthetic join preview exceeds the {maximumRows.Value}-row limit for a source; no partial result was returned.");
                 rows.Add(new JoinRow(row, payload));
+            }
+
+            if (root is JsonArray array)
+            {
+                foreach (var row in array)
+                {
+                    if (row is not null) AddRow(row);
+                }
+            }
+            else if (root is not null)
+            {
+                AddRow(root);
             }
         }
 
@@ -521,5 +573,5 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
     private sealed record JoinRow(JsonNode Node, IntegrationPayload Payload);
 
     /// <summary>One emitted output document and the join outcome that produced it.</summary>
-    private sealed record JoinOutput(JsonObject Document, JoinRow? Origin, bool IsMatched, int MatchedRowCount);
+    private sealed record JoinOutput(JsonObject? Document, JoinRow? Origin, bool IsMatched, int MatchedRowCount, string? SerializedJson = null);
 }
