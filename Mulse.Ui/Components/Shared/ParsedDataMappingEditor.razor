@@ -198,6 +198,8 @@
         <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
             <h4>Sample / parsed data and preview</h4>
             <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically.</p>
+            <p class="warning-panel">Sample parsers and mapping transforms, including built-in modules, run as trusted plugin code in the service process, not in a sandbox or contained worker. They may access resources available to the service. Only allow code you trust; use non-sensitive test data. Config/secret references are not resolved here.</p>
+            <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="TrustedPluginsChanged" /> I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview</label>
             <div class="map-options">
                 <label>Sample content
                     <select class="selector" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option></select>
@@ -210,7 +212,7 @@
                             @foreach (var source in Sources) { <option value="@source.Id">@source.Id (@source.Module)</option> }
                         </select>
                     </label>
-                    <HelpTooltip Label="Sample parser execution">Runs the selected installed parser with its current settings on supplied sample bytes. No fetch, augment, renderer or delivery runs. Parsers are trusted plugin code and may access resources required by their settings (for example XSD files). Config/secret references are not resolved here. Use non-sensitive test data. Binary samples are limited to 10 MiB.</HelpTooltip>
+                    <HelpTooltip Label="Sample parser execution">Runs the selected installed parser with its current settings on supplied sample bytes. The preview orchestrator does not run fetch, augment, renderer or delivery stages. Parsers are trusted plugin code and may perform arbitrary I/O. Config/secret references are not resolved here. Use non-sensitive test data. Binary samples are limited to 10 MiB.</HelpTooltip>
                 }
             </div>
             <InputFile OnChange="ReadFileAsync" aria-label="Mapping sample file" />
@@ -230,7 +232,7 @@
             {
                 <details><summary>Parsed sample</summary><pre>@_parsed</pre></details>
                 <button class="secondary-button" @onclick="PreviewAsync">Preview parsed-data mapping</button>
-                <HelpTooltip Label="Transform preview execution">Preview invokes the selected installed transforms with supplied sample values. Transforms are trusted plugin code and may access resources required by their settings. No fetch, renderer or delivery runs. Config/secret references are not resolved in preview. Use non-sensitive test data.</HelpTooltip>
+                <HelpTooltip Label="Transform preview execution">Preview invokes the selected installed transforms with supplied sample values. Transforms are trusted plugin code and may perform arbitrary I/O. The preview orchestrator does not run fetch, renderer or delivery stages. Config/secret references are not resolved in preview. Use non-sensitive test data.</HelpTooltip>
             }
             @if (_preview is not null)
             {
@@ -304,7 +306,7 @@
     private string _sample = "", _targetSample = "", _sampleMode = "Parsed", _sampleSource = "", _expected = "";
     private IReadOnlyList<string> _samples = [];
     private int _sampleIndex, _revision;
-    private bool _busy, _loadFailed, _showDetails;
+    private bool _busy, _loadFailed, _showDetails, _allowTrustedPlugins;
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
@@ -331,6 +333,7 @@
         if (ownerChanged)
         {
             InvalidateSample();
+            _allowTrustedPlugins = false;
             _sample = _targetSample = "";
             _binary = _fileName = _sampleContentType = null;
             _sampleMode = "Parsed";
@@ -638,6 +641,7 @@
     private void SourceChanged(ChangeEventArgs args) { Settings["sourceId"] = args.Value?.ToString() ?? ""; _sampleSource = Settings["sourceId"]; InvalidateSample(); }
     private void FormatChanged(ChangeEventArgs args) { Settings["inputFormat"] = args.Value?.ToString() ?? "Auto"; InvalidateSample(); }
     private void InvalidateSample() { _revision++; _parsed = _preview = null; _previewMatches = null; _samples = []; _notice = null; }
+    private void TrustedPluginsChanged() { _revision++; _preview = null; _previewMatches = null; _error = null; }
     private void ClearBinary() { _binary = _fileName = _sampleContentType = null; InvalidateSample(); }
     private void ExpectedChanged(ChangeEventArgs args) { _expected = args.Value?.ToString() ?? string.Empty; _preview = null; _previewMatches = null; _revision++; }
     private void SelectSample(ChangeEventArgs args) { if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count) { _revision++; _sampleIndex = index; _parsed = _samples[index]; _preview = null; } }
@@ -724,7 +728,7 @@
             var source = _sampleMode == "Source" ? Sources.FirstOrDefault(source => source.Id == _sampleSource) : null;
             if (_sampleMode == "Source" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
             var inspection = await ApiClient.InspectParsedDataAsync(new(_sample, Format, _map.RecordPath, source?.Module,
-                source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType), default);
+                source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType, _allowTrustedPlugins), default);
             if (revision != _revision) return;
             if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; return; }
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
@@ -764,7 +768,7 @@
         try
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
-            var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected), default);
+            var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected, _allowTrustedPlugins), default);
             if (revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed)
             {
                 _preview = result.OutputJson;

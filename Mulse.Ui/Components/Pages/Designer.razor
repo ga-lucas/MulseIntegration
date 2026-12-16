@@ -982,6 +982,12 @@
                         <HelpTooltip Label="Nested target">Where the array of mapped right rows is written on each left row, e.g. <code>order.lineItems</code>. Required for nested cardinality.</HelpTooltip>
                     }
 
+                    @if (joinEditor.Error is not null)
+                    {
+                        <p class="status-banner error" role="alert">@joinEditor.Error</p>
+                    }
+                    <fieldset disabled="@(joinEditor.Error is not null)">
+                    <legend>Join keys and field mappings</legend>
                     <h3>Join keys</h3>
                     <HelpTooltip Label="Join keys">Every key pair must match for two rows to join. Paths use the payload path convention, e.g. <code>$.customerId</code> or <code>order.customer.id</code>.</HelpTooltip>
                     @if (joinEditor.Keys.Count == 0)
@@ -1120,6 +1126,7 @@
                     <div class="action-row">
                         <button class="secondary-button" @onclick="@(() => AddJoinMapping(node))">Add mapping</button>
                     </div>
+                    </fieldset>
                     </div>
                     <div hidden="@(_joinView != JoinMappingView.Source)" aria-label="Join mapping source view">
                         <details open>

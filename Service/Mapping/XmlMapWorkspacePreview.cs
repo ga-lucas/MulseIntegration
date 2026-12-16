@@ -45,27 +45,32 @@ public static class XmlMapWorkspacePreview
         var budget = new ExecutionBudget(cancellationToken);
         string output;
         string? xslt;
+        string outputFormat;
         IReadOnlyList<XmlMapStagePreview>? stages = null;
         if (string.Equals(module, RenderPipelineDefinition.ModuleId, StringComparison.OrdinalIgnoreCase))
         {
-            (output, stages) = PreviewPipeline(settings, request.SampleXml, budget, cancellationToken);
+            (output, stages, outputFormat) = PreviewPipeline(settings, request.SampleXml, budget, cancellationToken);
             xslt = null;
         }
         else
         {
             ValidateMap(module, settings);
-            (output, xslt) = TransformMap(module, settings, request.SampleXml, budget, cancellationToken);
+            var result = TransformMap(module, settings, request.SampleXml, budget, cancellationToken);
+            (output, xslt, outputFormat) = result;
         }
         bool? matches = null;
+        XmlMapWorkspaceComparisonDiagnostics? comparison = null;
         if (!string.IsNullOrWhiteSpace(request.ExpectedXml))
         {
-            try { matches = XNode.DeepEquals(ReadXml(output, ignoreWhitespace: true), ReadXml(request.ExpectedXml, ignoreWhitespace: true)); }
-            catch (XmlException exception) { throw new ArgumentException("Expected-output comparison requires XML output and valid expected XML: " + exception.Message, exception); }
+            var result = MappingOutputComparison.Compare(output, outputFormat, request.ExpectedXml, outputFormat, cancellationToken);
+            matches = result.Matches;
+            comparison = new(result.ActualFormat, result.ExpectedFormat, result.ActualFormatValid,
+                result.ExpectedFormatValid, result.FormatsMatch, result.Matches, result.Diagnostic);
         }
-        return new(output, xslt, matches, module, selection, stages);
+        return new(output, xslt, matches, module, selection, stages, comparison);
     }
 
-    private static (string Output, IReadOnlyList<XmlMapStagePreview> Stages) PreviewPipeline(
+    private static (string Output, IReadOnlyList<XmlMapStagePreview> Stages, string OutputFormat) PreviewPipeline(
         IReadOnlyDictionary<string, string> settings, string sample, ExecutionBudget budget, CancellationToken cancellationToken)
     {
         var stages = RenderPipelineDefinition.Read(settings.GetValueOrDefault("stagesJson", ""));
@@ -76,6 +81,7 @@ public static class XmlMapWorkspacePreview
         }
         var trace = new List<XmlMapStagePreview>();
         var output = sample;
+        var outputFormat = "XML";
         long retainedCharacters = 0;
         for (var index = 0; index < stages.Count; index++)
         {
@@ -88,6 +94,7 @@ public static class XmlMapWorkspacePreview
                     throw new ArgumentException("Each pipeline stage input must be nonempty XML of at most 1,000,000 characters.");
                 var result = TransformMap(stage.Module, stage.Settings, output, budget, cancellationToken);
                 output = result.Output;
+                outputFormat = result.OutputFormat;
                 if (output.Length > Limit) throw new ArgumentException("Pipeline stage output exceeds 1,000,000 characters.");
                 retainedCharacters += (long)output.Length + result.Xslt.Length;
                 if (retainedCharacters > 4_000_000) throw new ArgumentException("Pipeline preview trace exceeds 4,000,000 characters (stage outputs and stylesheets).");
@@ -95,7 +102,7 @@ public static class XmlMapWorkspacePreview
             }
             catch (ArgumentException exception) { throw StageError(index, stage.Module, exception); }
         }
-        return (output, trace);
+        return (output, trace, outputFormat);
     }
 
     private static ArgumentException StageError(int index, string module, ArgumentException exception)
@@ -111,7 +118,7 @@ public static class XmlMapWorkspacePreview
             throw new ArgumentException("Preview does not read Service files. Paste the stylesheet into a separate inline preview copy; the saved path is preserved.");
     }
 
-    private static (string Output, string Xslt) TransformMap(string module, IReadOnlyDictionary<string, string> settings,
+    private static (string Output, string Xslt, string OutputFormat) TransformMap(string module, IReadOnlyDictionary<string, string> settings,
         string sample, ExecutionBudget budget, CancellationToken cancellationToken)
     {
         budget.ThrowIfStopped();
@@ -120,10 +127,11 @@ public static class XmlMapWorkspacePreview
             var engine = new XmlMappingEngine(settings.GetValueOrDefault("mappingJson", ""));
             var output = engine.Transform(sample, cancellationToken);
             budget.ThrowIfStopped();
-            return (output, engine.Xslt);
+            return (output, engine.Xslt, "XML");
         }
         var xslt = settings.GetValueOrDefault("xsltText", "");
-        return (TransformXslt(xslt, settings.GetValueOrDefault("parametersJson", "{}"), sample, budget, cancellationToken), xslt);
+        var transformed = TransformXslt(xslt, settings.GetValueOrDefault("parametersJson", "{}"), sample, budget, cancellationToken);
+        return (transformed.Output, xslt, transformed.OutputFormat);
     }
 
     private static void RequireInlineSettings(IReadOnlyDictionary<string, string> settings)
@@ -149,7 +157,27 @@ public static class XmlMapWorkspacePreview
         DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = Limit, IgnoreWhitespace = ignoreWhitespace
     };
 
-    private static string TransformXslt(string stylesheet, string parametersJson, string sample, ExecutionBudget budget, CancellationToken cancellationToken)
+    public static string InspectXsltOutputFormat(string stylesheet)
+    {
+        if (string.IsNullOrWhiteSpace(stylesheet) || stylesheet.Length > 1_048_576)
+            throw new ArgumentException("Inline XSLT is required and limited to 1,048,576 characters.");
+        try
+        {
+            var transform = new XslCompiledTransform();
+            using var reader = XmlReader.Create(new StringReader(stylesheet), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1_048_576
+            });
+            transform.Load(reader, XsltSettings.Default, stylesheetResolver: null);
+            return OutputFormatName(transform.OutputSettings.OutputMethod);
+        }
+        catch (Exception exception) when (exception is XmlException or XsltException)
+        {
+            throw new ArgumentException("Unable to inspect inline XSLT output method: " + exception.Message, exception);
+        }
+    }
+
+    private static (string Output, string OutputFormat) TransformXslt(string stylesheet, string parametersJson, string sample, ExecutionBudget budget, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(stylesheet) || stylesheet.Length > Limit) throw new ArgumentException("Inline XSLT is required and limited to 1,000,000 characters.");
         try
@@ -174,9 +202,10 @@ public static class XmlMapWorkspacePreview
                 arguments.AddParam(parameter.Key, "", JsonPayloadNavigator.ExtractScalarText(parameter.Value) ?? "");
             using var input = ReadXml(sample).CreateReader();
             using var output = new BoundedWriter(cancellationToken);
+            var outputFormat = OutputFormatName(transform.OutputSettings.OutputMethod);
             using (var writer = XmlWriter.Create(output, transform.OutputSettings)) transform.Transform(input, arguments, writer);
             budget.ThrowIfStopped();
-            return output.ToString();
+            return (output.ToString(), outputFormat);
         }
         catch (Exception exception) when (exception is XmlException or XsltException or JsonException)
         {
@@ -184,6 +213,15 @@ public static class XmlMapWorkspacePreview
             throw new ArgumentException("Unable to preview XSLT: " + (budget.Failure ?? exception.Message), exception);
         }
     }
+
+    private static string OutputFormatName(XmlOutputMethod method) => method switch
+    {
+        XmlOutputMethod.Xml => "XML",
+        XmlOutputMethod.Html => "HTML",
+        XmlOutputMethod.Text => "Text",
+        XmlOutputMethod.AutoDetect => "AutoDetect",
+        _ => "Unknown"
+    };
 
     private static string InstrumentTemplates(XDocument document)
     {

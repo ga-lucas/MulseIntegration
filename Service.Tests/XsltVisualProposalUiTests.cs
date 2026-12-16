@@ -58,6 +58,45 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task ClearedConstant_CanBeReopenedSelectedAndEditedThroughTheUi()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        await Call(editor, "AnalyzeAsync");
+        var originalField = Analysis(editor).Fields.Single(field => field.Value == "A & B");
+        Invoke(editor, "Edit", originalField.Id, "");
+        await Call(editor, "BuildProposalAsync");
+        Field(editor, "_sample").SetValue(editor, "<b:Billing xmlns:b='urn:billing'/>");
+        await Call(editor, "CompareAsync");
+        Field(editor, "_approved").SetValue(editor, true);
+        await Call(editor, "ApplyAsync");
+        var serializedSettings = JsonSerializer.Serialize(Settings(editor));
+        var reopenedSettings = JsonSerializer.Deserialize<Dictionary<string, string>>(serializedSettings)!;
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.MountAsync(reopenedSettings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Assert.Single(Analysis(renderer.Editor).Fields, item => item.Label == "Text in Note" && item.Value == "");
+            var connection = $"Select XSLT connection {field.Id}: {field.Label}";
+            await renderer.EventAsync(root, "aria-label", connection, "onclick", new MouseEventArgs());
+            var input = $"Canvas XSLT field {field.Id}: {field.Label}";
+            Assert.Equal("", renderer.Value(root, input));
+            await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Restored" });
+            await renderer.ButtonAsync(root, "Build proposed XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
+            await renderer.ButtonAsync(root, "Compare original and proposed output");
+            Assert.Contains("<Note>Restored</Note>", (string)Field(renderer.Editor, "_after").GetValue(renderer.Editor)!);
+            await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
+            await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
+            Assert.Contains("Restored", reopenedSettings["xsltText"]);
+            Assert.Equal("keep", reopenedSettings["unknown-setting"]);
+        });
+    }
+
+    [Fact]
     public async Task NoOpProposal_ExplainsDisabledApplyAndDoesNotMutateSettings()
     {
         using var http = Client(new ProposalHandler());
@@ -289,7 +328,10 @@ public sealed class XsltVisualProposalUiTests
             Assert.Contains("Outputs differ for this sample", html);
             Assert.Contains("including any behavior differences", html);
             Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
-            settings["xsltText"] = XsltVisualProposalTests.Billing.Replace("<xsl:output", "<xsl:param name='p'/><xsl:output", StringComparison.Ordinal);
+            settings["xsltText"] = XsltVisualProposalTests.Billing.Replace("\n", "\r\n", StringComparison.Ordinal)
+                .Replace("<xsl:output", "<xsl:param name='p'/><xsl:output", StringComparison.Ordinal);
+            var unsupportedSource = settings["xsltText"];
+            var unsupportedSettings = JsonSerializer.Serialize(settings);
             await editor.SetParametersAsync(ParameterView.Empty);
             await Call(editor, "AnalyzeAsync");
             await editor.SetParametersAsync(ParameterView.Empty);
@@ -300,6 +342,10 @@ public sealed class XsltVisualProposalUiTests
             Assert.DoesNotContain("aria-label=\"XSLT visual field", html);
             Assert.Contains("Read-only canvas", html);
             Assert.DoesNotContain("aria-label=\"Canvas XSLT field", html);
+            await Call(editor, "BuildProposalAsync");
+            Assert.Equal(unsupportedSource, settings["xsltText"]);
+            Assert.Equal(unsupportedSettings, JsonSerializer.Serialize(settings));
+            Assert.Null(Field(editor, "_proposed").GetValue(editor));
         });
     }
 
@@ -1158,8 +1204,27 @@ public sealed class XsltVisualProposalUiTests
     }
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {
-        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new Microsoft.JSInterop.JSDisconnectedException("Test renderer has no browser.");
-        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new Microsoft.JSInterop.JSDisconnectedException("Test renderer has no browser.");
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => Result<T>();
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Result<T>();
+        }
+
+        private static ValueTask<T> Result<T>() => typeof(T) == typeof(Microsoft.JSInterop.IJSObjectReference)
+            ? ValueTask.FromResult((T)(object)new NoJsReference())
+            : ValueTask.FromResult(default(T)!);
+
+        private sealed class NoJsReference : Microsoft.JSInterop.IJSObjectReference
+        {
+            public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => Result<T>();
+            public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Result<T>();
+            }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
     private sealed class ProposalHandler : HttpMessageHandler
     {

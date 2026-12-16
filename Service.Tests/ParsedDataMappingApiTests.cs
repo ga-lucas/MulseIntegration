@@ -53,17 +53,22 @@ public sealed class ParsedDataMappingApiTests
             var mismatchingFixture = await client.PreviewParsedDataMappingAsync(new(json, data.ParsedData, "Json", "[{\"identifier\":\"wrong\"}]"), TestContext.Current.CancellationToken);
             Assert.False(mismatchingFixture.MatchesExpected);
             Assert.Equal(0, catalog.ParserCalls);
-            var parsed = await client.InspectParsedDataAsync(new("[{\"id\":1}]", ParserModule: "json-parse"), TestContext.Current.CancellationToken);
+            using var deniedParser = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", new { Text = "[{\"id\":1}]", ParserModule = "json-parse" }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedParser.StatusCode);
+            Assert.Contains("AllowTrustedPlugins=true", await deniedParser.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(0, catalog.ParserCalls);
+            Assert.Equal(0, catalog.Releases);
+            var parsed = await client.InspectParsedDataAsync(new("[{\"id\":1}]", ParserModule: "json-parse", AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Equal(1, parsed.RecordCount);
             Assert.Equal(1, catalog.Releases);
             var workbook = await new ExcelRenderModule().RenderAsync(ParsedDataMappingTests.Context, new([ParsedDataMappingTests.Payload("[{\"OrderId\":\"001\",\"Amount\":12.5}]")]), new ModuleStepDefinition { Settings = new() { ["sheetName"] = "Orders" } }, TestContext.Current.CancellationToken);
             var sheet = await client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", ParserSettings: new() { ["sheetName"] = "Orders" },
-                BinaryContent: Convert.ToBase64String(workbook.Payloads[0].Content.ToArray()), FileName: "orders.xlsx"), TestContext.Current.CancellationToken);
+                BinaryContent: Convert.ToBase64String(workbook.Payloads[0].Content.ToArray()), FileName: "orders.xlsx", AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Contains("/OrderId", sheet.Fields);
             Assert.Contains("001", sheet.ParsedData);
             Assert.Equal(2, catalog.Releases);
             Assert.Equal("Orders", catalog.LastSettings!["sheetName"]);
-            var multi = await client.InspectParsedDataAsync(new("supplied sample", ParserModule: "multiple"), TestContext.Current.CancellationToken);
+            var multi = await client.InspectParsedDataAsync(new("supplied sample", ParserModule: "multiple", AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Equal(2, multi.Samples!.Count);
             Assert.Contains("/later", multi.Fields);
             Assert.Equal(2, multi.RecordCount);
@@ -73,7 +78,7 @@ public sealed class ParsedDataMappingApiTests
             Assert.Contains("missing", await invalid.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             using var dtd = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", new ParsedDataSampleRequestViewModel("<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, dtd.StatusCode);
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", BinaryContent: "not base64"), TestContext.Current.CancellationToken));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.InspectParsedDataAsync(new("", ParserModule: "excel-parse", BinaryContent: "not base64", AllowTrustedPlugins: true), TestContext.Current.CancellationToken));
             Assert.Contains("base64", error.Message);
             var transformMap = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
             {
@@ -82,12 +87,17 @@ public sealed class ParsedDataMappingApiTests
             });
             var parserCalls = catalog.ParserCalls;
             var releases = catalog.Releases;
-            var transformed = await client.PreviewParsedDataMappingAsync(new(transformMap, data.ParsedData), TestContext.Current.CancellationToken);
+            using var deniedTransform = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new { MappingJson = transformMap, ParsedData = data.ParsedData }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedTransform.StatusCode);
+            Assert.Contains("AllowTrustedPlugins=true", await deniedTransform.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(0, catalog.TransformCalls);
+            Assert.Equal(releases, catalog.Releases);
+            var transformed = await client.PreviewParsedDataMappingAsync(new(transformMap, data.ParsedData, AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Equal("[{\"value\":\"001-mapped\"},{\"value\":\"002-mapped\"}]", transformed.OutputJson);
             Assert.Equal(2, catalog.TransformCalls);
             Assert.Equal(releases + 2, catalog.Releases);
             Assert.Equal(parserCalls, catalog.ParserCalls);
-            using var invalidTransform = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(transformMap, "{}"), cancellationToken: TestContext.Current.CancellationToken);
+            using var invalidTransform = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(transformMap, "{}", AllowTrustedPlugins: true), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalidTransform.StatusCode);
             Assert.Equal(2, catalog.TransformCalls);
             var nested = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
@@ -104,12 +114,19 @@ public sealed class ParsedDataMappingApiTests
                 }]
             });
             const string nestedInput = """{"id":"001","items":[{"name":"Ada","active":true},{"active":false}]}""";
-            var nestedPreview = await client.PreviewParsedDataMappingAsync(new(nested, nestedInput), TestContext.Current.CancellationToken);
+            using var deniedNested = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, nestedInput), cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedNested.StatusCode);
+            Assert.Contains("AllowTrustedPlugins=true", await deniedNested.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(2, catalog.TransformCalls);
+            using var deniedEmpty = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "[]"), cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedEmpty.StatusCode);
+            Assert.Equal(2, catalog.TransformCalls);
+            var nestedPreview = await client.PreviewParsedDataMappingAsync(new(nested, nestedInput, AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Equal("""[{"rows":[{"label":"Ada-001"},{"label":"skipped"}]}]""", nestedPreview.OutputJson);
             Assert.Equal(4, catalog.TransformCalls);
             Assert.Equal(releases + 4, catalog.Releases);
             Assert.Equal(parserCalls, catalog.ParserCalls);
-            using var invalidArray = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "{\"items\":1}"), cancellationToken: TestContext.Current.CancellationToken);
+            using var invalidArray = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "{\"items\":1}", AllowTrustedPlugins: true), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalidArray.StatusCode);
             Assert.Contains("must be an array", await invalidArray.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         }

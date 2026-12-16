@@ -5,10 +5,10 @@
 @implements IDisposable
 
 <section aria-label="Synthetic join mapping test">
-    <p class="field-hint">Runs only the configured join backend against these transient JSON fixtures. It does not execute parse nodes, fetches, other augments, renderers, deliveries or schedules, and does not save fixtures or mapping settings.</p>
+    <p class="field-hint">The preview orchestrator runs only the configured join backend against transient JSON fixtures, not flow fetches, parse nodes, other augments, renderers, deliveries or schedules. Fixtures and mapping settings are not saved.</p>
     @if (UsesTransformPlugins)
     {
-        <p class="warning-panel">This join mapping includes transform code. Trusted transforms are not sandboxed during preview.</p>
+        <p class="warning-panel">This join mapping includes trusted transform code. It is not sandboxed during preview and may perform arbitrary I/O.</p>
         <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="Invalidate" /> I trust and explicitly allow transform plugins to execute for this synthetic preview</label>
     }
     <label class="field-label">Left synthetic JSON (object or array, not saved)
@@ -27,6 +27,7 @@
     <label class="field-label">Expected output payloads as a JSON string array (optional, not saved)
         <textarea class="sample-textarea" aria-label="Join expected output payloads" value="@_expected" @oninput="e => SetInput(ref _expected, e)"></textarea>
     </label>
+    <p class="field-hint">JSON outputs are compared structurally: object property order is ignored, but array order and values are significant. Output and expected JSON are both validated.</p>
     <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing join..." : "Preview actual join backend")</button>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (_preview is { } preview)
@@ -34,7 +35,15 @@
         <div role="status">
             <p>Execution mode: @preview.ExecutionMode (synthetic) / join: @preview.Diagnostics.JoinKind / cardinality: @preview.Diagnostics.Cardinality</p>
             <p>Input payloads: @preview.Diagnostics.InputCount / left rows: @preview.Diagnostics.LeftRowCount / right rows: @preview.Diagnostics.RightRowCount / matched pairs: @preview.Diagnostics.MatchedPairCount / unmatched left: @preview.Diagnostics.UnmatchedLeftCount / unmatched right: @preview.Diagnostics.UnmatchedRightCount / outputs: @preview.Diagnostics.OutputCount</p>
-            @if (preview.MatchesExpected is { } matches) { <p>@(matches ? "Expected outputs match." : "Expected outputs do not match.")</p> }
+            @if (preview.MatchesExpected is { } matches) { <p>@(matches ? "Expected outputs match structurally." : "Expected outputs do not match.")</p> }
+            @if (preview.ComparisonDiagnostics is { } comparison)
+            {
+                @if (!comparison.OutputCountMatches) { <p>Expected output count @comparison.ExpectedOutputCount does not match actual output count @comparison.ActualOutputCount.</p> }
+                @foreach (var item in comparison.Outputs)
+                {
+                    <p>Output @item.OutputIndex: actual @item.ActualFormat (@item.ActualContentType) validation @(item.ActualFormatValid ? "passed" : "failed"), expected @item.ExpectedFormat (@item.ExpectedContentType) validation @(item.ExpectedFormatValid ? "passed" : "failed"), formats @(item.FormatsMatch ? "match" : "differ"). @item.Diagnostic</p>
+                }
+            }
             @if (preview.ExecutionWarning is not null) { <p class="warning-panel">@preview.ExecutionWarning</p> }
         </div>
         @foreach (var output in preview.Outputs)
@@ -50,6 +59,8 @@
 
 @code {
     private const string Backend = "multi-source-join-map-augment";
+    // Values match the runtime WorkflowFieldSourceKind enum; the UI has no module assembly reference.
+    private enum JoinSourceKind { Left, Right, Literal, Transform }
     private readonly CancellationTokenSource _lifetime = new();
     private string _leftSample = "", _rightSample = "", _leftFixtureSourceId = "", _expected = "";
     private string? _error;
@@ -60,6 +71,16 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public string LeftSourceId { get; set; } = "";
     [Parameter] public string RightSourceId { get; set; } = "";
+    private string? _settingsSignature;
+
+    protected override void OnParametersSet()
+    {
+        var signature = JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
+        if (_settingsSignature == signature) return;
+        _settingsSignature = signature;
+        _allowTrustedPlugins = false;
+        Invalidate();
+    }
 
     private bool UsesTransformPlugins
     {
@@ -73,15 +94,21 @@
                 return document.RootElement.ValueKind == JsonValueKind.Array
                     && document.RootElement.EnumerateArray().Any(mapping => mapping.ValueKind == JsonValueKind.Object
                         && mapping.EnumerateObject().Any(property => string.Equals(property.Name, "sourceKind", StringComparison.OrdinalIgnoreCase)
-                            && property.Value.ValueKind == JsonValueKind.String
-                            && string.Equals(property.Value.GetString(), "Transform", StringComparison.OrdinalIgnoreCase)));
+                            && IsTransformSource(property.Value)));
             }
             catch (JsonException) { return false; }
         }
     }
 
+    private static bool IsTransformSource(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Number => value.TryGetInt32(out var number) && number == (int)JoinSourceKind.Transform,
+        JsonValueKind.String => Enum.TryParse<JoinSourceKind>(value.GetString(), true, out var kind) && kind == JoinSourceKind.Transform,
+        _ => false
+    };
+
     private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? string.Empty; Invalidate(); }
-    private void Invalidate() { _revision++; _preview = null; _error = null; }
+    private void Invalidate() { _revision++; _preview = null; _error = null; _busy = false; }
 
     private async Task PreviewAsync()
     {
@@ -112,7 +139,7 @@
             if (revision == _revision && signature == JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId }))
                 _error = "Unable to preview join: " + exception.Message;
         }
-        finally { _busy = false; }
+        finally { if (revision == _revision) _busy = false; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);

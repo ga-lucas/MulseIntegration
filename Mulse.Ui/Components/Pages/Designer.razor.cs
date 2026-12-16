@@ -1225,6 +1225,11 @@ public partial class Designer : IAsyncDisposable
         public List<JoinKeyRow> Keys { get; } = [];
 
         public List<FieldMappingRow> Mappings { get; } = [];
+
+        public Dictionary<string, string>? Owner { get; set; }
+        public string? KeysSource { get; set; }
+        public string? MappingsSource { get; set; }
+        public string? Error { get; set; }
     }
 
     private sealed class JoinKeyRow

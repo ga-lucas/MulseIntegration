@@ -12,7 +12,9 @@ public static class XsltMappingGraph
 
     public static IReadOnlyList<XsltMappingCanvasNode> Build(XsltVisualProposalResponseViewModel analysis)
     {
-        var fields = analysis.Fields.ToLookup(field => field.NodeIndex);
+        var fields = analysis.Classification == "FullySupported"
+            ? analysis.Fields.ToLookup(field => field.NodeIndex)
+            : Array.Empty<XsltVisualFieldViewModel>().ToLookup(field => field.NodeIndex);
         var nodes = new List<XsltMappingCanvasNode>();
         var ancestors = new Stack<XsltMappingCanvasNode>();
         var y = 56;

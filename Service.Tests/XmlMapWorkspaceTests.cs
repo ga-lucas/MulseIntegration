@@ -105,7 +105,11 @@ public sealed class XmlMapWorkspaceTests
         Assert.Throws<ArgumentException>(() => XmlMapWorkspacePreview.Evaluate(new("xslt-render", XsltSettings(), "<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"), TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => Preview("plugin-renderer", []));
         Assert.Throws<ArgumentException>(() => Preview("render-pipeline", new() { ["stagesJson"] = "[]" }));
-        Assert.Throws<ArgumentException>(() => Preview("xslt-render", XsltSettings(), "not XML"));
+        var invalidExpected = Preview("xslt-render", XsltSettings(), "not XML");
+        Assert.False(invalidExpected.MatchesExpected);
+        Assert.True(invalidExpected.ComparisonDiagnostics!.ActualFormatValid);
+        Assert.False(invalidExpected.ComparisonDiagnostics.ExpectedFormatValid);
+        Assert.Contains("Expected output is not valid XML", invalidExpected.ComparisonDiagnostics.Diagnostic, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => Preview("xslt-render", new() { ["xsltText"] = Stylesheet, ["parametersJson"] = "[]" }));
     }
 

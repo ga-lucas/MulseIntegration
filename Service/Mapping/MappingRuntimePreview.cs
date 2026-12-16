@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Mulse.Modules;
 using Mulse.Modules.Abstractions;
 using Mulse.Modules.BuiltIn.Render;
@@ -16,7 +15,7 @@ public sealed record MappingRuntimePreviewPayload(
 public sealed record MappingRuntimePreviewRequest(
     int Version, string Backend, string ExecutionMode, Dictionary<string, string> Settings,
     IReadOnlyList<MappingRuntimePreviewPayload> Inputs, IReadOnlyList<string>? ExpectedOutputs = null,
-    bool AllowTrustedPlugins = false);
+    bool AllowTrustedPlugins = false, IReadOnlyList<string>? ExpectedOutputContentTypes = null);
 
 public sealed record MappingRuntimePreviewOutput(string Name, string Content, string ContentType, IReadOnlyDictionary<string, string> Metadata);
 public sealed record MappingRuntimePreviewCall(string Module, int InputCount, IReadOnlyList<string> SelectionValues);
@@ -25,9 +24,16 @@ public sealed record MappingRuntimePreviewDiagnostics(
     int? MatchedPairCount = null, int? UnmatchedLeftCount = null, int? UnmatchedRightCount = null,
     string? JoinKind = null, string? Cardinality = null, string? DispatchBatchMode = null,
     IReadOnlyList<MappingRuntimePreviewCall>? Calls = null);
+public sealed record MappingRuntimePreviewOutputComparison(
+    int OutputIndex, string ActualContentType, string ExpectedContentType, string ActualFormat, string ExpectedFormat,
+    bool ActualFormatValid, bool ExpectedFormatValid, bool FormatsMatch, bool Matches, string? Diagnostic);
+public sealed record MappingRuntimePreviewComparisonDiagnostics(
+    int ActualOutputCount, int ExpectedOutputCount, bool OutputCountMatches,
+    IReadOnlyList<MappingRuntimePreviewOutputComparison> Outputs);
 public sealed record MappingRuntimePreviewResponse(
     int Version, string Backend, string ExecutionMode, IReadOnlyList<MappingRuntimePreviewOutput> Outputs,
-    MappingRuntimePreviewDiagnostics Diagnostics, bool? MatchesExpected, string? ExecutionWarning = null);
+    MappingRuntimePreviewDiagnostics Diagnostics, bool? MatchesExpected, string? ExecutionWarning = null,
+    MappingRuntimePreviewComparisonDiagnostics? ComparisonDiagnostics = null);
 
 public static class MappingRuntimePreview
 {
@@ -42,6 +48,12 @@ public static class MappingRuntimePreview
         MappingRuntimePreviewRequest request, IServiceProvider services, CancellationToken cancellationToken)
     {
         Validate(request);
+        request = request with
+        {
+            Settings = new Dictionary<string, string>(request.Settings, request.Settings.Comparer),
+            ExpectedOutputs = request.ExpectedOutputs?.ToArray(),
+            ExpectedOutputContentTypes = request.ExpectedOutputContentTypes?.ToArray()
+        };
         var payloads = request.Inputs.Select(input => new IntegrationPayload(
             Path.GetFileName(string.IsNullOrWhiteSpace(input.Name) ? "sample.json" : input.Name),
             BinaryData.FromString(input.Content), input.ContentType,
@@ -53,6 +65,7 @@ public static class MappingRuntimePreview
 
         IntegrationBatch output;
         MappingRuntimePreviewDiagnostics diagnostics;
+        IReadOnlyList<string>? outputFormats = null;
         if (request.Backend == MultiSourceJoinMapAugmentModule.ModuleId)
         {
             if (hasTrustedTransformMapping && !request.AllowTrustedPlugins)
@@ -76,10 +89,11 @@ public static class MappingRuntimePreview
                 .Any(pair => string.Equals(pair.Key, "xsltPath", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(pair.Value)))
                 throw new ArgumentException("Synthetic dispatch preview does not read XSLT files; use an inline stylesheet.");
             var invoker = services.GetRequiredService<IRenderModuleInvoker>();
-            var tracing = new TracingRenderInvoker(invoker, request.Settings.GetValueOrDefault("metadataKey", ""));
+            var tracing = new TracingRenderInvoker(invoker, request.Settings.GetValueOrDefault("metadataKey", ""), replaceFormatsOnEachCall: false, captureFormats: request.ExpectedOutputs is not null);
             var dispatch = new RenderDispatchModule(tracing);
             output = await dispatch.RenderAsync(context, batch,
                 new ModuleStepDefinition { Module = request.Backend, Settings = request.Settings }, cancellationToken).ConfigureAwait(false);
+            outputFormats = tracing.OutputFormats;
             diagnostics = new(payloads.Length, output.Payloads.Count, DispatchBatchMode: request.Settings.GetValueOrDefault("batchMode", "PerPayload"), Calls: tracing.Calls);
         }
         else if (request.Backend == RenderPipelineDefinition.ModuleId)
@@ -89,11 +103,15 @@ public static class MappingRuntimePreview
                 throw new ArgumentException("Synthetic multi-input XML map preview requires exactly the ordered xml-parts-render then xml-mapping-render stages; other pipeline stages are not invoked.");
             if (stages.SelectMany(stage => stage.Settings.Values).Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
                 throw new ArgumentException("Synthetic multi-input XML map preview never resolves config/secret references; use inline settings.");
+            if (stages.Where(stage => stage.Module == "xslt-render")
+                .Any(stage => !string.IsNullOrWhiteSpace(stage.Settings.GetValueOrDefault("xsltPath"))))
+                throw new ArgumentException("Synthetic multi-input XML map preview does not read XSLT files; use an inline stylesheet.");
             var invoker = services.GetRequiredService<IRenderModuleInvoker>();
-            var tracing = new TracingRenderInvoker(invoker, "");
+            var tracing = new TracingRenderInvoker(invoker, "", replaceFormatsOnEachCall: true, captureFormats: request.ExpectedOutputs is not null);
             var pipeline = new RenderPipelineModule(tracing);
             output = await pipeline.RenderAsync(context, batch,
                 new ModuleStepDefinition { Module = request.Backend, Settings = request.Settings }, cancellationToken).ConfigureAwait(false);
+            outputFormats = tracing.OutputFormats;
             diagnostics = new(payloads.Length, output.Payloads.Count, Calls: tracing.Calls);
         }
         else
@@ -108,11 +126,16 @@ public static class MappingRuntimePreview
 
         var outputs = output.Payloads.Select(payload => new MappingRuntimePreviewOutput(
             payload.Name, payload.GetText(), payload.ContentType, new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase))).ToArray();
-        bool? matches = request.ExpectedOutputs is null ? null : request.ExpectedOutputs.SequenceEqual(outputs.Select(item => item.Content), StringComparer.Ordinal);
+        bool? matches = null;
+        MappingRuntimePreviewComparisonDiagnostics? comparison = null;
+        if (request.ExpectedOutputs is { } expectedOutputs)
+        {
+            (matches, comparison) = CompareExpectedOutputs(outputs, expectedOutputs, request.ExpectedOutputContentTypes, outputFormats, cancellationToken);
+        }
         var warning = hasTrustedTransformMapping
             ? "A trusted transform plugin executed without sandbox isolation; this synthetic preview is not an execution approval."
             : null;
-        return new(CurrentVersion, request.Backend, request.ExecutionMode, outputs, diagnostics with { OutputCount = outputs.Length }, matches, warning);
+        return new(CurrentVersion, request.Backend, request.ExecutionMode, outputs, diagnostics with { OutputCount = outputs.Length }, matches, warning, comparison);
     }
 
     private static void Validate(MappingRuntimePreviewRequest request)
@@ -137,6 +160,35 @@ public static class MappingRuntimePreview
         if (request.ExpectedOutputs is { Count: > MaxInputs } || request.ExpectedOutputs?.Any(value => value is null || value.Length > MaxPayloadCharacters) == true
             || request.ExpectedOutputs?.Sum(value => (long)value.Length) > MaxAggregateCharacters)
             throw new ArgumentException("Expected output fixtures exceed the bounded payload count or size.");
+        if (request.ExpectedOutputContentTypes is { } contentTypes
+            && (request.ExpectedOutputs is null || contentTypes.Count != request.ExpectedOutputs.Count
+                || contentTypes.Any(value => value is null || value.Length > 256)))
+            throw new ArgumentException("Expected output content types must contain one bounded value for each expected output.");
+    }
+
+    private static (bool Matches, MappingRuntimePreviewComparisonDiagnostics Diagnostics) CompareExpectedOutputs(
+        IReadOnlyList<MappingRuntimePreviewOutput> actual, IReadOnlyList<string> expected,
+        IReadOnlyList<string>? expectedContentTypes, IReadOnlyList<string>? outputFormats, CancellationToken cancellationToken)
+    {
+        var countMatches = actual.Count == expected.Count;
+        var comparisons = new List<MappingRuntimePreviewOutputComparison>(Math.Min(actual.Count, expected.Count));
+        for (var index = 0; index < Math.Min(actual.Count, expected.Count); index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var actualOutput = actual[index];
+            var actualFormat = outputFormats is { Count: var count } && count == actual.Count
+                ? outputFormats[index]
+                : MappingOutputComparison.FormatFromContentType(actualOutput.ContentType);
+            var expectedContentType = expectedContentTypes is null ? actualOutput.ContentType : expectedContentTypes[index];
+            var expectedFormat = expectedContentTypes is null ? actualFormat : MappingOutputComparison.FormatFromContentType(expectedContentType);
+            var result = MappingOutputComparison.Compare(actualOutput.Content, actualFormat, expected[index], expectedFormat, cancellationToken);
+            comparisons.Add(new(index + 1, actualOutput.ContentType, expectedContentType,
+                result.ActualFormat, result.ExpectedFormat, result.ActualFormatValid, result.ExpectedFormatValid,
+                result.FormatsMatch, result.Matches, result.Diagnostic));
+        }
+
+        var resultMatches = countMatches && comparisons.All(comparison => comparison.Matches);
+        return (resultMatches, new(actual.Count, expected.Count, countMatches, comparisons));
     }
 
     private static bool ContainsTransformMapping(string mappingJson)
@@ -152,9 +204,10 @@ public static class MappingRuntimePreview
         }
     }
 
-    private sealed class TracingRenderInvoker(IRenderModuleInvoker inner, string? metadataKey) : IRenderModuleInvoker
+    private sealed class TracingRenderInvoker(IRenderModuleInvoker inner, string? metadataKey, bool replaceFormatsOnEachCall, bool captureFormats) : IRenderModuleInvoker
     {
         public List<MappingRuntimePreviewCall> Calls { get; } = [];
+        public List<string> OutputFormats { get; } = [];
 
         public async Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
             IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
@@ -163,7 +216,17 @@ public static class MappingRuntimePreview
                 ? []
                 : batch.Payloads.Select(payload => payload.Metadata.GetValueOrDefault(metadataKey, "")).Distinct(StringComparer.Ordinal).ToArray();
             Calls.Add(new(moduleId, batch.Payloads.Count, values));
-            return await inner.RenderAsync(moduleId, context, batch, settings, cancellationToken).ConfigureAwait(false);
+            var rendererFormat = captureFormats ? moduleId switch
+            {
+                "xml-mapping-render" => "XML",
+                "xslt-render" => XmlMapWorkspacePreview.InspectXsltOutputFormat(settings.GetValueOrDefault("xsltText", "")),
+                _ => null
+            } : null;
+            var rendered = await inner.RenderAsync(moduleId, context, batch, settings, cancellationToken).ConfigureAwait(false);
+            if (replaceFormatsOnEachCall) OutputFormats.Clear();
+            foreach (var payload in rendered.Payloads)
+                OutputFormats.Add(rendererFormat ?? MappingOutputComparison.FormatFromContentType(payload.ContentType));
+            return rendered;
         }
     }
 }

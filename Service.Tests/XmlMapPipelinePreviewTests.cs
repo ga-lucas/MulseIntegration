@@ -86,7 +86,11 @@ public sealed class XmlMapPipelinePreviewTests
         var error = Assert.Throws<ArgumentException>(() => Preview(Pipeline(Xslt(text), Xslt(Identity))));
         Assert.Contains("Pipeline stage 2 (xslt-render)", error.Message);
         Assert.Contains("No partial pipeline result", error.Message);
-        Assert.Throws<ArgumentException>(() => Preview(Pipeline(Xslt(text)), expected: "<Expected/>"));
+        var comparison = Preview(Pipeline(Xslt(text)), expected: "<Expected/>");
+        Assert.False(comparison.MatchesExpected);
+        Assert.Equal("Text", comparison.ComparisonDiagnostics!.ActualFormat);
+        Assert.True(comparison.ComparisonDiagnostics.ExpectedFormatValid);
+        Assert.Equal("Text content differs.", comparison.ComparisonDiagnostics.Diagnostic);
     }
 
     [Theory]

@@ -141,6 +141,7 @@ public sealed class XsltVisualProposalTests
         Assert.NotEmpty(result.Outline);
         Assert.Empty(result.Fields);
         Assert.Null(result.ProposedXslt);
+        Assert.Null(Analyze(source, Array.Empty<XsltVisualEdit>()).ProposedXslt);
         Assert.Contains("read-only", Assert.Throws<ArgumentException>(() => Analyze(source, new XsltVisualEdit("0", "changed"))).Message);
     }
 
@@ -186,6 +187,98 @@ public sealed class XsltVisualProposalTests
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cancelled.Cancel();
         Assert.Throws<OperationCanceledException>(() => XsltVisualProposal.Analyze(new(Billing), cancelled.Token));
+    }
+
+    [Theory]
+    [InlineData("<Text>initial</Text>", "Text in Text")]
+    [InlineData("<Text><xsl:text>initial</xsl:text></Text>", "Text in text")]
+    [InlineData("<Text><![CDATA[initial]]></Text>", "Text in Text")]
+    public async Task ClearedText_RemainsEditableAfterSourceReopenAndExecutesOnProductionRenderer(string fragment, string label)
+    {
+        var source = Wrap("<Result>" + fragment + "<Unchanged>keep</Unchanged></Result>");
+        var field = Assert.Single(Analyze(source).Fields, field => field.Value == "initial");
+        var cleared = Analyze(source, new XsltVisualEdit(field.Id, "")).ProposedXslt!;
+        var reopened = Analyze(cleared);
+        var empty = Assert.Single(reopened.Fields, field => field.Label == label && field.Value == "");
+        Assert.Equal(cleared, reopened.ProposedXslt);
+        var restored = Analyze(cleared, new XsltVisualEdit(empty.Id, "restored & reviewed")).ProposedXslt!;
+        Assert.Equal("FullySupported", Analyze(restored).Classification);
+        var runtime = new Mulse.CompatibilityPack.XsltRenderModule();
+        async Task<string> Render(string stylesheet)
+        {
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input/>"), "application/xml", new Dictionary<string, string>())]);
+            var result = await runtime.RenderAsync(new("test", "round-trip", DateTimeOffset.UtcNow), batch,
+                new() { Module = "xslt-render", Settings = new() { ["xsltText"] = stylesheet } }, TestContext.Current.CancellationToken);
+            return Assert.Single(result.Payloads).GetText();
+        }
+        var clearedOutput = XDocument.Parse(await Render(cleared));
+        var restoredOutput = XDocument.Parse(await Render(restored));
+        Assert.Equal("", clearedOutput.Root!.Element("Text")!.Value);
+        Assert.Equal("restored & reviewed", restoredOutput.Root!.Element("Text")!.Value);
+        Assert.Equal("keep", clearedOutput.Root.Element("Unchanged")!.Value);
+        Assert.Equal("keep", restoredOutput.Root.Element("Unchanged")!.Value);
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" xml:space='preserve'", "  ")]
+    public void WhitespaceOnlyLiteral_RetainsXsltSemanticsAndCanBeReopened(string spaceAttribute, string expectedOutput)
+    {
+        var source = Wrap("<Result><Text" + spaceAttribute + ">initial</Text></Result>");
+        var initial = Assert.Single(Analyze(source).Fields, field => field.Value == "initial");
+        var proposed = Analyze(source, new XsltVisualEdit(initial.Id, "  ")).ProposedXslt!;
+        var reopened = Assert.Single(Analyze(proposed).Fields, field => field.Label == "Text in Text");
+        Assert.Equal("  ", reopened.Value);
+        Assert.Equal(expectedOutput, XDocument.Parse(Preview(proposed, "<Input/>"), LoadOptions.PreserveWhitespace).Root!.Element("Text")!.Value);
+        var restored = Analyze(proposed, new XsltVisualEdit(reopened.Id, "again")).ProposedXslt!;
+        Assert.Equal("again", XDocument.Parse(Preview(restored, "<Input/>"), LoadOptions.PreserveWhitespace).Root!.Element("Text")!.Value);
+    }
+
+    [Fact]
+    public void EmptyTextFields_DoNotReplaceChildrenCommentsOrFormattingWhitespace()
+    {
+        var source = Wrap("<Result><Empty/><WithComment><!-- keep --></WithComment><WithChild><Child/></WithChild><Space>  </Space><xsl:text/></Result>");
+        var analysis = Analyze(source);
+        Assert.Equal(source, analysis.ProposedXslt);
+        Assert.Equal(new[] { "Text in Empty", "Text in Child", "Text in Space", "Text in text" }, analysis.Fields.Select(field => field.Label));
+        Assert.Equal("  ", analysis.Fields[2].Value);
+        var proposal = Analyze(source, new XsltVisualEdit(analysis.Fields[0].Id, "new")).ProposedXslt!;
+        var document = XDocument.Parse(proposal, LoadOptions.PreserveWhitespace);
+        Assert.Equal("new", document.Descendants("Empty").Single().Value);
+        Assert.NotNull(document.Descendants("WithComment").Single().Nodes().OfType<XComment>().Single());
+        Assert.Equal("  ", document.Descendants("Space").Single().Value);
+    }
+
+    [Fact]
+    public void EmptyTextFields_AvailableAtTheFieldBudget()
+    {
+        var leaves = string.Concat(Enumerable.Range(0, 511).Select(index => $"<E{index}/>"));
+        var source = Wrap("<Result>" + leaves + "<Value><xsl:value-of select='/Input/A'/></Value></Result>");
+        var analysis = Analyze(source);
+        Assert.Equal("FullySupported", analysis.Classification);
+        Assert.Empty(analysis.Diagnostics);
+        Assert.Equal(512, analysis.Fields.Count);
+        var empty = Assert.Single(analysis.Fields, field => field.Label == "Text in E0");
+        var path = Assert.Single(analysis.Fields, field => field.Value == "/Input/A");
+        var proposal = Analyze(source, new XsltVisualEdit(empty.Id, "added"), new XsltVisualEdit(path.Id, "/Input/B")).ProposedXslt!;
+        var document = XDocument.Parse(proposal);
+        Assert.Equal("added", document.Descendants("E0").Single().Value);
+        Assert.Contains("select=\"/Input/B\"", proposal);
+    }
+
+    [Fact]
+    public void EmptyTextFields_OmittedWithNoticeWhenTheyExceedTheFieldBudget()
+    {
+        var leaves = string.Concat(Enumerable.Range(0, 512).Select(index => $"<E{index}/>"));
+        var source = Wrap("<Result>" + leaves + "<Value><xsl:value-of select='/Input/A'/></Value></Result>");
+        var analysis = Analyze(source);
+        Assert.Equal("FullySupported", analysis.Classification);
+        Assert.Contains(analysis.Diagnostics, notice => notice.Contains("text controls are unavailable", StringComparison.Ordinal));
+        var field = Assert.Single(analysis.Fields);
+        Assert.Equal("/Input/A", field.Value);
+        var proposal = Analyze(source, new XsltVisualEdit(field.Id, "/Input/B")).ProposedXslt!;
+        Assert.Contains("<E511", proposal);
+        Assert.Contains("select=\"/Input/B\"", proposal);
     }
 
     [Fact]

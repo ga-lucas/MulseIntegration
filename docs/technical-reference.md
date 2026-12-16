@@ -1229,11 +1229,14 @@ recursive/reusable named templates, XML mixed-content preservation, sorting/grou
 outputs and full XSLT 3.0 support are not implemented by the parsed-data mapper. Multi-source joins remain
 available through the existing join/map augment. Use the native XML mapper for XML-specific contracts.
 
-Preview invokes the selected installed transforms with sample data, just as runtime mapping does, but
-never fetches or delivers. Transforms are trusted plugin code; use non-sensitive samples. Config/secret
-references in transform settings are resolved during flow execution, not sample preview. Transform module
-dependencies, including child templates and every chain stage, are checked before enabling/running a flow
-and pinned with the flow's other modules.
+The preview orchestrator does not run fetch or delivery stages. Sample parser and mapping transform
+modules (including built-ins) require explicit trusted-plugin acknowledgment before invocation. They run
+in the Service process without sandbox isolation and may themselves perform arbitrary I/O; use only trusted
+code and non-sensitive samples. Config/secret references in transform settings are resolved during flow
+execution, not sample preview. API clients must set `allowTrustedPlugins: true` on each inspection request
+using a parser and on each mapping-preview request containing transforms, including nested or chained
+transforms. It defaults to false. Transform module dependencies, including child templates and every chain
+stage, are checked before enabling/running a flow and pinned with the flow's other modules.
 
 For example, a transform field in Mapping JSON can combine a record value and a typed constant:
 ```json
@@ -1344,8 +1347,8 @@ Nonempty **Ordered renderer stages** editors also offer this preview. A pipeline
 1-32-stage definition parser, allowlists only `xml-mapping-render` and `xslt-render`, and feeds each
 stage's output into the next in saved order. Nested pipelines, dispatch stages and all other renderers
 are rejected before any map runs; no generic module invoker is used. Each intermediate output must
-be valid XML for the following map. A final XSLT stage may emit text/HTML (leave expected XML empty).
-Only a fully successful preview displays **Ordered pipeline trace**, with numbered renderer identities,
+be valid XML for the following map. A final XSLT stage may emit text or HTML, with an optional expected
+fixture compared as exact text. Only a fully successful preview displays **Ordered pipeline trace**, with numbered renderer identities,
 stage outputs and read-only original/generated stylesheets. Errors identify the failing stage and return
 no partial result. Paths and config/secret references are not resolved; single-stage preview copies do
 not replace saved pipeline assets. The entire chain shares its cooperative 5-second/checkpoint budget,
@@ -1366,14 +1369,42 @@ These are cooperative limits, not a process sandbox or hard timeout: an individu
 or compilation can run between checks. XML input/stylesheet/expected-output nesting is limited to
 128 elements to bound built-in template traversal. Includes/imports, `apply-imports`, scripts,
 `document()` and DTDs remain blocked. XSLT 2.0/3.0 and arbitrary XSLT-to-visual conversion are not
-supported. This preview-only policy does not reduce runtime stylesheet support. Custom-XSLT output
+supported by this preview. Custom-XSLT output
 and synthetic/expected XML are limited to 1,000,000 characters each. Visual maps retain their runtime
-engine limits (the common expected-XML comparison uses the 128-element nesting limit). Expected XML
-comparison ignores insignificant indentation and declarations, but retains element order and XML
-names/values (including namespace declarations). Text/HTML output can be inspected with expected
-XML left empty. Samples/results are not saved and are cleared after map/sample/selection edits;
+engine limits (the common expected-XML comparison uses the 128-element nesting limit). Workspace
+comparison uses the shared backend-aware rules described below. Samples/results are not saved and are
+cleared after map/sample/selection edits;
 stale asynchronous responses cannot overwrite a newer map's results. Matching output is synthetic
 evidence, not production equivalence or migration approval.
+
+**XSLT runtime compatibility decision:** `xslt-render` uses .NET `XslCompiledTransform`, an XSLT
+1.0 processor; XSLT 2.0/3.0 processing is not supported. A later `version` attribute alone may be
+accepted in forwards-compatible mode when the stylesheet uses 1.0 constructs; that is not evidence
+that later-version instructions or functions work. Production accepts either an inline stylesheet
+(up to 1,048,576 characters) or an explicit Service filesystem path. It disables DTD resolution,
+stylesheet import/include resolution, scripts and `document()`; `apply-imports` is not useful without
+an imported stylesheet. Output may be XML or text and uses the configured output extension.
+The workspace preview requires an inline XSLT 1.0 declaration and applies the stricter instrumentation,
+asset, input and resource limits described above. The synthetic runtime-dispatch preview instead invokes
+the actual renderer with inline-only settings and does not inherit those cooperative execution budgets.
+Neither preview is a process sandbox or a guarantee of production equivalence.
+
+The synthetic runtime-preview endpoint compares ordered expected payloads using the renderer's format:
+XML maps use XML, XSLT uses its compiled output method, and other outputs use their content type. The
+optional `expectedOutputContentTypes` array explicitly declares fixture types. The single-input workspace
+uses the same comparison rules and derives the expected format from the output method. JSON uses structural
+equality; XML compares expanded names, attribute values and child order, ignoring namespace prefixes,
+declarations, attribute order and element-only indentation. Whitespace-only values, mixed content and
+`xml:space="preserve"` are retained; comments and processing instructions are significant. Text and HTML
+compare exactly without XML or HTML syntax validation. XSLT auto-detect output is conservatively compared
+as exact text. Unsupported content types and malformed JSON/XML are reported in per-output format
+diagnostics; differing output counts are reported separately. Comparison covers content, not output names
+or metadata.
+
+The `Mapping regression` GitHub Actions workflow runs mapping, join, XSLT, dispatch and pipeline test
+classes on every push and pull request, including changes to serialization, module contracts, runtime
+versions and preview limits. New parity or safety test classes should use those names or be added to the
+workflow filters. Its tests exercise the existing preview boundaries; they do not prove containment.
 
 API clients can POST `/api/flow-designer/xml-mapping/compile` with `mappingJson`, or
 `/api/flow-designer/maps/preview` with `module`, `settings`, `sampleXml`, optional `expectedXml`
@@ -1419,8 +1450,13 @@ and no conversion to the native mapper's different missing-value/schema/whitespa
 
 The conservative XSLT 1.0 subset requires one template matching `/` or `/QName`; it preserves literal output elements,
 constant attributes/text, namespace-aware simple value paths, `for-each`, and simple `if`/`choose` conditions.
-Existing paths, conditions and constants can be edited; output element names, namespaces and template topology cannot.
-Functions, variables/parameters, predicates, `//`, attribute-value templates, named/multiple templates and other
+Existing paths, conditions and constants can be edited. Empty or whitespace-only literal leaves and empty `xsl:text`
+instructions also expose an editable text value, so a cleared constant can be restored after saving and reopening.
+XSLT whitespace rules still apply; use `xsl:text` or `xml:space` where significant whitespace must be retained.
+Elements with children or comments do not gain an empty text field. To retain the 512-field bound, optional empty or
+whitespace-only controls are omitted with a visible notice if including them would exceed the limit; other fields remain available.
+Output element names, namespaces and template topology cannot be edited. Functions, variables/parameters, predicates,
+`//`, attribute-value templates, named/multiple templates and other
 instructions are source-only in this slice. Preview supports more features than visual proposals.
 Classification is **FullySupported**, **PartiallySupported** or **Unsupported**. Any unsupported construct leaves the
 whole canvas and outline read-only with diagnostics, never a partial rewrite that silently loses logic.

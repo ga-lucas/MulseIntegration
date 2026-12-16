@@ -13,7 +13,7 @@
         @if (Editable)
         {
             <h5>Source to target <HelpTooltip Label="XSLT tree paths">Paths use expanded namespace names ({namespace}name); ~1 and ~0 escape slashes and tildes inside a name, not XPath syntax. Relative sources resolve against their template and repeat context. Repeated outputs and alternative branches may share a target path; their cards retain distinct field identities and enclosing scopes. Conditions and repeats are control cards, not source-value lines.</HelpTooltip></h5>
-            <p class="field-hint">Select a connection to edit its existing value in Node properties. Creating connections or changing structure is not supported yet.</p>
+            <p class="field-hint">Select a connection to edit its existing value in Node properties. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Creating other connections or changing structure is not supported yet.</p>
             @if (_tree.Connections.Any(connection => connection.Kind == "Field" && connection.SourcePaths.Count == 0))
             {
                 <p role="status">Some draft source paths or repeat contexts cannot be resolved. Their source lines are not drawn; use the connection properties to repair the draft, or undo the field edit. The saved XSLT is unchanged.</p>

@@ -64,6 +64,12 @@ public sealed class XsltMappingGraphTests
         var nodes = XsltMappingGraph.Build(analysis);
         Assert.Contains(nodes, node => node.Label == "xsl:variable");
         Assert.All(nodes, node => Assert.Empty(node.Fields));
+
+        var partialResponse = analysis with
+        {
+            Fields = [new("0", "Source value path", "/s:In/s:Value", 1, 3)]
+        };
+        Assert.All(XsltMappingGraph.Build(partialResponse), node => Assert.Empty(node.Fields));
     }
 
     [Fact]
@@ -138,7 +144,8 @@ public sealed class XsltMappingGraphTests
         Assert.Contains("otherwise", branches[1].Description);
         Assert.Contains(root + "/@{https:~1~1example.test~1attr}code", tree.OutputPaths);
         Assert.Contains(root + "/{https:~1~1example.test~1out~0v1}Empty", tree.OutputPaths);
-        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.Kind == "Constant")).SourcePaths);
+        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.TargetPath == root + "/@{https:~1~1example.test~1attr}code")).SourcePaths);
+        Assert.Empty(Assert.Single(tree.Connections.Where(connection => connection.TargetPath == root + "/{https:~1~1example.test~1out~0v1}Empty")).SourcePaths);
     }
 
     [Fact]
@@ -167,7 +174,11 @@ public sealed class XsltMappingGraphTests
     public void SharedTrees_UnsupportedSourceNeverProducesPartialConnections()
     {
         var analysis = Analyze("<Out><xsl:variable name='x' select='/s:In'/><Value><xsl:value-of select='/s:In/s:Value'/></Value></Out>");
-        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var partialAnalysis = analysis with
+        {
+            Fields = [new("0", "Source value path", "/s:In/s:Value", 1, 4)]
+        };
+        var tree = XsltTreeMappingProjection.Build(partialAnalysis, new Dictionary<string, string>());
         Assert.Empty(tree.OutputPaths);
         Assert.Empty(tree.Connections);
         Assert.Empty(tree.Fields);

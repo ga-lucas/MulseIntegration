@@ -33,13 +33,15 @@ public static class XsltVisualProposal
             var outline = new List<XsltVisualOutline>();
             var fields = new List<XsltVisualField>();
             var targets = new Dictionary<string, XObject>(StringComparer.Ordinal);
+            var optionalEmptyFields = new HashSet<string>(StringComparer.Ordinal);
             var nodeIndex = -1;
             void Unsupported(XObject node, string reason) => diagnostics.Add($"Line {Line(node)}: {reason}");
-            void Field(XObject node, string label, string value)
+            void Field(XObject node, string label, string value, bool optionalEmpty = false)
             {
                 var id = fields.Count.ToString(CultureInfo.InvariantCulture);
                 fields.Add(new(id, label, value, Line(node), nodeIndex));
                 targets.Add(id, node);
+                if (optionalEmpty) optionalEmptyFields.Add(id);
             }
             if (root.Name != Xsl + "stylesheet" && root.Name != Xsl + "transform") Unsupported(root, "Use an XSLT stylesheet/transform root.");
             if (root.Attribute("version")?.Value != "1.0") Unsupported(root, "Only XSLT 1.0 has a visual proposal.");
@@ -99,8 +101,27 @@ public static class XsltVisualProposal
                 }
                 foreach (var text in element.Nodes().OfType<XText>())
                 {
-                    if (element.Name == Xsl + "text" || !string.IsNullOrWhiteSpace(text.Value))
-                        Field(text, "Text in " + element.Name.LocalName, text.Value);
+                    var optionalLiteralText = element.Name.Namespace != Xsl && string.IsNullOrWhiteSpace(text.Value)
+                        && element.Nodes().All(node => node is XText);
+                    if (element.Name == Xsl + "text" || !string.IsNullOrWhiteSpace(text.Value) || optionalLiteralText)
+                        Field(text, "Text in " + element.Name.LocalName, text.Value,
+                            optionalEmpty: optionalLiteralText || text.Value.Length == 0);
+                }
+                if (!element.Nodes().Any() && (element.Name == Xsl + "text" || element.Name.Namespace != Xsl))
+                    Field(element, "Text in " + element.Name.LocalName, "", optionalEmpty: true);
+            }
+            var emptyFieldsOmitted = fields.Count > 512 && optionalEmptyFields.Count > 0;
+            if (emptyFieldsOmitted)
+            {
+                var retained = fields.Where(field => !optionalEmptyFields.Contains(field.Id))
+                    .Select(field => (Field: field, Target: targets[field.Id])).ToArray();
+                fields.Clear();
+                targets.Clear();
+                foreach (var (field, target) in retained)
+                {
+                    var id = fields.Count.ToString(CultureInfo.InvariantCulture);
+                    fields.Add(field with { Id = id });
+                    targets.Add(id, target);
                 }
             }
             if (fields.Count > 512) throw new ArgumentException("Visual proposals support at most 512 editable fields.");
@@ -110,6 +131,9 @@ public static class XsltVisualProposal
                 return new(fields.Count == 0 ? "Unsupported" : "PartiallySupported", diagnostics, outline, [], null);
             }
             Compile(document);
+            var notices = emptyFieldsOmitted
+                ? new[] { "Empty and whitespace-only text controls are unavailable because this map exceeds the 512-field visual limit with them included; other values remain editable." }
+                : Array.Empty<string>();
             if (request.Edits is { Count: > 512 }) throw new ArgumentException("At most 512 visual edits are supported.");
             var used = new HashSet<string>(StringComparer.Ordinal);
             var changed = false;
@@ -126,8 +150,9 @@ public static class XsltVisualProposal
                 else if (target is XCData cdata && (edit.Value.Contains('\r') || edit.Value.Contains("]]>", StringComparison.Ordinal)))
                     cdata.ReplaceWith(new XText(edit.Value));
                 else if (target is XText text) text.Value = edit.Value;
+                else if (target is XElement element) element.Add(new XText(edit.Value));
             }
-            if (!changed) return new("FullySupported", [], outline, fields, request.Xslt);
+            if (!changed) return new("FullySupported", notices, outline, fields, request.Xslt);
             // Entitize significant carriage returns so re-parsing does not change unrelated literal text.
             var serialized = new System.Text.StringBuilder();
             using (var writer = XmlWriter.Create(serialized, new XmlWriterSettings { OmitXmlDeclaration = true, Indent = false, NewLineHandling = NewLineHandling.Entitize }))
@@ -136,7 +161,7 @@ public static class XsltVisualProposal
             var checkedProposal = Analyze(new(proposed), cancellationToken);
             if (checkedProposal.Classification != "FullySupported")
                 throw new ArgumentException("The proposed changes leave the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
-            return new("FullySupported", [], outline, fields, proposed);
+            return new("FullySupported", notices, outline, fields, proposed);
         }
         catch (Exception exception) when (exception is XmlException or XsltException)
         {

@@ -60,6 +60,8 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("Raw sample through source parser", html);
             Assert.Contains("aria-label=\"Parsed-data expected output\"", html);
             Assert.Contains("not a sandbox", html);
+            Assert.Contains("not in a sandbox or contained worker", html);
+            Assert.Contains("I trust and explicitly allow parser and transform plugins", html);
             Assert.Contains("does not prove production equivalence", html);
             Assert.Contains("aria-label=\"Map representation\"", html);
             Assert.Matches("aria-pressed=\"false\"[^>]*>Source</button>", html);
@@ -70,6 +72,37 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("aria-label=\"Test mapping view\"", html);
             Assert.Contains("aria-label=\"Load mapping JSON file\"", html);
         });
+    }
+
+    [Fact]
+    public async Task TrustedPluginAcknowledgment_IsTransientAndSentForBothOperations()
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/id" }) };
+        var editor = Editor(settings, new MulseApiClient(http));
+        Property(editor, "Sources").SetValue(editor, new[] { new ParsedMappingSourceViewModel("source", "json-parse", []) });
+        Field(editor, "_sampleMode").SetValue(editor, "Source");
+        Field(editor, "_sampleSource").SetValue(editor, "source");
+        Field(editor, "_sample").SetValue(editor, "{\"id\":1}");
+        await (Task)Invoke(editor, "InspectAsync")!;
+        Assert.False(handler.LastInspect!.AllowTrustedPlugins);
+        Assert.Equal("json-parse", handler.LastInspect.ParserModule);
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.False(handler.LastPreview!.AllowTrustedPlugins);
+        Field(editor, "_allowTrustedPlugins").SetValue(editor, true);
+        Invoke(editor, "TrustedPluginsChanged");
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+        await (Task)Invoke(editor, "InspectAsync")!;
+        Assert.True(handler.LastInspect!.AllowTrustedPlugins);
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.True(handler.LastPreview!.AllowTrustedPlugins);
+        Assert.DoesNotContain("allowTrustedPlugins", settings["mappingJson"], StringComparison.OrdinalIgnoreCase);
+        var reopened = Editor(new(settings), new MulseApiClient(http));
+        Assert.False((bool)Field(reopened, "_allowTrustedPlugins").GetValue(reopened)!);
+        Property(editor, "Settings").SetValue(editor, new Dictionary<string, string>(settings));
+        Invoke(editor, "OnParametersSet");
+        Assert.False((bool)Field(editor, "_allowTrustedPlugins").GetValue(editor)!);
     }
 
     [Fact]
@@ -480,6 +513,7 @@ public sealed class ParsedDataMappingUiTests
         Invoke(editor, "AssignOutput", "/combined");
         Field(editor, "_sample").SetValue(editor, "{\"first\":\"A\",\"last\":\"B\"}");
         await (Task)Invoke(editor, "InspectAsync")!;
+        Field(editor, "_allowTrustedPlugins").SetValue(editor, true);
         await (Task)Invoke(editor, "PreviewAsync")!;
         Assert.Null(Field(editor, "_error").GetValue(editor));
         Assert.Equal("[{\"combined\":\"B-A-fixed\"}]", Field(editor, "_preview").GetValue(editor));
@@ -550,6 +584,7 @@ public sealed class ParsedDataMappingUiTests
         Invoke(editor, "LeaveScope"); Invoke(editor, "LeaveScope");
         Invoke(editor, "AddInputMapping", "/name"); var title = map.Fields[1]; Invoke(editor, "AssignOutput", "/title");
         Invoke(editor, "AddChainStep", title); title.TransformChain[0].Module = "uppercase-transform"; Invoke(editor, "Persist");
+        Field(editor, "_allowTrustedPlugins").SetValue(editor, true);
         await (Task)Invoke(editor, "PreviewAsync")!;
         Assert.Null(Field(editor, "_error").GetValue(editor));
         Assert.Equal("""[{"invoices":[{"number":"A","items":[{"sku":"X-MAPPED","invoice":"A"}]},{"number":"draft","items":[]}],"title":"SAMPLE-PRIVATE"}]""", Field(editor, "_preview").GetValue(editor));
@@ -789,6 +824,8 @@ public sealed class ParsedDataMappingUiTests
     {
         public PipelineDefinition? Saved;
         public bool IncludePlugin;
+        public ParsedDataSampleRequestViewModel? LastInspect;
+        public ParsedDataPreviewRequestViewModel? LastPreview;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             object result;
@@ -797,11 +834,13 @@ public sealed class ParsedDataMappingUiTests
             else if (request.RequestUri.AbsolutePath.EndsWith("/inspect", StringComparison.Ordinal))
             {
                 var body = await request.Content!.ReadFromJsonAsync<ParsedDataSampleRequestViewModel>(ct);
-                result = ParsedDataMapping.Inspect(body!.Text, body.Format, body.RecordPath);
+                LastInspect = body;
+                result = ParsedDataMapping.Inspect(body!.Text, body.Format, body.RecordPath, ct);
             }
             else if (request.RequestUri.AbsolutePath.EndsWith("/preview", StringComparison.Ordinal))
             {
                 var body = await request.Content!.ReadFromJsonAsync<ParsedDataPreviewRequestViewModel>(ct);
+                LastPreview = body;
                 result = new ParsedDataPreviewViewModel(await ParsedDataMapping.MapAsync(body!.MappingJson, body.ParsedData, body.Format, ct,
                     ParsedDataMappingTests.TransformInvoker(), ParsedDataMappingTests.Context));
             }

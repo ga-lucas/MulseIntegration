@@ -137,18 +137,69 @@ public partial class Designer
         return $"Transform ({moduleName})";
     }
 
+    private static readonly JsonSerializerOptions JoinReadOptions = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+
     private JoinEditorState EnsureJoinEditor(FlowNode node)
     {
-        if (_joinEditors.TryGetValue(node.Id, out var existing))
-        {
+        var keys = node.Settings.GetValueOrDefault(JoinKeysKey);
+        var mappings = node.Settings.GetValueOrDefault(MappingsKey);
+        if (_joinEditors.TryGetValue(node.Id, out var existing)
+            && ReferenceEquals(existing.Owner, node.Settings) && existing.KeysSource == keys && existing.MappingsSource == mappings)
             return existing;
-        }
 
-        var state = new JoinEditorState();
-        state.Keys.AddRange(DeserializeJoinKeys(node.Settings.GetValueOrDefault(JoinKeysKey)));
-        state.Mappings.AddRange(DeserializeJoinMappings(node.Settings.GetValueOrDefault(MappingsKey)));
+        var state = new JoinEditorState { Owner = node.Settings, KeysSource = keys, MappingsSource = mappings };
+        try
+        {
+            state.Keys.AddRange(DeserializeJoinKeys(keys));
+            state.Mappings.AddRange(DeserializeJoinMappings(mappings));
+        }
+        catch (JsonException exception)
+        {
+            state.Keys.Clear();
+            state.Mappings.Clear();
+            state.Error = "Join keys and field mappings are read-only: " + exception.Message
+                + " The original settings are unchanged. Inspect Source and repair the definition before editing rows.";
+        }
         _joinEditors[node.Id] = state;
         return state;
+    }
+
+    private JoinEditorState EditableJoinEditor(FlowNode node)
+    {
+        var state = EnsureJoinEditor(node);
+        if (state.Error is not null) throw new InvalidOperationException(state.Error);
+        return state;
+    }
+
+    private static void RequireJoinRow<T>(ICollection<T> rows, T row) where T : class
+    {
+        if (!rows.Contains(row)) throw new InvalidOperationException("The join definition changed; select the row again before editing.");
+    }
+
+    private static List<T> ReadJoinRows<T>(string? json, string setting)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        using var document = JsonDocument.Parse(json);
+        void ValidateProperties(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!names.Add(property.Name)) throw new JsonException($"{setting} contains duplicate property '{property.Name}'.");
+                    ValidateProperties(property.Value);
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+                foreach (var item in element.EnumerateArray()) ValidateProperties(item);
+        }
+        ValidateProperties(document.RootElement);
+        return JsonSerializer.Deserialize<List<T>>(json, JoinReadOptions)
+            ?? throw new JsonException($"{setting} must be an array, not null.");
     }
 
     private void SetJoinSetting(FlowNode node, string key, string? value)
@@ -158,20 +209,23 @@ public partial class Designer
 
     private void AddJoinKey(FlowNode node)
     {
-        var state = EnsureJoinEditor(node);
+        var state = EditableJoinEditor(node);
         state.Keys.Add(new JoinKeyRow());
         WriteJoinKeys(node, state);
     }
 
     private void RemoveJoinKey(FlowNode node, JoinKeyRow row)
     {
-        var state = EnsureJoinEditor(node);
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Keys, row);
         state.Keys.Remove(row);
         WriteJoinKeys(node, state);
     }
 
     private void SetJoinKeyPath(FlowNode node, JoinKeyRow row, bool isLeft, string? value)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Keys, row);
         if (isLeft)
         {
             row.LeftPath = value ?? string.Empty;
@@ -181,25 +235,28 @@ public partial class Designer
             row.RightPath = value ?? string.Empty;
         }
 
-        WriteJoinKeys(node, EnsureJoinEditor(node));
+        WriteJoinKeys(node, state);
     }
 
     private void AddJoinMapping(FlowNode node)
     {
-        var state = EnsureJoinEditor(node);
+        var state = EditableJoinEditor(node);
         state.Mappings.Add(new FieldMappingRow { SourceKind = "Left", Condition = "Always" });
         WriteJoinMappings(node, state);
     }
 
     private void RemoveJoinMapping(FlowNode node, FieldMappingRow row)
     {
-        var state = EnsureJoinEditor(node);
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
         state.Mappings.Remove(row);
         WriteJoinMappings(node, state);
     }
 
     private void SetJoinMappingField(FlowNode node, FieldMappingRow row, JoinMappingField field, string? value)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
         var text = value ?? string.Empty;
         switch (field)
         {
@@ -240,23 +297,31 @@ public partial class Designer
                 break;
         }
 
-        WriteJoinMappings(node, EnsureJoinEditor(node));
+        WriteJoinMappings(node, state);
     }
 
     private void AddTransformInput(FlowNode node, FieldMappingRow row)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
         row.TransformInputs.Add(new TransformInputRow { SourceKind = "Left" });
-        WriteJoinMappings(node, EnsureJoinEditor(node));
+        WriteJoinMappings(node, state);
     }
 
     private void RemoveTransformInput(FlowNode node, FieldMappingRow row, TransformInputRow input)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
+        RequireJoinRow(row.TransformInputs, input);
         row.TransformInputs.Remove(input);
-        WriteJoinMappings(node, EnsureJoinEditor(node));
+        WriteJoinMappings(node, state);
     }
 
     private void SetTransformInputField(FlowNode node, FieldMappingRow row, TransformInputRow input, JoinMappingField field, string? value)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
+        RequireJoinRow(row.TransformInputs, input);
         var text = value ?? string.Empty;
         switch (field)
         {
@@ -271,13 +336,15 @@ public partial class Designer
                 break;
         }
 
-        WriteJoinMappings(node, EnsureJoinEditor(node));
+        WriteJoinMappings(node, state);
     }
 
     private void SetTransformSetting(FlowNode node, FieldMappingRow row, string settingKey, string? value)
     {
+        var state = EditableJoinEditor(node);
+        RequireJoinRow(state.Mappings, row);
         row.TransformSettings[settingKey] = value ?? string.Empty;
-        WriteJoinMappings(node, EnsureJoinEditor(node));
+        WriteJoinMappings(node, state);
     }
 
     private static void WriteJoinKeys(FlowNode node, JoinEditorState state)
@@ -285,7 +352,7 @@ public partial class Designer
         var keys = state.Keys
             .Select(static row => new JoinKeyDto { LeftPath = row.LeftPath, RightPath = row.RightPath })
             .ToArray();
-        node.Settings[JoinKeysKey] = JsonSerializer.Serialize(keys, JsonOptions);
+        node.Settings[JoinKeysKey] = state.KeysSource = JsonSerializer.Serialize(keys, JsonOptions);
     }
 
     private static void WriteJoinMappings(FlowNode node, JoinEditorState state)
@@ -302,7 +369,7 @@ public partial class Designer
                     SourcePath = row.SourcePath,
                     TargetField = row.TargetField,
                     Condition = row.Condition,
-                    LiteralValue = string.IsNullOrWhiteSpace(row.LiteralValue) ? null : row.LiteralValue,
+                    LiteralValue = string.IsNullOrEmpty(row.LiteralValue) ? null : row.LiteralValue,
                     TransformModule = isTransform && !string.IsNullOrWhiteSpace(row.TransformModule) ? row.TransformModule : null,
                     TransformInputs = isTransform
                         ? row.TransformInputs
@@ -310,7 +377,7 @@ public partial class Designer
                             {
                                 SourceKind = input.SourceKind,
                                 SourcePath = input.SourcePath,
-                                LiteralValue = string.IsNullOrWhiteSpace(input.LiteralValue) ? null : input.LiteralValue
+                                LiteralValue = string.IsNullOrEmpty(input.LiteralValue) ? null : input.LiteralValue
                             })
                             .ToArray()
                         : null,
@@ -320,74 +387,58 @@ public partial class Designer
                 };
             })
             .ToArray();
-        node.Settings[MappingsKey] = JsonSerializer.Serialize(mappings, JsonOptions);
+        node.Settings[MappingsKey] = state.MappingsSource = JsonSerializer.Serialize(mappings, JsonOptions);
     }
 
     private static List<JoinKeyRow> DeserializeJoinKeys(string? json)
     {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return [];
-        }
-
-        try
-        {
-            return (JsonSerializer.Deserialize<List<JoinKeyDto>>(json, JsonOptions) ?? [])
-                .Select(static key => new JoinKeyRow { LeftPath = key.LeftPath ?? string.Empty, RightPath = key.RightPath ?? string.Empty })
-                .ToList();
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
+        var keys = ReadJoinRows<JoinKeyDto>(json, JoinKeysKey);
+        if (keys.Any(key => key is null)) throw new JsonException("Join keys cannot contain null rows.");
+        return keys.Select(static key => new JoinKeyRow { LeftPath = key.LeftPath ?? string.Empty, RightPath = key.RightPath ?? string.Empty }).ToList();
     }
 
     private static List<FieldMappingRow> DeserializeJoinMappings(string? json)
     {
-        if (string.IsNullOrWhiteSpace(json))
+        var mappings = ReadJoinRows<JoinMappingDto>(json, MappingsKey);
+        var rows = new List<FieldMappingRow>();
+        foreach (var mapping in mappings)
         {
-            return [];
+            if (mapping is null) throw new JsonException("Join mappings cannot contain null rows.");
+            var kind = string.IsNullOrWhiteSpace(mapping.SourceKind) ? "Left" : mapping.SourceKind;
+            var condition = string.IsNullOrWhiteSpace(mapping.Condition) ? "Always" : mapping.Condition;
+            if (!SourceKindOptions.Contains(kind, StringComparer.OrdinalIgnoreCase)
+                || !ConditionOptions.Contains(condition, StringComparer.OrdinalIgnoreCase))
+                throw new JsonException("A join mapping has a source kind or condition that the editor does not support.");
+            if (!kind.Equals("Transform", StringComparison.OrdinalIgnoreCase)
+                && (mapping.TransformModule is not null || mapping.TransformInputs is not null || mapping.TransformSettings is not null))
+                throw new JsonException("A non-transform mapping contains transform settings that the editor cannot preserve.");
+            if (mapping.TransformModule is { Length: > 0 } module && string.IsNullOrWhiteSpace(module))
+                throw new JsonException("A transform module contains only whitespace.");
+            if (mapping.TransformInputs is not null && mapping.TransformInputs.Any(input => input is null
+                || (!string.IsNullOrWhiteSpace(input.SourceKind) && !ScalarSourceKindOptions.Contains(input.SourceKind, StringComparer.OrdinalIgnoreCase))))
+                throw new JsonException("A transform input is null or has an unsupported source kind.");
+            if (mapping.TransformSettings is not null && mapping.TransformSettings.Any(setting => setting.Value is null))
+                throw new JsonException("Transform settings cannot contain null values.");
+
+            var row = new FieldMappingRow
+            {
+                SourceKind = kind,
+                SourcePath = mapping.SourcePath ?? string.Empty,
+                TargetField = mapping.TargetField ?? string.Empty,
+                Condition = condition,
+                LiteralValue = mapping.LiteralValue ?? string.Empty,
+                TransformModule = string.IsNullOrWhiteSpace(mapping.TransformModule) ? null : mapping.TransformModule
+            };
+            row.TransformInputs.AddRange((mapping.TransformInputs ?? []).Select(static input => new TransformInputRow
+            {
+                SourceKind = string.IsNullOrWhiteSpace(input.SourceKind) ? "Left" : input.SourceKind,
+                SourcePath = input.SourcePath ?? string.Empty,
+                LiteralValue = input.LiteralValue ?? string.Empty
+            }));
+            if (mapping.TransformSettings is not null)
+                foreach (var setting in mapping.TransformSettings) row.TransformSettings[setting.Key] = setting.Value;
+            rows.Add(row);
         }
-
-        try
-        {
-            return (JsonSerializer.Deserialize<List<JoinMappingDto>>(json, JsonOptions) ?? [])
-                .Select(static mapping =>
-                {
-                    var row = new FieldMappingRow
-                    {
-                        SourceKind = string.IsNullOrWhiteSpace(mapping.SourceKind) ? "Left" : mapping.SourceKind,
-                        SourcePath = mapping.SourcePath ?? string.Empty,
-                        TargetField = mapping.TargetField ?? string.Empty,
-                        Condition = string.IsNullOrWhiteSpace(mapping.Condition) ? "Always" : mapping.Condition,
-                        LiteralValue = mapping.LiteralValue ?? string.Empty,
-                        TransformModule = string.IsNullOrWhiteSpace(mapping.TransformModule) ? null : mapping.TransformModule
-                    };
-
-                    row.TransformInputs.AddRange((mapping.TransformInputs ?? [])
-                        .Where(static input => input is not null)
-                        .Select(static input => new TransformInputRow
-                        {
-                            SourceKind = string.IsNullOrWhiteSpace(input.SourceKind) ? "Left" : input.SourceKind,
-                            SourcePath = input.SourcePath ?? string.Empty,
-                            LiteralValue = input.LiteralValue ?? string.Empty
-                        }));
-
-                    if (mapping.TransformSettings is not null)
-                    {
-                        foreach (var setting in mapping.TransformSettings)
-                        {
-                            row.TransformSettings[setting.Key] = setting.Value ?? string.Empty;
-                        }
-                    }
-
-                    return row;
-                })
-                .ToList();
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
+        return rows;
     }
 }
