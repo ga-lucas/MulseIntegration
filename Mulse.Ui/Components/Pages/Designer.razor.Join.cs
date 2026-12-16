@@ -148,7 +148,10 @@ public partial class Designer
         var mappings = node.Settings.GetValueOrDefault(MappingsKey);
         if (_joinEditors.TryGetValue(node.Id, out var existing)
             && ReferenceEquals(existing.Owner, node.Settings) && existing.KeysSource == keys && existing.MappingsSource == mappings)
+        {
+            existing.WorkspaceScope = RegisterJoinWorkspace(node, existing.Error is null);
             return existing;
+        }
 
         var state = new JoinEditorState { Owner = node.Settings, KeysSource = keys, MappingsSource = mappings };
         try
@@ -163,14 +166,43 @@ public partial class Designer
             state.Error = "Join keys and field mappings are read-only: " + exception.Message
                 + " The original settings are unchanged. Inspect Source and repair the definition before editing rows.";
         }
+        state.WorkspaceScope = RegisterJoinWorkspace(node, state.Error is null);
         _joinEditors[node.Id] = state;
         return state;
+    }
+
+    private MappingOwnerScope RegisterJoinWorkspace(FlowNode node, bool editable)
+    {
+        var nodeScope = _mappingWorkspace.GetOwner(_mappingWorkspace.Root, node, "join-node");
+        var scope = _mappingWorkspace.GetOwner(nodeScope, node.Settings, "join-map", JsonSerializer.Serialize(node.Settings, JsonOptions));
+        _mappingWorkspace.SetCapabilities(scope.Identity,
+        [
+            new("ConfigureJoin", MappingCapabilityStatus.Editable, ""),
+            new("EditMapping", editable ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly,
+                editable ? "" : "Repair the authoritative join key/mapping JSON before editing rows."),
+            new("Preview", MappingCapabilityStatus.Editable, "")
+        ]);
+        return scope;
+    }
+
+    private void RecordJoinMutation(FlowNode node)
+    {
+        var state = _joinEditors.GetValueOrDefault(node.Id) ?? EnsureJoinEditor(node);
+        if (state.WorkspaceScope is null) return;
+        state.WorkspaceScope = _mappingWorkspace.RecordMutation(state.WorkspaceScope.Identity, JsonSerializer.Serialize(node.Settings, JsonOptions));
+        state.WorkspaceScope = RegisterJoinWorkspace(node, state.Error is null);
     }
 
     private bool TryEditableJoinEditor(FlowNode node, out JoinEditorState state)
     {
         state = EnsureJoinEditor(node);
         if (state.Error is not null) return false;
+        var capability = _mappingWorkspace.GetCapability(state.WorkspaceScope!.Identity, "EditMapping");
+        if (capability.Status != MappingCapabilityStatus.Editable)
+        {
+            state.Notice = capability.Reason;
+            return false;
+        }
         state.Notice = null;
         return true;
     }
@@ -194,7 +226,10 @@ public partial class Designer
 
     private void SetJoinSetting(FlowNode node, string key, string? value)
     {
-        node.Settings[key] = value ?? string.Empty;
+        var next = value ?? string.Empty;
+        if (node.Settings.GetValueOrDefault(key) == next) return;
+        node.Settings[key] = next;
+        RecordJoinMutation(node);
     }
 
     private void AddJoinKey(FlowNode node)
@@ -331,15 +366,16 @@ public partial class Designer
         WriteJoinMappings(node, state);
     }
 
-    private static void WriteJoinKeys(FlowNode node, JoinEditorState state)
+    private void WriteJoinKeys(FlowNode node, JoinEditorState state)
     {
         var keys = state.Keys
             .Select(static row => new JoinKeyDto { LeftPath = row.LeftPath, RightPath = row.RightPath })
             .ToArray();
         node.Settings[JoinKeysKey] = state.KeysSource = JsonSerializer.Serialize(keys, JsonOptions);
+        RecordJoinMutation(node);
     }
 
-    private static void WriteJoinMappings(FlowNode node, JoinEditorState state)
+    private void WriteJoinMappings(FlowNode node, JoinEditorState state)
     {
         var mappings = state.Mappings
             .Select(static row =>
@@ -372,6 +408,7 @@ public partial class Designer
             })
             .ToArray();
         node.Settings[MappingsKey] = state.MappingsSource = JsonSerializer.Serialize(mappings, JsonOptions);
+        RecordJoinMutation(node);
     }
 
     private static List<JoinKeyRow> DeserializeJoinKeys(string? json)

@@ -1,6 +1,8 @@
 @using System.Text.Json
 @using System.Text.Json.Serialization
+@using Mulse.Ui.Models
 
+<CascadingValue Value="_workspaceScope">
 <fieldset>
     <legend>Dynamic map / renderer choices</legend>
     <div class="map-tabs" role="group" aria-label="Renderer choice mapping views">
@@ -112,9 +114,26 @@
                 }
             </div>
         </fieldset>
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private string WorkspaceSnapshot => JsonSerializer.Serialize(Settings, Options);
+    private void RefreshWorkspace()
+    {
+        if (Workspace is null) return;
+        _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Settings, "renderer-dispatch", WorkspaceSnapshot);
+        var choices = _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
+        Workspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("EditChoices", choices, choices == MappingCapabilityStatus.Editable ? "" : "Repair the authoritative choice JSON before graphical edits."),
+            new("Preview", !OdxMode && !NativeSelectionMode ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable,
+                !OdxMode && !NativeSelectionMode ? "" : "Named-message preview is not supported for this owner.")
+        ]);
+    }
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool OdxMode { get; set; }
@@ -139,6 +158,7 @@
     private bool _loadFailed;
     protected override void OnParametersSet()
     {
+        RefreshWorkspace();
         var snapshot = Snapshot();
         var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
         if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
@@ -159,6 +179,7 @@
                 || choice.Settings is null || choice.Settings.Any(setting => setting.Value is null))) throw new JsonException("Supply at most 128 non-null choices with non-null fields and settings.");
         }
         catch (JsonException ex) { _loadFailed = true; _error = "Unable to edit renderer choices: " + ex.Message + " Repair the original JSON below; it has not been replaced."; }
+        RefreshWorkspace();
     }
     private ChoiceSnapshot Snapshot() => Settings.TryGetValue("casesJson", out var json) ? new(true, json) : new(false, null);
     private static void Push(List<ChoiceSnapshot> history, ChoiceSnapshot snapshot) { if (history.Count == 32) history.RemoveAt(0); history.Add(snapshot); }
@@ -189,6 +210,8 @@
         CancelRemoval();
         _loaded = json; _currentSnapshot = snapshot;
         Settings["casesJson"] = _loaded;
+        if (Workspace is not null && _workspaceScope is not null)
+            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         var values = new HashSet<string>(StringComparer.Ordinal);
         _error = _loaded.Length > 262144 ? "Choices JSON exceeds 262144 characters." :
             (!OdxMode && !NativeSelectionMode && _choices.Count == 0) || _choices.Any(choice => string.IsNullOrWhiteSpace(choice.Value) || choice.Value.Length > 2048 || !values.Add(choice.Value)
@@ -228,7 +251,13 @@
         await Persist();
     }
     private async Task SetSetting(RendererChoice choice, string key, string value) { choice.Settings[key] = value; await Persist(); }
-    private async Task SetTopSetting(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
+    private async Task SetTopSetting(string key, string value)
+    {
+        Settings[key] = value;
+        if (Workspace is not null && _workspaceScope is not null)
+            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
+        await Changed.InvokeAsync();
+    }
     private async Task ChangeModule(RendererChoice choice, ChangeEventArgs args)
     {
         var module = args.Value?.ToString() ?? "";

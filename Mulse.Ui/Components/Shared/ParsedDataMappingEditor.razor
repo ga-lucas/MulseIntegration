@@ -1,10 +1,12 @@
 @using System.Text.Json
+@using System.Security.Cryptography
 @using Microsoft.AspNetCore.Components.Forms
 @using Mulse.Ui.Models
 @using Mulse.Ui.Services
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
+<CascadingValue Value="_workspaceScope">
 <CascadingValue Value="Inputs" IsFixed="true">
 @{ var discoveryOwner = Settings; var discoverySnapshot = _currentSnapshot; var discoveryScope = CurrentScopeOwner; var discoverySourceHints = _sourceHints; var discoveryTargetHints = TargetHints; }
 <section class="parsed-map" aria-label="Parsed-data mapping editor">
@@ -189,7 +191,7 @@
                     }
                 </ul>
                 <details><summary>Discover from target sample</summary>
-                    <textarea aria-label="Target structured sample" class="mapping-input" rows="6" @bind="_targetSample" @bind:after="InvalidateTargetSample"></textarea>
+                    <textarea aria-label="Target structured sample" class="mapping-input" rows="6" value="@_targetSample" @oninput="SetTargetSample"></textarea>
                     <button class="secondary-button" @onclick="InspectTargetAsync">Discover output fields</button>
                     <button type="button" class="secondary-button" disabled="@(!TargetHints.Except(CurrentOutputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(false, discoveryOwner, discoverySnapshot, discoveryScope, discoveryTargetHints)">Add discovered target paths to this scope</button>
                     <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. These remain path hints, not validation rules.</p>
@@ -200,7 +202,7 @@
         </div>
         <div hidden="@(_view != MapView.Test)" aria-label="Test mapping view">
             <h4>Sample / parsed data and preview</h4>
-            <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically. Sample inputs and expected output are cleared when the map owner changes.</p>
+            <p class="field-hint">Raw samples and discovered fields are hints, not authoritative contracts. Manual JSON Pointer entry remains available; no sample shape or validation schema is attached or inferred automatically. Samples and hints are transient and retained only within their flow-draft map owner.</p>
             <p class="warning-panel">Sample parsers and mapping transforms, including built-in modules, run as trusted plugin code in the service process, not in a sandbox or contained worker. They may access resources available to the service. Only allow code you trust; use non-sensitive test data. Config/secret references are not resolved here.</p>
             <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="TrustedPluginsChanged" /> I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview</label>
             <div class="map-options">
@@ -219,7 +221,7 @@
                 }
             </div>
             <InputFile OnChange="ReadFileAsync" aria-label="Mapping sample file" />
-            <textarea class="mapping-input" aria-label="Mapping sample data" rows="7" @bind="_sample" @bind:after="ClearBinary" placeholder="Paste sample or parsed data"></textarea>
+            <textarea class="mapping-input" aria-label="Mapping sample data" rows="7" value="@_sample" @oninput="SetSampleInput" placeholder="Paste sample or parsed data"></textarea>
             <button class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
             <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
             <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. Discovered paths remain hints, not validation rules.</p>
@@ -257,6 +259,7 @@
     </div>
 </section>
 </CascadingValue>
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
@@ -264,6 +267,134 @@
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private string? _workspaceSnapshot;
+    private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, Sources }, Options);
+    private sealed record ParsedTargetHint(string Scope, string[] Paths);
+    private sealed record ParsedMapWorkspaceDraft(string SourceSnapshot, string? Parsed, string[] Samples, int SampleIndex,
+        string SampleMode, string SampleSource, string? Binary, string? FileName, string? SampleContentType,
+        bool? PreviewMatches, string? Preview, string? Error, string? Notice, ParsedTargetHint[] TargetHints);
+    private readonly Dictionary<string, IReadOnlyList<string>> _targetHintsByScope = new(StringComparer.Ordinal);
+    private string CurrentScopePath => string.Join("/", _scopes.Select(template => $"{template.Kind}:{template.TargetPath}"));
+    private string TargetStructureArtifactId(string scopePath)
+        => "parsed-target-structure-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(scopePath)));
+    private void RefreshWorkspace()
+    {
+        if (MappingWorkspace is null) return;
+        var snapshot = WorkspaceSnapshot;
+        var next = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Settings, "parsed-data-map", snapshot);
+        if (_workspaceScope?.Identity != next.Identity)
+        {
+            SaveWorkspaceDraft(_workspaceScope?.Identity, _workspaceSnapshot);
+            PublishParsedArtifacts(_workspaceScope?.Identity);
+            _workspaceScope = next;
+            RestoreWorkspaceDraft(next.Identity);
+        }
+        else _workspaceScope = next;
+        _workspaceSnapshot = snapshot;
+        var editable = _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
+        MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("EditMapping", editable, editable == MappingCapabilityStatus.Editable ? "" : "Repair the authoritative mapping JSON before graphical edits."),
+            new("InspectSource", editable, editable == MappingCapabilityStatus.Editable ? "" : "Repair the mapping before inspecting input samples."),
+            new("InspectTarget", MappingCapabilityStatus.Editable, ""),
+            new("LoadSample", editable, editable == MappingCapabilityStatus.Editable ? "" : "Repair the mapping before loading a sample."),
+            new("Preview", editable, editable == MappingCapabilityStatus.Editable ? "" : "Repair the mapping before previewing."),
+            new("ReplaceSource", MappingCapabilityStatus.Editable, "")
+        ]);
+    }
+    private void RecordWorkspaceMutation()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null) return;
+        _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
+        PersistWorkspaceState();
+    }
+    private void PersistWorkspaceState()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null) return;
+        try { PublishParsedArtifacts(_workspaceScope.Identity); }
+        catch (ArgumentException exception) { _error = $"Parsed-data artifacts could not be retained: {exception.Message}"; }
+        SaveWorkspaceDraft(_workspaceScope.Identity, WorkspaceSnapshot);
+        _workspaceSnapshot = WorkspaceSnapshot;
+    }
+    private void PublishParsedArtifacts(MappingOwnerIdentity? identity)
+    {
+        if (MappingWorkspace is null || identity is null) return;
+        var artifacts = MappingWorkspace.GetArtifacts(identity.Value)
+            .Where(item => !item.Id.StartsWith("parsed-", StringComparison.Ordinal)).ToList();
+        if (_sample.Length > 0) artifacts.Add(new("parsed-source-sample", MappingArtifactKind.Example, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.SampleHint, "application/json", _sample));
+        if (_samples.Count > 0) artifacts.Add(new("parsed-source-examples", MappingArtifactKind.Example, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.SampleHint, "application/json", JsonSerializer.Serialize(_samples, Options)));
+        if (_sourceHints.Count > 0) artifacts.Add(new("parsed-source-structure", MappingArtifactKind.Structure, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.RuntimeStructure, "application/json", JsonSerializer.Serialize(_sourceHints, Options)));
+        if (_targetSample.Length > 0) artifacts.Add(new("parsed-target-sample", MappingArtifactKind.Example, MappingArtifactEnd.Target,
+            MappingArtifactProvenance.SampleHint, "application/json", _targetSample));
+        if (_expected.Length > 0) artifacts.Add(new("parsed-expected-output", MappingArtifactKind.ExpectedOutput, MappingArtifactEnd.Target,
+            MappingArtifactProvenance.SyntheticFixture, "application/json", _expected));
+        foreach (var target in _targetHintsByScope)
+            artifacts.Add(new(TargetStructureArtifactId(target.Key), MappingArtifactKind.Structure, MappingArtifactEnd.Target,
+                MappingArtifactProvenance.RuntimeStructure, "application/json", JsonSerializer.Serialize(new ParsedTargetHint(target.Key, target.Value.ToArray()), Options)));
+        MappingWorkspace.ReplaceArtifacts(identity.Value, artifacts);
+    }
+    private void SaveWorkspaceDraft(MappingOwnerIdentity? identity, string? sourceSnapshot = null)
+    {
+        if (MappingWorkspace is null || identity is null) return;
+        var state = new ParsedMapWorkspaceDraft(sourceSnapshot ?? WorkspaceSnapshot, _parsed, _samples.ToArray(), _sampleIndex,
+            _sampleMode, _sampleSource, _binary, _fileName, _sampleContentType, _previewMatches, _preview, _error, _notice,
+            _targetHintsByScope.Select(item => new ParsedTargetHint(item.Key, item.Value.ToArray())).ToArray());
+        try { MappingWorkspace.SetDraftState(identity.Value, "parsed-data-view", state); }
+        catch (ArgumentException exception)
+        {
+            _error = $"Parsed-data view state could not be retained: {exception.Message}";
+            var fallbackNotice = state.Binary is null ? state.Notice : "Raw binary sample bytes exceeded the shared draft-state bound and were not retained; use parsed sample data or reload the file.";
+            try { MappingWorkspace.SetDraftState(identity.Value, "parsed-data-view", state with { Binary = null, Preview = null, PreviewMatches = null, Notice = fallbackNotice }); }
+            catch (ArgumentException fallbackException) { _error += $" Additional state was not retained: {fallbackException.Message}"; }
+        }
+    }
+    private void RestoreWorkspaceDraft(MappingOwnerIdentity identity)
+    {
+        if (MappingWorkspace is null) return;
+        _parsed = _preview = null; _previewMatches = null; _samples = []; _sourceHints = [];
+        _sampleIndex = 0; _sampleMode = "Parsed"; _sampleSource = Settings.GetValueOrDefault("sourceId", "");
+        _binary = _fileName = _sampleContentType = null; _error = _notice = null;
+        var artifacts = MappingWorkspace.GetArtifacts(identity);
+        _sample = artifacts.FirstOrDefault(item => item.Id == "parsed-source-sample")?.Text ?? string.Empty;
+        _targetSample = artifacts.FirstOrDefault(item => item.Id == "parsed-target-sample")?.Text ?? string.Empty;
+        _expected = artifacts.FirstOrDefault(item => item.Id == "parsed-expected-output")?.Text ?? string.Empty;
+        _samples = artifacts.FirstOrDefault(item => item.Id == "parsed-source-examples") is { } samples
+            ? JsonSerializer.Deserialize<string[]>(samples.Text, Options) ?? [] : [];
+        _sourceHints = artifacts.FirstOrDefault(item => item.Id == "parsed-source-structure") is { } sourceStructure
+            ? JsonSerializer.Deserialize<string[]>(sourceStructure.Text, Options) ?? [] : [];
+        _targetHintsByScope.Clear();
+        foreach (var artifact in artifacts.Where(item => item.Id.StartsWith("parsed-target-structure-", StringComparison.Ordinal)))
+        {
+            var hint = JsonSerializer.Deserialize<ParsedTargetHint>(artifact.Text, Options);
+            if (hint is not null) _targetHintsByScope[hint.Scope] = hint.Paths;
+        }
+        if (!MappingWorkspace.TryGetDraftState<ParsedMapWorkspaceDraft>(identity, "parsed-data-view", out var draft) || draft is null) return;
+        var current = draft.SourceSnapshot == WorkspaceSnapshot;
+        _sampleMode = draft.SampleMode; _sampleSource = draft.SampleSource; _binary = draft.Binary;
+        _fileName = draft.FileName; _sampleContentType = draft.SampleContentType; _sampleIndex = draft.SampleIndex;
+        if (current)
+        {
+            _parsed = draft.Parsed; _preview = draft.Preview; _previewMatches = draft.PreviewMatches;
+            _error = draft.Error; _notice = draft.Notice;
+        }
+        else
+        {
+            _parsed = _preview = null; _previewMatches = null; _samples = []; _sourceHints = [];
+            _error = null; _notice = "Source or mapping settings changed. Discover the sample again before using previous inspection results.";
+            try { PublishParsedArtifacts(identity); }
+            catch (ArgumentException exception) { _error = $"Parsed-data artifacts could not be refreshed: {exception.Message}"; }
+        }
+        _allowTrustedPlugins = false;
+        _targetHints.Clear();
+    }
+    private IReadOnlyList<string> TargetHints => _targetHints.GetValueOrDefault(CurrentScopeOwner)
+        ?? _targetHintsByScope.GetValueOrDefault(CurrentScopePath) ?? [];
     private readonly PendingMappingInputs _localInputs = new();
     private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
     private PendingMappingInputs? _subscribedInputs;
@@ -320,7 +451,6 @@
     private IReadOnlyList<string> VisibleInputFields => ScopeInputFields();
     private List<string> CurrentOutputFields => _scopes.Count == 0 ? _map.OutputFields : _scopes[^1].OutputFields;
     private object CurrentScopeOwner => _scopes.Count == 0 ? _map : _scopes[^1];
-    private IReadOnlyList<string> TargetHints => _targetHints.GetValueOrDefault(CurrentScopeOwner) ?? [];
     private IReadOnlyList<string> VisibleOutputFields => CurrentOutputFields.Concat(TargetHints).Distinct(StringComparer.Ordinal).ToArray();
     private string ScopeLabel => "Root record" + string.Concat(_scopes.Select(template => " > " + template.TargetPath + (template.Kind == "Array" ? " [each item]" : "")));
     private static readonly string[] ConditionOperators = ["Exists", "Missing", "IsNull", "IsNotNull", "Equals", "NotEquals", "GreaterThan", "GreaterOrEqual", "LessThan", "LessOrEqual", "Contains", "StartsWith", "EndsWith"];
@@ -330,9 +460,12 @@
 
     protected override void OnParametersSet()
     {
+        var priorWorkspaceSnapshot = _workspaceSnapshot;
+        RefreshWorkspace();
+        var workspaceChanged = priorWorkspaceSnapshot is not null && priorWorkspaceSnapshot != _workspaceSnapshot;
         var snapshot = Snapshot();
         var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
-        if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
+        if (!ownerChanged && !workspaceChanged && snapshot == _currentSnapshot && _loaded is not null) return;
         _revision++;
         _operationRevision++;
         _busy = false;
@@ -343,13 +476,17 @@
         }
         if (ownerChanged)
         {
-            InvalidateSample();
             _allowTrustedPlugins = false;
-            _sample = _targetSample = _expected = "";
-            _binary = _fileName = _sampleContentType = null;
-            _sampleMode = "Parsed";
-            _sampleSource = Settings.GetValueOrDefault("sourceId", "");
-            _sampleIndex = 0;
+            if (MappingWorkspace is null)
+            {
+                InvalidateSample();
+                _sample = _targetSample = _expected = "";
+                _binary = _fileName = _sampleContentType = null;
+                _sampleMode = "Parsed";
+                _sampleSource = Settings.GetValueOrDefault("sourceId", "");
+                _sampleIndex = 0;
+                _targetHintsByScope.Clear();
+            }
         }
         _loadedOwner = Settings;
         _currentSnapshot = snapshot;
@@ -361,6 +498,7 @@
         _targetHints.Clear();
         ClearSelection();
         _preview = null;
+        _previewMatches = null;
         try
         {
             if (json.Length > 262_144) throw new JsonException("Mapping exceeds 262144 characters.");
@@ -380,6 +518,13 @@
             _preview = null;
         }
         catch (JsonException ex) { InvalidateSample(); _loadFailed = true; _error = $"Unable to load mapping: {ex.Message}"; }
+        var mappingLoadError = _loadFailed ? _error : null;
+        RefreshWorkspace();
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+        {
+            RestoreWorkspaceDraft(_workspaceScope.Identity);
+            if (mappingLoadError is not null) _error = mappingLoadError;
+        }
     }
 
     private static bool ValidPaths(List<string>? paths) => paths is not null && paths.Count <= 256 && paths.All(path => path is not null);
@@ -485,8 +630,10 @@
         RecordChange(next);
         Settings["mappingJson"] = _loaded = json;
         _currentSnapshot = next;
-        if (_selectedMapping is not null) { _selectedInput = _selectedMapping.SourcePath; _selectedOutput = _selectedMapping.TargetPath; }
         _preview = null;
+        _previewMatches = null;
+        RecordWorkspaceMutation();
+        if (_selectedMapping is not null) { _selectedInput = _selectedMapping.SourcePath; _selectedOutput = _selectedMapping.TargetPath; }
     }
     private static string Display(string path) => path.Length == 0 ? "(whole record)" : path;
     private static string PathFor(string value) => value.StartsWith('/') ? value : "/" + value.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
@@ -682,12 +829,49 @@
     private void SourceChanged(ChangeEventArgs args) { Settings["sourceId"] = args.Value?.ToString() ?? ""; _sampleSource = Settings["sourceId"]; InvalidateSample(); }
     private void FormatChanged(ChangeEventArgs args) { Settings["inputFormat"] = args.Value?.ToString() ?? "Auto"; InvalidateSample(); }
     private void SetRecordPath(string value) { if (_map.RecordPath != value) { _map.RecordPath = value; InvalidateSample(); } }
-    private void InvalidateSample() { _revision++; _parsed = _preview = null; _previewMatches = null; _samples = []; _sourceHints = []; _notice = null; }
-    private void InvalidateTargetSample() { _revision++; _targetHints.Remove(CurrentScopeOwner); }
-    private void TrustedPluginsChanged() { _revision++; _preview = null; _previewMatches = null; _error = null; }
+    private void InvalidateSample()
+    {
+        _revision++;
+        _parsed = _preview = null; _previewMatches = null; _samples = []; _sourceHints = []; _notice = null;
+        RecordWorkspaceMutation();
+    }
+    private void SetSampleInput(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        if (value.Length > MappingWorkspaceSession.MaxArtifactCharacters)
+        { _error = $"A parsed-data sample cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters."; return; }
+        _sample = value;
+        ClearBinary();
+    }
+    private void SetTargetSample(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        if (value.Length > MappingWorkspaceSession.MaxArtifactCharacters)
+        { _error = $"A target sample cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters."; return; }
+        _targetSample = value;
+        InvalidateTargetSample();
+    }
+    private void InvalidateTargetSample()
+    {
+        _revision++;
+        _targetHints.Remove(CurrentScopeOwner);
+        _targetHintsByScope.Remove(CurrentScopePath);
+        RecordWorkspaceMutation();
+    }
+    private void TrustedPluginsChanged() { _revision++; _preview = null; _previewMatches = null; _error = null; RecordWorkspaceMutation(); }
     private void ClearBinary() { _binary = _fileName = _sampleContentType = null; InvalidateSample(); }
-    private void ExpectedChanged(ChangeEventArgs args) { _expected = args.Value?.ToString() ?? string.Empty; _preview = null; _previewMatches = null; _revision++; }
-    private void SelectSample(ChangeEventArgs args) { if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count) { _revision++; _sampleIndex = index; _parsed = _samples[index]; _preview = null; } }
+    private void ExpectedChanged(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        if (value.Length > MappingWorkspaceSession.MaxArtifactCharacters)
+        { _error = $"Expected output cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters."; return; }
+        _expected = value; _preview = null; _previewMatches = null; _revision++; RecordWorkspaceMutation();
+    }
+    private void SelectSample(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var index) && index >= 0 && index < _samples.Count)
+        { _revision++; _sampleIndex = index; _parsed = _samples[index]; _preview = null; RecordWorkspaceMutation(); }
+    }
     private void RequestJsonChange(ChangeEventArgs args)
     {
         var text = args.Value?.ToString() ?? string.Empty;
@@ -750,6 +934,8 @@
         _sample = "";
         InvalidateSample();
         var revision = _revision;
+        var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "LoadSample", WorkspaceSnapshot) : null;
         try
         {
             _fileName = args.File.Name;
@@ -757,12 +943,14 @@
             await using var stream = args.File.OpenReadStream(_sampleMode == "Source" ? 10 * 1024 * 1024 : 1_000_000);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
-            if (operation != _operationRevision || revision != _revision) return;
+            if (operation != _operationRevision || revision != _revision
+                || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
             if (_sampleMode == "Source") { _binary = Convert.ToBase64String(buffer.ToArray()); _sample = ""; }
             else { _sample = new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray()).TrimStart('\uFEFF'); _binary = null; }
+            RecordWorkspaceMutation();
             await InspectAsync();
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to read mapping sample: {ex.Message}"; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) { _error = $"Unable to read mapping sample: {ex.Message}"; PersistWorkspaceState(); } }
         finally { if (operation == _operationRevision) _busy = false; }
     }
 
@@ -772,22 +960,26 @@
         _busy = true; _error = _notice = null; InvalidateSample();
         var revision = _revision;
         var signature = JsonSerializer.Serialize(new { Settings, Sources });
+        var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "InspectSource", WorkspaceSnapshot) : null;
         try
         {
             var source = _sampleMode == "Source" ? Sources.FirstOrDefault(source => source.Id == _sampleSource) : null;
             if (_sampleMode == "Source" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
             var inspection = await ApiClient.InspectParsedDataAsync(new(_sample, Format, _map.RecordPath, source?.Module,
                 source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType, _allowTrustedPlugins), default);
-            if (operation != _operationRevision || revision != _revision) return;
-            if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; return; }
+            if (operation != _operationRevision || revision != _revision
+                || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
+            if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; PersistWorkspaceState(); return; }
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined manual and discovered inputs exceed 256 paths. Remove unused fields or use a smaller sample.");
             _sourceHints = inspection.Fields.ToArray();
             _parsed = inspection.ParsedData;
             _samples = inspection.Samples ?? [inspection.ParsedData]; _sampleIndex = 0;
-            _notice = $"Discovered {inspection.Fields.Count} transient paths across {inspection.RecordCount} sample record(s). Hints and sample values are not saved with the flow.";
+            _notice = $"Discovered {inspection.Fields.Count} transient paths across {inspection.RecordCount} sample record(s). Hints and sample values are retained only in this flow draft.";
+            RecordWorkspaceMutation();
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to discover input fields: {ex.Message}"; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) { _error = $"Unable to discover input fields: {ex.Message}"; PersistWorkspaceState(); } }
         finally { if (operation == _operationRevision) _busy = false; }
     }
     private async Task InspectTargetAsync()
@@ -796,15 +988,20 @@
         _busy = true; _error = null;
         var revision = _revision;
         var sample = _targetSample;
+        var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "InspectTarget", WorkspaceSnapshot) : null;
         try
         {
             var result = await ApiClient.InspectParsedDataAsync(new(sample), default);
-            if (operation != _operationRevision || revision != _revision || sample != _targetSample) return;
+            if (operation != _operationRevision || revision != _revision || sample != _targetSample
+                || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
             var hints = result.Fields.Where(path => path.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
             if (CurrentOutputFields.Concat(hints).Distinct(StringComparer.Ordinal).Count() > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
             _targetHints[CurrentScopeOwner] = hints;
+            _targetHintsByScope[CurrentScopePath] = hints;
+            RecordWorkspaceMutation();
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision && sample == _targetSample) _error = $"Unable to discover output fields: {ex.Message}"; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision && sample == _targetSample) { _error = $"Unable to discover output fields: {ex.Message}"; PersistWorkspaceState(); } }
         finally { if (operation == _operationRevision) _busy = false; }
     }
     private async Task PreviewAsync()
@@ -814,17 +1011,21 @@
         var revision = _revision;
         var mapping = Settings.GetValueOrDefault("mappingJson", "{}");
         var sample = _parsed;
+        var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", WorkspaceSnapshot) : null;
         try
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
             var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected, _allowTrustedPlugins), default);
-            if (operation == _operationRevision && revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed)
+            if (operation == _operationRevision && revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed
+                && (workspaceTicket is null || MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) == true))
             {
                 _preview = result.OutputJson;
                 _previewMatches = result.MatchesExpected;
+                PersistWorkspaceState();
             }
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) _error = $"Unable to preview mapping: {ex.Message}"; }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) { _error = $"Unable to preview mapping: {ex.Message}"; PersistWorkspaceState(); } }
         finally { if (operation == _operationRevision) _busy = false; }
     }
 }

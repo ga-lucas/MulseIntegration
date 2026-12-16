@@ -26,6 +26,7 @@ public partial class Designer : IHandleEvent
     private string? _pendingNavigation, _allowedNavigation, _navigationAfterCreate;
     private DraftSnapshot? _allowedNavigationDraft;
     private readonly PendingMappingInputs _pendingMappingInputs = new();
+    private readonly MappingWorkspaceSession _mappingWorkspace = new();
     private long _allowedInputRevision;
     private FlowChangeSummary? _saveSummary;
     private object? _migrationJsonSource;

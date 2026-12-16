@@ -1,6 +1,8 @@
 @using System.Text.Json
 @using System.Text.Json.Serialization
+@using Mulse.Ui.Models
 
+<CascadingValue Value="_workspaceScope">
 <fieldset>
     <legend>Ordered renderer stages</legend>
     <div class="map-tabs" role="group" aria-label="Renderer pipeline mapping views">
@@ -75,9 +77,25 @@
         }
     </div>
 </fieldset>
+</CascadingValue>
 
 @code {
     [Parameter] public string Value { get; set; } = "[]";
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private string WorkspaceSnapshot => Value;
+    private void RefreshWorkspace()
+    {
+        if (Workspace is null) return;
+        _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Owner ?? this, "renderer-pipeline", WorkspaceSnapshot);
+        var stages = _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
+        Workspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("EditStages", stages, stages == MappingCapabilityStatus.Editable ? "" : "Repair the authoritative stages JSON before graphical edits."),
+            new("Preview", stages, stages == MappingCapabilityStatus.Editable ? "" : "Repair the stages JSON before previewing.")
+        ]);
+    }
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
@@ -116,6 +134,7 @@
             catch (JsonException exception) { _loadFailed = true; _error = "Unable to edit stages: " + exception.Message + " Original JSON is preserved; repair it below."; }
         }
         if (!_loadFailed) Validate();
+        RefreshWorkspace();
     }
     private static bool Excluded(string module) => module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase) || module.Equals("render-dispatch", StringComparison.OrdinalIgnoreCase);
     private void Validate()
@@ -133,6 +152,8 @@
         CancelRemoval();
         Value = _loaded = value; Validate();
         if (Value.Length > 262144) _error = "Stages exceed 262144 characters; reduce the definition before execution.";
+        if (Workspace is not null && _workspaceScope is not null)
+            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         await ValueChanged.InvokeAsync(Value);
     }
     private async Task RestoreAsync(string value)

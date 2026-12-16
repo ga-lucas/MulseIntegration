@@ -1,7 +1,9 @@
 @using System.Text.Json
+@using Mulse.Ui.Models
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
+<CascadingValue Value="_workspaceScope">
 <section class="xslt-visual-proposal" aria-busy="@(_busy ? "true" : "false")">
     @if (Tabbed)
     {
@@ -136,8 +138,8 @@
         </ul>
         <details><summary>Original XSLT</summary><pre tabindex="0" role="region" aria-label="Original XSLT source">@_original</pre></details>
         <details open><summary>Proposed XSLT (not applied)</summary><pre tabindex="0" role="region" aria-label="Proposed XSLT source">@_proposed</pre></details>
-        <label class="field-label">Shared synthetic XML input (not saved; retained per map during this editor session)
-            <textarea class="sample-textarea" spellcheck="false" aria-label="XSLT proposal comparison input" value="@_sample" @oninput="e => { _sample = e.Value?.ToString() ?? string.Empty; ClearComparison(); }"></textarea>
+        <label class="field-label">Shared synthetic XML input (not saved; retained per map in this flow draft)
+            <textarea class="sample-textarea" spellcheck="false" aria-label="XSLT proposal comparison input" value="@_sample" @oninput="SetSample"></textarea>
         </label>
         <button type="button" class="secondary-button" disabled="@_busy" @onclick="CompareAsync">Compare original and proposed output</button>
         @if (_before is not null && _after is not null)
@@ -163,9 +165,43 @@
     }
     </div>
 </section>
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private MappingOwnerIdentity? _workspaceIdentity;
+    private MappingOperationTicket? _workspaceTicket;
+    private void RefreshWorkspace()
+    {
+        if (MappingWorkspace is null) return;
+        var previousIdentity = _workspaceIdentity;
+        var nextScope = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Settings, "inline-xslt-map", Snapshot());
+        if (previousIdentity != nextScope.Identity)
+        {
+            if (previousIdentity is { } previous) SaveSampleArtifact(previous);
+            _sample = MappingWorkspace.GetArtifacts(nextScope.Identity)
+                .FirstOrDefault(item => item.Id == "xslt-visual-input" && item.Kind == MappingArtifactKind.InputFixture)?.Text ?? string.Empty;
+            _workspaceIdentity = nextScope.Identity;
+            _workspaceTicket = null;
+        }
+        _workspaceScope = nextScope;
+        var inline = !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"));
+        var supported = _analysis?.Classification == "FullySupported";
+        var status = supported ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly;
+        var canApply = _proposed is not null && _before is not null && _after is not null && _approved && _proposed != _original;
+        MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("Analyze", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be analyzed; paths and references are not resolved."),
+            new("EditFields", status, supported ? "" : "The stylesheet is outside the supported visual subset and remains source-only."),
+            new("BuildProposal", status, supported ? "" : "Analyze a fully supported stylesheet before proposing field edits."),
+            new("StructuralEdit", MappingCapabilityStatus.SourceOnly, "Structural XSLT operations are not implemented or proven."),
+            new("Preview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be previewed."),
+            new("Apply", canApply ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, canApply ? "" : "Build, compare and review a changed proposal before applying.")
+        ]);
+    }
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool Tabbed { get; set; }
@@ -178,7 +214,36 @@
     private async Task SetSettingAsync(string key, string value)
     {
         Settings[key] = value;
+        RecordWorkspaceMutation();
         await Changed.InvokeAsync();
+    }
+    private void RecordWorkspaceMutation()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null) return;
+        _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, Snapshot());
+        RefreshWorkspace();
+    }
+    private void SaveSampleArtifact(MappingOwnerIdentity identity)
+    {
+        if (MappingWorkspace is null) return;
+        var artifacts = MappingWorkspace.GetArtifacts(identity).Where(item => item.Id != "xslt-visual-input").ToList();
+        if (_sample.Length > 0) artifacts.Add(new("xslt-visual-input", MappingArtifactKind.InputFixture, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.SyntheticFixture, "application/xml", _sample));
+        try { MappingWorkspace.ReplaceArtifacts(identity, artifacts); }
+        catch (ArgumentException exception) { _error = $"Synthetic XSLT input could not be retained: {exception.Message}"; }
+    }
+    private void SetSample(ChangeEventArgs args)
+    {
+        var sample = args.Value?.ToString() ?? string.Empty;
+        if (sample.Length > MappingWorkspaceSession.MaxArtifactCharacters)
+        {
+            _error = $"The synthetic XSLT comparison input cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters.";
+            return;
+        }
+        _sample = sample;
+        ClearComparison();
+        RecordWorkspaceMutation();
+        if (_workspaceScope is not null) SaveSampleArtifact(_workspaceScope.Identity);
     }
     private readonly PendingMappingInputs _localInputs = new();
     private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
@@ -212,6 +277,7 @@
                     _values[field.Id] = field.Value;
                     _proposed = null;
                     ClearComparison();
+                    RecordWorkspaceMutation();
                     _fieldHistory.Reinitialize(JsonSerializer.Serialize(_values));
                 }
         }
@@ -219,11 +285,12 @@
     }
     protected override void OnParametersSet()
     {
+        RefreshWorkspace();
         if (ReferenceEquals(_ownerSettings, Settings) && _snapshot == Snapshot()) return;
         if (!ReferenceEquals(_ownerSettings, Settings))
         {
             if (_ownerSettings is not null) _ownerSamples[_ownerSettings] = _sample;
-            _sample = _ownerSamples.GetValueOrDefault(Settings, "");
+            if (MappingWorkspace is null) _sample = _ownerSamples.GetValueOrDefault(Settings, "");
         }
         _ownerSettings = Settings;
         _snapshot = Snapshot();
@@ -231,6 +298,7 @@
         _autoPending = true;
         _undo = _undoSnapshot = null;
         _status = null;
+        RefreshWorkspace();
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -265,6 +333,7 @@
         _proposed = null;
         _status = null;
         ClearComparison();
+        RecordWorkspaceMutation();
         if (value == field.Value) Inputs.Remove(key);
         else Inputs.Set(key, $"XSLT visual field at line {field.Line}: {field.Label}", value);
     }
@@ -283,9 +352,21 @@
             if (_values.GetValueOrDefault(field.Id, field.Value) != restored[field.Id]) SetFieldValue(field, restored[field.Id]);
         _status = "Restored visual field draft. Build and compare a new proposal before applying; saved XSLT is unchanged.";
     }
-    private bool Current(int revision, string snapshot) => revision == _revision && ReferenceEquals(_ownerSettings, Settings) && snapshot == Snapshot();
+    private bool Current(int revision, string snapshot) => revision == _revision && ReferenceEquals(_ownerSettings, Settings) && snapshot == Snapshot()
+        && (_workspaceTicket is null || MappingWorkspace?.IsCurrent(_workspaceTicket, snapshot) == true);
     private async Task AnalyzeAsync()
     {
+        if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
+        {
+            _error = "Visual proposals do not read Service paths. Use a separate inline map copy; the saved path is unchanged.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")))
+        {
+            _error = "Provide inline XSLT before analyzing a visual proposal.";
+            return;
+        }
+        RefreshWorkspace();
         if (HasVisualEdits)
         {
             _error = "Analyze is blocked to protect unapplied visual edits. Build and review the proposal, revert the edited fields, or discard their unapplied text first.";
@@ -296,11 +377,11 @@
         _original = Settings.GetValueOrDefault("xsltText", "");
         var snapshot = Snapshot();
         var revision = _revision;
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Analyze", snapshot);
         _busy = true;
         try
         {
-            if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
-                throw new InvalidOperationException("Visual proposals do not read Service paths. Use a separate inline map copy; the saved path is unchanged.");
             var result = await ApiClient.AnalyzeXsltVisualProposalAsync(new(_original), _lifetime.Token);
             if (Current(revision, snapshot))
             {
@@ -312,6 +393,7 @@
                     fields.Add(field);
                 }
                 _fieldHistory.Reinitialize(JsonSerializer.Serialize(_values));
+                RefreshWorkspace();
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -324,6 +406,8 @@
         ClearComparison();
         var snapshot = Snapshot();
         var revision = _revision;
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "BuildProposal", snapshot);
         _busy = true;
         try
         {
@@ -336,6 +420,7 @@
                 _proposed = result.ProposedXslt;
                 _changedFields = edits.Length;
                 if (Tabbed && _proposed is not null) _view = MapView.Test;
+                RefreshWorkspace();
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -347,6 +432,8 @@
         ClearComparison();
         var revision = _revision;
         var snapshot = Snapshot();
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", snapshot);
         _busy = true;
         try
         {
@@ -357,7 +444,7 @@
             var before = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", beforeSettings, sample), _lifetime.Token);
             if (!Current(revision, snapshot)) return;
             var after = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xslt-render", afterSettings, sample), _lifetime.Token);
-            if (Current(revision, snapshot)) { _before = before.OutputXml; _after = after.OutputXml; }
+            if (Current(revision, snapshot)) { _before = before.OutputXml; _after = after.OutputXml; RefreshWorkspace(); }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) { if (Current(revision, snapshot)) _error = "Unable to compare; proposal cannot be applied: " + exception.Message; }
@@ -365,15 +452,27 @@
     }
     private async Task ApplyAsync()
     {
+        RefreshWorkspace();
         if (_busy || !_approved || _before is null || _after is null || _proposed is null || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
         { _error = "The map or review changed. Analyze, compare and confirm the current proposal before applying."; return; }
         if (_proposed == _original)
         { _error = "The proposed XSLT is identical to the original; edit a field and build a new proposal first."; return; }
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+        {
+            var capability = MappingWorkspace.GetCapability(_workspaceScope.Identity, "Apply");
+            if (capability.Status != MappingCapabilityStatus.Editable)
+            { _error = capability.Reason; return; }
+            _workspaceTicket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Apply", Snapshot());
+            if (!MappingWorkspace.IsCurrent(_workspaceTicket, Snapshot()))
+            { _error = "The owner changed before apply; review the proposal again."; return; }
+        }
         _undo = _original;
         Settings["xsltText"] = _proposed;
+        RecordWorkspaceMutation();
         foreach (var key in _inputKeys.Values) Inputs.Remove(key);
         _snapshot = _undoSnapshot = Snapshot();
         Reset();
+        RefreshWorkspace();
         _autoPending = true;
         _status = "Applied to this editor draft only; save the flow to persist. Renderer, parameters and other settings are unchanged.";
         await Changed.InvokeAsync();
@@ -387,9 +486,11 @@
             return;
         }
         Settings["xsltText"] = _undo;
+        RecordWorkspaceMutation();
         _snapshot = Snapshot();
         _undo = _undoSnapshot = null;
         Reset();
+        RefreshWorkspace();
         _autoPending = true;
         _status = "Restored the original stylesheet in this draft; save the flow to persist.";
         await Changed.InvokeAsync();

@@ -514,6 +514,7 @@ public partial class Designer : IAsyncDisposable
 
     private void ResetGraph()
     {
+        _mappingWorkspace.BeginDraft(!string.IsNullOrWhiteSpace(FlowId) ? FlowId! : !string.IsNullOrWhiteSpace(_flowId) ? _flowId : "new-flow");
         _showRouteDecision = false;
         _routingMode = "AllMatches";
         _unmatchedPolicy = "Skip";
@@ -562,6 +563,7 @@ public partial class Designer : IAsyncDisposable
 
     private void BuildFromFlow(FlowViewModel flow)
     {
+        _mappingWorkspace.BeginDraft(flow.Id);
         _showRouteDecision = false;
         _routingMode = flow.Routing?.Mode ?? "AllMatches";
         _unmatchedPolicy = flow.Routing?.Unmatched ?? "Skip";
@@ -1231,6 +1233,7 @@ public partial class Designer : IAsyncDisposable
         public string? MappingsSource { get; set; }
         public string? Error { get; set; }
         public string? Notice { get; set; }
+        public MappingOwnerScope? WorkspaceScope { get; set; }
     }
 
     private sealed class JoinKeyRow

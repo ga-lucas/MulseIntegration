@@ -425,9 +425,15 @@ public sealed class FlowWorkspaceRenderingTests
             settings["mappingJson"] = "[]";
             settings["unrelated"] = "keep";
             settings[key] = invalidJson;
-            void Invoke(string name, params object?[] args) => typeof(Designer).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(designer, args);
+            object? Invoke(string name, params object?[] args) => typeof(Designer).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(designer, args);
             Invoke("SelectNode", join);
             await designer.OnViewChanged(0, 0, 1600, 800);
+            var editorState = Invoke("EnsureJoinEditor", join)!;
+            var workspace = typeof(Designer).GetField("_mappingWorkspace", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!;
+            var workspaceScope = (MappingOwnerScope)editorState.GetType().GetProperty("WorkspaceScope")!.GetValue(editorState)!;
+            var editCapability = (MappingOperationCapability)workspace.GetType().GetMethod("GetCapability")!.Invoke(workspace, [workspaceScope.Identity, "EditMapping"])!;
+            Assert.Equal(MappingCapabilityStatus.SourceOnly, editCapability.Status);
+            Assert.False(string.IsNullOrWhiteSpace(editCapability.Reason));
             var html = WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.Contains("Join keys and field mappings are read-only", html);
             Assert.Matches("<fieldset[^>]*\\bdisabled\\b[^>]*>\\s*<legend[^>]*>Join keys and field mappings</legend>", html);
@@ -440,7 +446,12 @@ public sealed class FlowWorkspaceRenderingTests
             settings[key] = "[]";
             await designer.OnViewChanged(0, 0, 1600, 800);
             Assert.DoesNotContain("Join keys and field mappings are read-only", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            editorState = Invoke("EnsureJoinEditor", join)!;
+            workspaceScope = (MappingOwnerScope)editorState.GetType().GetProperty("WorkspaceScope")!.GetValue(editorState)!;
+            var revision = workspaceScope.Revision;
             Invoke("AddJoinKey", join);
+            var updatedScope = (MappingOwnerScope)editorState.GetType().GetProperty("WorkspaceScope")!.GetValue(editorState)!;
+            Assert.True(updatedScope.Revision > revision);
             Assert.Contains("leftPath", settings["joinKeysJson"]);
         });
     }

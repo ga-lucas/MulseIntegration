@@ -1140,7 +1140,11 @@
                         </details>
                     </div>
                     <div hidden="@(_joinView != JoinMappingView.Test)" aria-label="Join mapping test view">
-                        <JoinMappingPreview Settings="node.Settings" LeftSourceId="leftValue" RightSourceId="rightValue" />
+                        <CascadingValue Value="_mappingWorkspace" IsFixed="true">
+                            <CascadingValue Value="joinEditor.WorkspaceScope">
+                                <JoinMappingPreview Settings="node.Settings" LeftSourceId="leftValue" RightSourceId="rightValue" />
+                            </CascadingValue>
+                        </CascadingValue>
                     </div>
                 }
                 else if (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render")
@@ -1397,6 +1401,7 @@
         </FloatingPanel>
     }
         </div>
+        <CascadingValue Value="_mappingWorkspace" IsFixed="true">
         <section id="mapping-workspace" class="mapping-workspace" role="tabpanel" aria-labelledby="mapping-workspace-tab" hidden="@(!_showMappingDesigner)">
             @if (_mappingDesignerOpened)
             {
@@ -1479,6 +1484,7 @@
                 }
             }
         </section>
+        </CascadingValue>
         <section id="augment-workspace" class="augment-workspace" role="tabpanel" aria-labelledby="augment-workspace-tab" hidden="@(!_showAugmentDesigner)">
             @if (_augmentDesignerOpened)
             {

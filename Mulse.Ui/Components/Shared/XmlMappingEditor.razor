@@ -1,3 +1,5 @@
+@using System.Security.Cryptography
+@using System.Text
 @using System.Text.Json
 @using System.Text.Json.Serialization
 @using Mulse.Ui.Models
@@ -5,6 +7,7 @@
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
+<CascadingValue Value="_workspaceScope">
 <section aria-label="XML mapping editor">
     <HelpTooltip Label="XML mapping">Saved with this render node when you save the flow. Scalar XML fields, constants, missing-source conditions/defaults, ordered string operations, repeating records (for-each scopes) and optional persisted XSD validation; no scripts. Unprefixed names mean no namespace.</HelpTooltip>
     <div class="inline-row" role="group" aria-label="XML map edit history">
@@ -232,6 +235,7 @@
     </div>
     }
 </section>
+</CascadingValue>
 
 @code {
     [Parameter] public string Value { get; set; } = string.Empty;
@@ -240,6 +244,78 @@
     [Parameter] public bool ExternalView { get; set; }
     [Parameter] public XmlMapView View { get; set; }
     [Parameter] public object? Owner { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private sealed record XmlEditorSelection(string Kind, int Index, string TargetPath);
+    private sealed record XmlEditorViewState(string SourceSnapshot, XmlEditorSelection? Selection, string? Error);
+    private string WorkspaceViewSnapshot => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Value)));
+    private void RefreshWorkspace()
+    {
+        if (MappingWorkspace is null) return;
+        _workspaceScope = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Owner ?? this, "native-xml-map", Value);
+        var editStatus = _map is null && !string.IsNullOrWhiteSpace(Value) ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
+        var previewStatus = _map is null ? MappingCapabilityStatus.Unavailable : MappingCapabilityStatus.Editable;
+        MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("EditMapping", editStatus, editStatus == MappingCapabilityStatus.Editable ? "" : "Repair the source JSON before graphical edits."),
+            new("ReplaceSource", MappingCapabilityStatus.Editable, ""),
+            new("Preview", previewStatus, previewStatus == MappingCapabilityStatus.Editable ? "" : "A valid native XML mapping is required for preview.")
+        ]);
+    }
+    private void PublishAttachedSchemas()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null) return;
+        var retained = MappingWorkspace.GetArtifacts(_workspaceScope.Identity)
+            .Where(item => !item.Id.StartsWith("xml-attached-", StringComparison.Ordinal)).ToList();
+        if (_map is not null)
+        {
+            for (var index = 0; index < _map.SourceSchemas.Count; index++)
+                retained.Add(new($"xml-attached-source-{index + 1}", MappingArtifactKind.Schema, MappingArtifactEnd.Source,
+                    MappingArtifactProvenance.AttachedContract, "application/xml", _map.SourceSchemas[index], IsTransient: false));
+            for (var index = 0; index < _map.TargetSchemas.Count; index++)
+                retained.Add(new($"xml-attached-target-{index + 1}", MappingArtifactKind.Schema, MappingArtifactEnd.Target,
+                    MappingArtifactProvenance.AttachedContract, "application/xml", _map.TargetSchemas[index], IsTransient: false));
+        }
+        try { MappingWorkspace.ReplaceArtifacts(_workspaceScope.Identity, retained); }
+        catch (ArgumentException exception) { _error = $"Attached XML schema provenance could not be retained: {exception.Message}"; }
+    }
+    private XmlEditorSelection? CurrentWorkspaceSelection()
+    {
+        if (_map is null) return null;
+        if (_selectedField is not null) return new("field", _map.Fields.IndexOf(_selectedField), _selectedField.TargetPath);
+        if (_selectedRepeat is not null) return new("repeat", _map.Repeats.IndexOf(_selectedRepeat), _selectedRepeat.TargetPath);
+        if (_selectedRecordCondition is not null) return new("condition", _map.RecordConditions.IndexOf(_selectedRecordCondition), _selectedRecordCondition.TargetPath);
+        return null;
+    }
+    private void SaveWorkspaceSelection()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null) return;
+        try
+        {
+            MappingWorkspace.SetDraftState(_workspaceScope.Identity, "xml-editor-view",
+                new XmlEditorViewState(WorkspaceViewSnapshot, CurrentWorkspaceSelection(), _error));
+        }
+        catch (ArgumentException exception) { _error = $"XML editor view state could not be retained: {exception.Message}"; }
+    }
+    private void RestoreWorkspaceSelection()
+    {
+        if (MappingWorkspace is null || _workspaceScope is null
+            || !MappingWorkspace.TryGetDraftState<XmlEditorViewState>(_workspaceScope.Identity, "xml-editor-view", out var state)
+            || state is null || state.SourceSnapshot != WorkspaceViewSnapshot || _map is null) return;
+        _error = state.Error;
+        var selection = state.Selection;
+        if (selection is null) return;
+        switch (selection.Kind)
+        {
+            case "field" when selection.Index >= 0 && selection.Index < _map.Fields.Count
+                && _map.Fields[selection.Index].TargetPath == selection.TargetPath: SelectField(_map.Fields[selection.Index]); break;
+            case "repeat" when selection.Index >= 0 && selection.Index < _map.Repeats.Count
+                && _map.Repeats[selection.Index].TargetPath == selection.TargetPath: SelectRepeat(_map.Repeats[selection.Index]); break;
+            case "condition" when selection.Index >= 0 && selection.Index < _map.RecordConditions.Count
+                && _map.RecordConditions[selection.Index].TargetPath == selection.TargetPath: SelectRecordCondition(_map.RecordConditions[selection.Index]); break;
+        }
+    }
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
     private XmlMapView _view;
     private XmlMapView CurrentView => ExternalView ? View : _view;
@@ -306,6 +382,7 @@
         _selectedField = field;
         _showFieldSettings = true;
         _fieldEditorRevision++;
+        SaveWorkspaceSelection();
     }
     private void ShowRepeats() { CancelChange(); _selectedRepeat = null; _showRepeats = true; _repeatEditorRevision++; }
     private void SelectRepeat(XmlRepeatMappingViewModel repeat)
@@ -313,6 +390,7 @@
         if (_map is null || !_map.Repeats.Contains(repeat)) return;
         CancelChange();
         _selectedRepeat = repeat; _showRepeats = true; _repeatEditorRevision++;
+        SaveWorkspaceSelection();
     }
     private void ShowRecordConditions() { CancelChange(); _selectedRecordCondition = null; _showRecordConditions = true; _recordEditorRevision++; }
     private void SelectRecordCondition(XmlRecordConditionViewModel record)
@@ -320,6 +398,7 @@
         if (_map is null || !_map.RecordConditions.Contains(record)) return;
         CancelChange();
         _selectedRecordCondition = record; _showRecordConditions = true; _recordEditorRevision++;
+        SaveWorkspaceSelection();
     }
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
@@ -329,6 +408,7 @@
 
     protected override void OnParametersSet()
     {
+        RefreshWorkspace();
         var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner);
         if (!ownerChanged && _loadedValue == Value) return;
         if (!_restoring)
@@ -350,7 +430,7 @@
         _preview = null;
         _error = null;
         _revision++;
-        if (string.IsNullOrWhiteSpace(Value)) { _map = null; return; }
+        if (string.IsNullOrWhiteSpace(Value)) { _map = null; RefreshWorkspace(); PublishAttachedSchemas(); RestoreWorkspaceSelection(); return; }
         try
         {
             _map = JsonSerializer.Deserialize<XmlMappingViewModel>(Value, Options);
@@ -375,6 +455,9 @@
             _map = null;
             _error = $"Unable to edit XML mapping: {exception.Message} Correct the JSON; the original definition is preserved.";
         }
+        RefreshWorkspace();
+        PublishAttachedSchemas();
+        RestoreWorkspaceSelection();
     }
 
     private static void PushHistory(List<string> history, string value)
@@ -399,6 +482,10 @@
         var value = JsonSerializer.Serialize(_map, Options);
         RecordChange(value);
         Value = _loadedValue = value;
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+            _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, Value);
+        PublishAttachedSchemas();
+        SaveWorkspaceSelection();
         await ValueChanged.InvokeAsync(Value);
     }
 
@@ -1204,15 +1291,18 @@
         _preview = null;
         _error = null;
         var revision = _revision;
+        var value = Value;
+        var ticket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", value) : null;
         try
         {
-            var result = await ApiClient.PreviewXmlMappingAsync(new(Value, _sample), CancellationToken.None);
-            if (revision == _revision) _preview = result;
+            var result = await ApiClient.PreviewXmlMappingAsync(new(value, _sample), CancellationToken.None);
+            if (revision == _revision && value == Value && (ticket is null || MappingWorkspace?.IsCurrent(ticket, Value) == true)) _preview = result;
         }
         catch (Exception exception)
         {
-            if (revision == _revision) _error = $"Unable to preview XML mapping: {exception.Message}";
+            if (revision == _revision && value == Value && (ticket is null || MappingWorkspace?.IsCurrent(ticket, Value) == true)) _error = $"Unable to preview XML mapping: {exception.Message}";
         }
-        finally { _busy = false; }
+        finally { if (revision == _revision) _busy = false; }
     }
 }

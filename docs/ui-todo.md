@@ -125,6 +125,7 @@ The [mapping round-trip roadmap](mapping-round-trip-todo.md) is the centralized,
 - [x] Share a presentation-only source-tree / connection / target-tree surface across parsed-data, native XML and the supported inline XSLT subset. Provide path search, branch collapse, independent bounded tree pages and connection selection without modifying the map.
 - [x] Support parsed-data field links, constants and nested object/repeat templates, and supported native XML schema/sample-based links, first-repeat review and source replacement. Keep each existing runtime and its validation, draft, undo and review behavior.
 - [x] Project supported XSLT fields, controls and namespace-aware paths onto the shared surface. Preserve exact field identity and source-authoritative review/compare/apply; unsupported XSLT remains read-only, without partial conversion.
+- [x] Register join keys/mappings and their synthetic preview under nested draft-scoped owners; catalog bounded transient fixtures and reject stale preview completion without changing native join settings.
 
 #### Graphical workspace and editing
 

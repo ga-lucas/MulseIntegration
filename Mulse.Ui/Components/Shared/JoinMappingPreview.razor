@@ -5,7 +5,7 @@
 @implements IDisposable
 
 <section aria-label="Synthetic join mapping test">
-    <p class="field-hint">The preview orchestrator runs only the configured join backend against transient JSON fixtures, not flow fetches, parse nodes, other augments, renderers, deliveries or schedules. Fixtures and mapping settings are not saved. Fixtures are retained per settings owner during this editor session; plugin approval is reset on owner or settings changes.</p>
+    <p class="field-hint">The preview orchestrator runs only the configured join backend against transient JSON fixtures, not flow fetches, parse nodes, other augments, renderers, deliveries or schedules. Fixtures and mapping settings are not saved. Fixtures are retained in this flow draft for the exact join owner; plugin approval is reset on owner or settings changes.</p>
     @if (UsesTransformPlugins)
     {
         <p class="warning-panel">This join mapping includes trusted transform code. It is not sandboxed during preview and may perform arbitrary I/O.</p>
@@ -17,7 +17,7 @@
     @if (LeftSourceId is "" or "*")
     {
         <label class="field-label">Left fixture source ID
-            <input class="mapping-input" aria-label="Join left fixture source ID" value="@_leftFixtureSourceId" @oninput="e => SetInput(ref _leftFixtureSourceId, e)" />
+            <input class="mapping-input" aria-label="Join left fixture source ID" value="@_leftFixtureSourceId" @oninput="SetLeftFixtureSourceId" />
         </label>
         <p class="field-hint">The left input selects the working document. Supply the source ID for these fixture rows; this represents, but does not execute, the preceding flow.</p>
     }
@@ -59,6 +59,8 @@
 
 @code {
     private const string Backend = "multi-source-join-map-augment";
+    private const string DraftStateKey = "join-preview";
+    private const int MaxFixtureSourceIdCharacters = 256;
     // Values match the runtime WorkflowFieldSourceKind enum; the UI has no module assembly reference.
     private enum JoinSourceKind { Left, Right, Literal, Transform }
     private readonly CancellationTokenSource _lifetime = new();
@@ -71,30 +73,75 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public string LeftSourceId { get; set; } = "";
     [Parameter] public string RightSourceId { get; set; } = "";
+    [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private string? _workspaceSnapshot;
     private string? _settingsSignature;
     private Dictionary<string, string>? _ownerSettings;
     private readonly Dictionary<Dictionary<string, string>, Fixture> _ownerFixtures = new(ReferenceEqualityComparer.Instance);
     private sealed record Fixture(string Left, string Right, string LeftSourceId, string Expected);
+    private sealed record WorkspaceDraft(string LeftFixtureSourceId);
+
+    private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
+
+    private void RefreshWorkspace()
+    {
+        if (MappingWorkspace is null || ParentOwnerScope is null) return;
+        var snapshot = WorkspaceSnapshot;
+        var next = MappingWorkspace.GetOwner(ParentOwnerScope, Settings, "join-preview", snapshot);
+        if (_workspaceScope?.Identity != next.Identity)
+        {
+            PersistWorkspaceDraft(_workspaceScope?.Identity);
+            _workspaceScope = next;
+            RestoreWorkspaceDraft(next.Identity);
+        }
+        else _workspaceScope = next;
+        _workspaceSnapshot = snapshot;
+        MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
+        [
+            new("Preview", MappingCapabilityStatus.Editable, "")
+        ]);
+    }
 
     protected override void OnParametersSet()
     {
-        var signature = JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
+        RefreshWorkspace();
+        var signature = WorkspaceSnapshot;
         var ownerChanged = !ReferenceEquals(_ownerSettings, Settings);
         if (!ownerChanged && _settingsSignature == signature) return;
         if (ownerChanged)
         {
-            if (_ownerSettings is not null)
+            if (MappingWorkspace is null && _ownerSettings is not null)
                 _ownerFixtures[_ownerSettings] = new(_leftSample, _rightSample, _leftFixtureSourceId, _expected);
-            var fixture = _ownerFixtures.GetValueOrDefault(Settings);
-            _leftSample = fixture?.Left ?? "";
-            _rightSample = fixture?.Right ?? "";
-            _leftFixtureSourceId = fixture?.LeftSourceId ?? "";
-            _expected = fixture?.Expected ?? "";
+            if (MappingWorkspace is null)
+            {
+                var fixture = _ownerFixtures.GetValueOrDefault(Settings);
+                RestoreFixture(fixture);
+            }
             _ownerSettings = Settings;
         }
         _settingsSignature = signature;
         _allowTrustedPlugins = false;
         Invalidate();
+    }
+
+    private void RestoreFixture(Fixture? fixture)
+    {
+        _leftSample = fixture?.Left ?? "";
+        _rightSample = fixture?.Right ?? "";
+        _leftFixtureSourceId = fixture?.LeftSourceId ?? "";
+        _expected = fixture?.Expected ?? "";
+    }
+
+    private void RestoreWorkspaceDraft(MappingOwnerIdentity identity)
+    {
+        var artifacts = MappingWorkspace!.GetArtifacts(identity);
+        _leftSample = artifacts.FirstOrDefault(item => item.Id == "join-left-input")?.Text ?? "";
+        _rightSample = artifacts.FirstOrDefault(item => item.Id == "join-right-input")?.Text ?? "";
+        _expected = artifacts.FirstOrDefault(item => item.Id == "join-expected-output")?.Text ?? "";
+        _leftFixtureSourceId = MappingWorkspace.TryGetDraftState<WorkspaceDraft>(identity, DraftStateKey, out var draft)
+            ? draft?.LeftFixtureSourceId ?? "" : "";
     }
 
     private bool UsesTransformPlugins
@@ -122,15 +169,71 @@
         _ => false
     };
 
-    private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? string.Empty; Invalidate(); }
-    private void Invalidate() { _revision++; _preview = null; _error = null; _busy = false; }
+    private void SetInput(ref string field, ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        var total = _leftSample.Length + _rightSample.Length + _expected.Length - field.Length + value.Length;
+        if (value.Length > MappingWorkspaceSession.MaxArtifactCharacters || total > MappingWorkspaceSession.MaxArtifactCharactersPerOwner)
+        {
+            _error = $"Synthetic join fixtures are limited to {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters each and {MappingWorkspaceSession.MaxArtifactCharactersPerOwner:N0} characters combined.";
+            return;
+        }
+        field = value;
+        Invalidate();
+    }
+
+    private void SetLeftFixtureSourceId(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? string.Empty;
+        if (value.Length > MaxFixtureSourceIdCharacters)
+        {
+            _error = $"The left fixture source ID cannot exceed {MaxFixtureSourceIdCharacters} characters.";
+            return;
+        }
+        _leftFixtureSourceId = value;
+        Invalidate();
+    }
+
+    private void Invalidate()
+    {
+        _revision++;
+        _preview = null;
+        _error = null;
+        _busy = false;
+        PersistWorkspaceDraft(_workspaceScope?.Identity, recordMutation: true);
+    }
+
+    private void PersistWorkspaceDraft(MappingOwnerIdentity? identity, bool recordMutation = false)
+    {
+        if (MappingWorkspace is null || identity is null) return;
+        if (recordMutation) _workspaceScope = MappingWorkspace.RecordMutation(identity.Value, _workspaceSnapshot);
+        var artifacts = MappingWorkspace.GetArtifacts(identity.Value)
+            .Where(item => item.Id is not ("join-left-input" or "join-right-input" or "join-expected-output")).ToList();
+        if (_leftSample.Length > 0) artifacts.Add(new("join-left-input", MappingArtifactKind.InputFixture, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.SyntheticFixture, "application/json", _leftSample));
+        if (_rightSample.Length > 0) artifacts.Add(new("join-right-input", MappingArtifactKind.InputFixture, MappingArtifactEnd.Source,
+            MappingArtifactProvenance.SyntheticFixture, "application/json", _rightSample));
+        if (_expected.Length > 0) artifacts.Add(new("join-expected-output", MappingArtifactKind.ExpectedOutput, MappingArtifactEnd.Target,
+            MappingArtifactProvenance.SyntheticFixture, "application/json", _expected));
+        try
+        {
+            MappingWorkspace.ReplaceArtifacts(identity.Value, artifacts);
+            MappingWorkspace.SetDraftState(identity.Value, DraftStateKey, new WorkspaceDraft(_leftFixtureSourceId));
+        }
+        catch (ArgumentException exception)
+        {
+            _error = $"Synthetic join fixtures could not be retained: {exception.Message}";
+        }
+    }
 
     private async Task PreviewAsync()
     {
         Invalidate();
         var revision = _revision;
         var settings = new Dictionary<string, string>(Settings, StringComparer.OrdinalIgnoreCase);
-        var signature = JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
+        var signature = WorkspaceSnapshot;
+        var ticket = MappingWorkspace is not null && _workspaceScope is not null
+            ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", signature) : null;
         _busy = true;
         try
         {
@@ -146,16 +249,19 @@
                 new("right.json", _rightSample, "application/json", new(StringComparer.OrdinalIgnoreCase) { ["sourceId"] = RightSourceId })
             ], expected, _allowTrustedPlugins);
             var result = await ApiClient.PreviewMappingRuntimeAsync(request, _lifetime.Token);
-            if (revision == _revision && signature == JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId })) _preview = result;
+            if (IsCurrent(revision, signature, ticket)) _preview = result;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            if (revision == _revision && signature == JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId }))
-                _error = "Unable to preview join: " + exception.Message;
+            if (IsCurrent(revision, signature, ticket)) _error = "Unable to preview join: " + exception.Message;
         }
         finally { if (revision == _revision) _busy = false; }
     }
+
+    private bool IsCurrent(int revision, string signature, MappingOperationTicket? ticket)
+        => revision == _revision && signature == WorkspaceSnapshot
+            && (ticket is null || MappingWorkspace?.IsCurrent(ticket, signature) == true);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     public void Dispose()

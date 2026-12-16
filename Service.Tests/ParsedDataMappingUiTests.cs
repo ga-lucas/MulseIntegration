@@ -486,6 +486,60 @@ public sealed class ParsedDataMappingUiTests
     }
 
     [Fact]
+    public async Task ParsedWorkspace_RestoresScopedArtifactsAndInvalidatesSourceChanges()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var first = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var second = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(first, new MulseApiClient(http));
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("orders");
+        Property(editor, "MappingWorkspace").SetValue(editor, workspace);
+        Property(editor, "ParentOwnerScope").SetValue(editor, workspace.Root);
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "AddInputMapping", "/id");
+
+        Field(editor, "_sample").SetValue(editor, "{\"id\":1}");
+        await (Task)Invoke(editor, "InspectAsync")!;
+        Field(editor, "_targetSample").SetValue(editor, "{\"result\":1}");
+        await (Task)Invoke(editor, "InspectTargetAsync")!;
+        await (Task)Invoke(editor, "PreviewAsync")!;
+
+        var firstScope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Contains(workspace.GetCapabilities(firstScope.Identity), capability => capability.Operation == "Preview" && capability.Status == MappingCapabilityStatus.Editable);
+        Assert.Contains(workspace.GetArtifacts(firstScope.Identity), artifact => artifact.Id == "parsed-source-structure" && artifact.Provenance == MappingArtifactProvenance.RuntimeStructure);
+        Assert.Contains(workspace.GetArtifacts(firstScope.Identity), artifact => artifact.Id.StartsWith("parsed-target-structure-", StringComparison.Ordinal) && artifact.End == MappingArtifactEnd.Target);
+        var preview = Field(editor, "_preview").GetValue(editor);
+        Assert.True(preview is not null, $"Preview was not retained: {Field(editor, "_error").GetValue(editor)}");
+
+        Property(editor, "Settings").SetValue(editor, second);
+        Invoke(editor, "OnParametersSet");
+        Assert.Null(Field(editor, "_parsed").GetValue(editor));
+        Assert.DoesNotContain("/id", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Assert.DoesNotContain("/result", (IReadOnlyList<string>)Property(editor, "VisibleOutputFields").GetValue(editor)!);
+
+        Property(editor, "Settings").SetValue(editor, first);
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("{\"id\":1}", Field(editor, "_sample").GetValue(editor));
+        Assert.Contains("/id", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Assert.Contains("/result", (IReadOnlyList<string>)Property(editor, "VisibleOutputFields").GetValue(editor)!);
+        Assert.Equal(preview, Field(editor, "_preview").GetValue(editor));
+        Invoke(editor, "AddConstant");
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+
+        first["sourceId"] = "changed";
+        Invoke(editor, "OnParametersSet");
+        Assert.Null(Field(editor, "_parsed").GetValue(editor));
+        Assert.DoesNotContain("/id", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
+        Assert.Contains("changed", Assert.IsType<string>(Field(editor, "_notice").GetValue(editor)));
+
+        first["mappingJson"] = "invalid";
+        Invoke(editor, "OnParametersSet");
+        Assert.True((bool)Field(editor, "_loadFailed").GetValue(editor)!);
+        Assert.Contains("Unable to load mapping", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+    }
+
+    [Fact]
     public async Task ParsedTransformPathDraft_IsPreservedOnRemovalReviewAndCommit()
     {
         var inputs = new PendingMappingInputs();

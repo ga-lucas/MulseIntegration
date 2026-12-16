@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Mulse.Ui.Components.Shared;
 using Mulse.Ui.Models;
@@ -86,6 +87,72 @@ public sealed class MappingPrimingUiTests
     }
 
     [Fact]
+    public void SchemaPrimerWorkspace_RestoresInspectionArtifactsOnlyForTheirMapOwner()
+    {
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("orders");
+        using var primer = new MappingSchemaPrimer();
+        Property(primer, "MappingWorkspace").SetValue(primer, session);
+        Property(primer, "ParentOwnerScope").SetValue(primer, session.Root);
+        var first = new Dictionary<string, string> { ["xsltText"] = "first" };
+        var second = new Dictionary<string, string> { ["xsltText"] = "second" };
+        const string schema = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"Input\" type=\"xs:string\"/></xs:schema>";
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        Invoke(primer, "SetSchema", schema, true);
+
+        var firstScope = Assert.IsType<MappingOwnerScope>(Field(primer, "_workspaceScope").GetValue(primer));
+        var sourceArtifact = Assert.Single(session.GetArtifacts(firstScope.Identity));
+        Assert.Equal(MappingArtifactEnd.Source, sourceArtifact.End);
+        Assert.Equal(MappingArtifactProvenance.InspectionSchema, sourceArtifact.Provenance);
+        Assert.True(sourceArtifact.IsTransient);
+
+        Property(primer, "Owner").SetValue(primer, second);
+        Invoke(primer, "OnParametersSet");
+        Assert.Equal(string.Empty, Field(primer, "_sourceSchema").GetValue(primer));
+        var secondScope = Assert.IsType<MappingOwnerScope>(Field(primer, "_workspaceScope").GetValue(primer));
+        Assert.NotEqual(firstScope.Identity, secondScope.Identity);
+        Assert.Empty(session.GetArtifacts(secondScope.Identity));
+
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        Assert.Equal(schema, Field(primer, "_sourceSchema").GetValue(primer));
+        Assert.Equal(firstScope.Identity, Assert.IsType<MappingOwnerScope>(Field(primer, "_workspaceScope").GetValue(primer)).Identity);
+    }
+
+    [Fact]
+    public void XmlPreviewWorkspace_RestoresTransientFixturesOnlyForTheirMapOwner()
+    {
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("orders");
+        using var preview = new XmlMapPreview();
+        Property(preview, "MappingWorkspace").SetValue(preview, session);
+        Property(preview, "ParentOwnerScope").SetValue(preview, session.Root);
+        Property(preview, "Module").SetValue(preview, "xml-mapping-render");
+        var first = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var second = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        Property(preview, "Settings").SetValue(preview, first);
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetSampleInput", new ChangeEventArgs { Value = "<Input />" });
+        Invoke(preview, "SetExpectedInput", new ChangeEventArgs { Value = "<Output />" });
+        var firstScope = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        Assert.Equal(2, session.GetArtifacts(firstScope.Identity).Count);
+
+        Property(preview, "Settings").SetValue(preview, second);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal(string.Empty, Field(preview, "_sample").GetValue(preview));
+        var secondScope = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        Assert.NotEqual(firstScope.Identity, secondScope.Identity);
+        Assert.Empty(session.GetArtifacts(secondScope.Identity));
+
+        Property(preview, "Settings").SetValue(preview, first);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal("<Input />", Field(preview, "_sample").GetValue(preview));
+        Assert.Equal("<Output />", Field(preview, "_expected").GetValue(preview));
+        Assert.Equal(firstScope.Identity, Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview)).Identity);
+    }
+
+    [Fact]
     public async Task JoinPreviewUsesConfiguredRuntimeAndTransientLeftRightFixtures()
     {
         var handler = new PrimingHandler();
@@ -111,6 +178,64 @@ public sealed class MappingPrimingUiTests
         Assert.Equal("{\"id\":1}", request.Inputs[0].Content);
         Assert.NotNull(Field(preview, "_preview").GetValue(preview));
         Assert.Null(Field(preview, "_error").GetValue(preview));
+    }
+
+    [Fact]
+    public async Task JoinPreviewSharedWorkspaceRestoresOwnerFixturesAndRejectsLateCompletion()
+    {
+        var handler = new PrimingHandler { PauseRuntime = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new JoinMappingPreview();
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("join-preview-test");
+        var firstSettings = new Dictionary<string, string> { ["mappingJson"] = "[]" };
+        var secondSettings = new Dictionary<string, string> { ["mappingJson"] = "[]" };
+        var firstNode = session.GetOwner(session.Root, new object(), "join-node");
+        var firstOwner = session.GetOwner(firstNode, firstSettings, "join-map", JsonSerializer.Serialize(firstSettings));
+        var secondNode = session.GetOwner(session.Root, new object(), "join-node");
+        var secondOwner = session.GetOwner(secondNode, secondSettings, "join-map", JsonSerializer.Serialize(secondSettings));
+        Property(preview, "MappingWorkspace").SetValue(preview, session);
+        Property(preview, "ParentOwnerScope").SetValue(preview, firstOwner);
+        Property(preview, "Settings").SetValue(preview, firstSettings);
+        Property(preview, "LeftSourceId").SetValue(preview, "left");
+        Property(preview, "RightSourceId").SetValue(preview, "right");
+        Invoke(preview, "OnParametersSet");
+
+        Field(preview, "_leftSample").SetValue(preview, "{\"first\":1}");
+        Field(preview, "_rightSample").SetValue(preview, "{\"first\":2}");
+        Field(preview, "_expected").SetValue(preview, "[\"{}\"]");
+        Field(preview, "_leftFixtureSourceId").SetValue(preview, "left-fixture");
+        Invoke(preview, "Invalidate");
+        var firstPreviewOwner = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        var firstArtifacts = session.GetArtifacts(firstPreviewOwner.Identity);
+        Assert.Equal(MappingArtifactProvenance.SyntheticFixture, Assert.Single(firstArtifacts.Where(item => item.Id == "join-left-input")).Provenance);
+        Assert.Equal(MappingArtifactEnd.Source, Assert.Single(firstArtifacts.Where(item => item.Id == "join-left-input")).End);
+        Assert.Equal(MappingArtifactKind.ExpectedOutput, Assert.Single(firstArtifacts.Where(item => item.Id == "join-expected-output")).Kind);
+
+        Property(preview, "ParentOwnerScope").SetValue(preview, secondOwner);
+        Property(preview, "Settings").SetValue(preview, secondSettings);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal(string.Empty, Field(preview, "_leftSample").GetValue(preview));
+        Field(preview, "_leftSample").SetValue(preview, "{\"second\":1}");
+        Invoke(preview, "Invalidate");
+        Property(preview, "ParentOwnerScope").SetValue(preview, session.Get(firstOwner.Identity));
+        Property(preview, "Settings").SetValue(preview, firstSettings);
+        Invoke(preview, "OnParametersSet");
+        Assert.Equal("{\"first\":1}", Field(preview, "_leftSample").GetValue(preview));
+        Assert.Equal("{\"first\":2}", Field(preview, "_rightSample").GetValue(preview));
+        Assert.Equal("[\"{}\"]", Field(preview, "_expected").GetValue(preview));
+        Assert.Equal("left-fixture", Field(preview, "_leftFixtureSourceId").GetValue(preview));
+
+        var pending = (Task)Invoke(preview, "PreviewAsync")!;
+        await handler.RuntimeEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var previewOwner = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        var revision = session.Get(previewOwner.Identity).Revision;
+        session.RecordMutation(firstOwner.Identity, JsonSerializer.Serialize(firstSettings));
+        Assert.True(session.Get(previewOwner.Identity).Revision > revision);
+        handler.PauseRuntime.SetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(preview, "_preview").GetValue(preview));
     }
 
     [Fact]
