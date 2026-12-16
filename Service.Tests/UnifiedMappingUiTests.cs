@@ -267,7 +267,7 @@ public sealed class UnifiedMappingUiTests
         using var http = new HttpClient(new WorkspaceHandler()) { BaseAddress = new Uri("http://localhost/") };
         var activator = new PreviewActivator();
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
-            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -318,6 +318,9 @@ public sealed class UnifiedMappingUiTests
             Assert.Contains("Unified XML map editor", html);
             Assert.Contains("cannot be safely converted", html);
             Assert.Contains("XML map expected output", html);
+            Assert.Contains("Load XML map synthetic input file", html);
+            Assert.Contains("Load XML map expected output file", html);
+            Assert.Contains("Prime XSLT mapping with source and target XSDs", html);
             Assert.Contains("Preview-only XSLT copy", html);
             Assert.Contains("named/recursive templates", html);
             Assert.Contains("64 nested template calls", html);

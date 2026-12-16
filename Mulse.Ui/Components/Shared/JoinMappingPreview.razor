@@ -1,0 +1,120 @@
+@using System.Text.Json
+@using Mulse.Ui.Models
+@using Mulse.Ui.Services
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<section aria-label="Synthetic join mapping test">
+    <p class="field-hint">Runs only the configured join backend against these transient JSON fixtures. It does not execute parse nodes, fetches, other augments, renderers, deliveries or schedules, and does not save fixtures or mapping settings.</p>
+    @if (UsesTransformPlugins)
+    {
+        <p class="warning-panel">This join mapping includes transform code. Trusted transforms are not sandboxed during preview.</p>
+        <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="Invalidate" /> I trust and explicitly allow transform plugins to execute for this synthetic preview</label>
+    }
+    <label class="field-label">Left synthetic JSON (object or array, not saved)
+        <textarea class="sample-textarea" aria-label="Join left synthetic JSON" value="@_leftSample" @oninput="e => SetInput(ref _leftSample, e)"></textarea>
+    </label>
+    @if (LeftSourceId is "" or "*")
+    {
+        <label class="field-label">Left fixture source ID
+            <input class="mapping-input" aria-label="Join left fixture source ID" value="@_leftFixtureSourceId" @oninput="e => SetInput(ref _leftFixtureSourceId, e)" />
+        </label>
+        <p class="field-hint">The left input selects the working document. Supply the source ID for these fixture rows; this represents, but does not execute, the preceding flow.</p>
+    }
+    <label class="field-label">Right synthetic JSON (object or array, not saved)
+        <textarea class="sample-textarea" aria-label="Join right synthetic JSON" value="@_rightSample" @oninput="e => SetInput(ref _rightSample, e)"></textarea>
+    </label>
+    <label class="field-label">Expected output payloads as a JSON string array (optional, not saved)
+        <textarea class="sample-textarea" aria-label="Join expected output payloads" value="@_expected" @oninput="e => SetInput(ref _expected, e)"></textarea>
+    </label>
+    <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing join..." : "Preview actual join backend")</button>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_preview is { } preview)
+    {
+        <div role="status">
+            <p>Execution mode: @preview.ExecutionMode (synthetic) / join: @preview.Diagnostics.JoinKind / cardinality: @preview.Diagnostics.Cardinality</p>
+            <p>Input payloads: @preview.Diagnostics.InputCount / left rows: @preview.Diagnostics.LeftRowCount / right rows: @preview.Diagnostics.RightRowCount / matched pairs: @preview.Diagnostics.MatchedPairCount / unmatched left: @preview.Diagnostics.UnmatchedLeftCount / unmatched right: @preview.Diagnostics.UnmatchedRightCount / outputs: @preview.Diagnostics.OutputCount</p>
+            @if (preview.MatchesExpected is { } matches) { <p>@(matches ? "Expected outputs match." : "Expected outputs do not match.")</p> }
+            @if (preview.ExecutionWarning is not null) { <p class="warning-panel">@preview.ExecutionWarning</p> }
+        </div>
+        @foreach (var output in preview.Outputs)
+        {
+            <details @key="output">
+                <summary>@output.Name (@output.ContentType)</summary>
+                <pre>@output.Content</pre>
+                <p>Metadata: @string.Join(", ", output.Metadata.Select(pair => $"{pair.Key}={pair.Value}"))</p>
+            </details>
+        }
+    }
+</section>
+
+@code {
+    private const string Backend = "multi-source-join-map-augment";
+    private readonly CancellationTokenSource _lifetime = new();
+    private string _leftSample = "", _rightSample = "", _leftFixtureSourceId = "", _expected = "";
+    private string? _error;
+    private MappingRuntimePreviewResponseViewModel? _preview;
+    private bool _busy, _allowTrustedPlugins;
+    private int _revision;
+
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public string LeftSourceId { get; set; } = "";
+    [Parameter] public string RightSourceId { get; set; } = "";
+
+    private bool UsesTransformPlugins
+    {
+        get
+        {
+            var json = Settings.GetValueOrDefault("mappingJson", "");
+            if (string.IsNullOrWhiteSpace(json)) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                return document.RootElement.ValueKind == JsonValueKind.Array
+                    && document.RootElement.EnumerateArray().Any(mapping => mapping.ValueKind == JsonValueKind.Object
+                        && mapping.EnumerateObject().Any(property => string.Equals(property.Name, "sourceKind", StringComparison.OrdinalIgnoreCase)
+                            && property.Value.ValueKind == JsonValueKind.String
+                            && string.Equals(property.Value.GetString(), "Transform", StringComparison.OrdinalIgnoreCase)));
+            }
+            catch (JsonException) { return false; }
+        }
+    }
+
+    private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? string.Empty; Invalidate(); }
+    private void Invalidate() { _revision++; _preview = null; _error = null; }
+
+    private async Task PreviewAsync()
+    {
+        Invalidate();
+        var revision = _revision;
+        var settings = new Dictionary<string, string>(Settings, StringComparer.OrdinalIgnoreCase);
+        var signature = JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId });
+        _busy = true;
+        try
+        {
+            var leftSourceId = string.IsNullOrWhiteSpace(LeftSourceId) || LeftSourceId == "*" ? _leftFixtureSourceId.Trim() : LeftSourceId;
+            if (string.IsNullOrWhiteSpace(leftSourceId)) throw new ArgumentException("Supply a source ID for the left working-document fixture.");
+            if (string.IsNullOrWhiteSpace(RightSourceId)) throw new ArgumentException("Select a right source before previewing the join.");
+            if (UsesTransformPlugins && !_allowTrustedPlugins) throw new ArgumentException("Explicitly allow trusted transform plugins before previewing this join.");
+            var expected = string.IsNullOrWhiteSpace(_expected) ? null : JsonSerializer.Deserialize<string[]>(_expected, JsonOptions)
+                ?? throw new ArgumentException("Expected outputs must be a JSON string array.");
+            var request = new MappingRuntimePreviewRequestViewModel(1, Backend, "Synthetic", settings,
+            [
+                new("left.json", _leftSample, "application/json", new(StringComparer.OrdinalIgnoreCase) { ["sourceId"] = leftSourceId }),
+                new("right.json", _rightSample, "application/json", new(StringComparer.OrdinalIgnoreCase) { ["sourceId"] = RightSourceId })
+            ], expected, _allowTrustedPlugins);
+            var result = await ApiClient.PreviewMappingRuntimeAsync(request, _lifetime.Token);
+            if (revision == _revision && signature == JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId })) _preview = result;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (revision == _revision && signature == JsonSerializer.Serialize(new { Settings, LeftSourceId, RightSourceId }))
+                _error = "Unable to preview join: " + exception.Message;
+        }
+        finally { _busy = false; }
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
+}

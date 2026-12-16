@@ -31,6 +31,18 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
+        app.MapPost("/api/flow-designer/maps/runtime-preview", async (Service.Mapping.MappingRuntimePreviewRequest request, HttpResponse response,
+            IServiceProvider services, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(await Service.Mapping.MappingRuntimePreview.EvaluateAsync(request, services, cancellationToken).ConfigureAwait(false));
+            })
+            .WithName("PreviewMappingRuntimeScenario")
+            .WithSummary("Execute a versioned synthetic join, renderer-dispatch, or ordered XML parts-to-map scenario against actual backends")
+            .WithDescription("Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. Join transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. Dispatch allows only visual XML and inline XSLT, without file or config/secret references. XML multi-input preview accepts only the ordered xml-parts-render then xml-mapping-render pipeline. Runtime execution is not process-isolated or subject to a hard timeout; output limits are checked after execution.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         app.MapPost("/api/flow-designer/maps/preview", (XmlMapWorkspaceRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";

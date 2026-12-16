@@ -145,6 +145,8 @@ public interface IMulseApiClient
 
     Task<XmlSchemaTreeViewModel> AnalyzeXmlMappingSchemasAsync(XmlSchemaAnalysisRequestViewModel request, CancellationToken cancellationToken);
 
+    Task<MappingRuntimePreviewResponseViewModel> PreviewMappingRuntimeAsync(MappingRuntimePreviewRequestViewModel request, CancellationToken cancellationToken);
+
     Task<NativeMapConversionViewModel> ImportNativeXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken);
 
     Task<BizTalkSolutionAnalysisViewModel> AnalyzeBizTalkSolutionAsync(AnalyzeBizTalkSolutionRequestViewModel request, CancellationToken cancellationToken);

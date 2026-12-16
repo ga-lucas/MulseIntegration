@@ -263,6 +263,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<XmlSchemaTreeViewModel>(response, cancellationToken, "XML schema tree").ConfigureAwait(false);
     }
 
+    public async Task<MappingRuntimePreviewResponseViewModel> PreviewMappingRuntimeAsync(MappingRuntimePreviewRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<MappingRuntimePreviewResponseViewModel>(response, cancellationToken, "mapping runtime preview").ConfigureAwait(false);
+    }
+
     public async Task<NativeMapConversionViewModel> ImportNativeXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/import", request, cancellationToken).ConfigureAwait(false);

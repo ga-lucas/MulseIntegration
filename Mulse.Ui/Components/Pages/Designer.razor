@@ -1129,7 +1129,7 @@
                         </details>
                     </div>
                     <div hidden="@(_joinView != JoinMappingView.Test)" aria-label="Join mapping test view">
-                        <p class="field-hint">Synthetic join preview is deferred until named left/right runtime semantics and local-only fixtures are defined. The join configuration is not executed or delivered from this view.</p>
+                        <JoinMappingPreview Settings="node.Settings" LeftSourceId="leftValue" RightSourceId="rightValue" />
                     </div>
                 }
                 else if (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render")

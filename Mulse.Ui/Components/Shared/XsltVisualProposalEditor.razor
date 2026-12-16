@@ -12,6 +12,7 @@
         </div>
     }
     <div hidden="@(Tabbed && _view != MapView.Graphical)" aria-label="Graphical mapping view">
+    <MappingSchemaPrimer />
     <p class="field-hint">Source-backed canvas for the supported XSLT subset. Unsupported stylesheets remain read-only; nothing is dropped.</p>
     <p class="field-hint">Inline XSLT stays authoritative and cannot be safely converted to native mapping JSON. Schema-assisted connections, structure additions/removals/reordering and arbitrary-XSLT conversion are not exposed because source/runtime round-tripping is not proven. This editor does not read paths/references, add/remove/reorder nodes, or change renderer identity. Review the original/proposed source and compare synthetic output before applying. Serialization may normalize quotes, entities or declaration formatting. No-op proposals preserve source exactly.</p>
     <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeAsync">Analyze inline XSLT</button>

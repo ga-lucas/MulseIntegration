@@ -1,0 +1,494 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Mulse.CompatibilityPack;
+using Mulse.Modules;
+using Mulse.Modules.Abstractions;
+using Mulse.Modules.Execution;
+using Mulse.Modules.BuiltIn.Render;
+using Mulse.Modules.Mapping;
+using Mulse.Modules.Workflow;
+using Service.Endpoints;
+using Service.Mapping;
+using Service.Middleware;
+
+namespace Service.Tests;
+
+public sealed class MappingRuntimePreviewApiTests
+{
+    [Fact]
+    public async Task JoinScenario_UsesRuntimeSemanticsAndReturnsBoundedDiagnostics()
+    {
+        await using var server = await StartAsync();
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", JoinSettings(),
+        [
+            Payload("L", "left.json", "{\"id\":1,\"sku\":\"A\"}", "L"),
+            Payload("L", "left-2.json", "{\"id\":2,\"sku\":\"B\"}", "L"),
+            Payload("R", "right.json", "{\"id\":1,\"sku\":\"A\",\"qty\":3}", "R"),
+            Payload("R", "right-2.json", "{\"id\":1,\"sku\":\"A\",\"qty\":4}", "R")
+        ]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.Equal(1, preview.Version);
+        Assert.Equal("Synthetic", preview.ExecutionMode);
+        Assert.Equal(2, preview.Diagnostics.LeftRowCount);
+        Assert.Equal(2, preview.Diagnostics.RightRowCount);
+        Assert.Equal(2, preview.Diagnostics.MatchedPairCount);
+        Assert.Equal(1, preview.Diagnostics.UnmatchedLeftCount);
+        Assert.Equal(0, preview.Diagnostics.UnmatchedRightCount);
+        Assert.Equal(3, preview.Diagnostics.OutputCount);
+        Assert.Equal(3, preview.Outputs.Count);
+        Assert.Equal("Left", preview.Outputs[0].Metadata["joinKind"]);
+        Assert.Contains("\"qty\":3", preview.Outputs[0].Content);
+        Assert.Contains("\"qty\":4", preview.Outputs[1].Content);
+        Assert.True(preview.Outputs.All(output => output.Metadata["sourceId"] == MultiSourceJoinMapAugmentModule.ModuleId));
+    }
+
+    [Theory]
+    [InlineData("Inner", 1, 1, 0)]
+    [InlineData("Left", 1, 1, 1)]
+    [InlineData("Right", 1, 1, 1)]
+    [InlineData("Full", 1, 1, 2)]
+    public async Task JoinScenario_UsesRequestedJoinKindIncludingZeroOutputDiagnostics(string kind, int expectedUnmatchedLeft, int expectedUnmatchedRight, int expectedOutputCount)
+    {
+        await using var server = await StartAsync();
+        var settings = JoinSettings();
+        settings["joinKind"] = kind;
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+        [Payload("L", "left.json", "{\"id\":1}", "L"), Payload("R", "right.json", "{\"id\":2}", "R")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.Equal(expectedUnmatchedLeft, preview.Diagnostics.UnmatchedLeftCount);
+        Assert.Equal(expectedUnmatchedRight, preview.Diagnostics.UnmatchedRightCount);
+        Assert.Equal(expectedOutputCount, preview.Diagnostics.OutputCount);
+        Assert.Equal(kind, preview.Diagnostics.JoinKind);
+    }
+
+    [Fact]
+    public async Task JoinScenario_ExpandsArrayPayloadsAndBuildsNestedOutput()
+    {
+        await using var server = await StartAsync();
+        var settings = JoinSettings();
+        settings["resultCardinality"] = "Nested";
+        settings["nestedTargetPath"] = "details";
+        settings["mappingJson"] = "[{\"sourceKind\":\"Left\",\"sourcePath\":\"$.id\",\"targetField\":\"id\"},{\"sourceKind\":\"Right\",\"sourcePath\":\"$.qty\",\"targetField\":\"qty\"}]";
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+        [
+            Payload("L", "left-array.json", "[{\"id\":1,\"sku\":\"A\"},{\"id\":2,\"sku\":\"B\"}]", "L"),
+            Payload("R", "right-array.json", "[{\"id\":1,\"sku\":\"A\",\"qty\":7},{\"id\":2,\"sku\":\"B\",\"qty\":8}]", "R")
+        ]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.Equal(2, preview.Diagnostics.LeftRowCount);
+        Assert.Equal(2, preview.Diagnostics.RightRowCount);
+        Assert.Equal(2, preview.Diagnostics.MatchedPairCount);
+        Assert.Equal("Nested", preview.Diagnostics.Cardinality);
+        Assert.Equal(2, preview.Outputs.Count);
+        Assert.Contains("\"details\":[{\"qty\":7}]", preview.Outputs[0].Content);
+    }
+
+    [Fact]
+    public async Task XmlPartsPipeline_PreservesConfiguredOrderRootNamespaceAndRuntimeMetadataSemantics()
+    {
+        var invoker = new ActualXmlPipelineInvoker();
+        await using var server = await StartAsync(renderInvoker: invoker);
+        const string aggregateNamespace = "http://schemas.microsoft.com/BizTalk/2003/aggschema";
+        var map = new Mulse.CompatibilityPack.Mapping.XmlMappingDefinition
+        {
+            TargetRoot = "Result",
+            Namespaces = new() { ["a"] = aggregateNamespace, ["b"] = "urn:billing", ["i"] = "urn:index" },
+            Fields =
+            [
+                new() { SourcePath = "/a:Root/InputMessagePart_0/b:Billing/b:Id", TargetPath = "BillingId" },
+                new() { SourcePath = "/a:Root/InputMessagePart_1/i:MessageIndexer/i:Count", TargetPath = "IndexCount" }
+            ]
+        };
+        var stages = new[]
+        {
+            new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
+            {
+                ["rootName"] = "Root", ["rootNamespace"] = aggregateNamespace,
+                ["partNames"] = "InputMessagePart_0,InputMessagePart_1", ["outputName"] = "aggregate.xml"
+            }),
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json(map) })
+        };
+        var settings = new Dictionary<string, string>
+        {
+            ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+        };
+        var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic", settings,
+        [
+            new("billing.xml", "<Billing xmlns='urn:billing'><Id>42</Id></Billing>", "application/xml", new() { ["private"] = "billing-secret" }),
+            new("index.xml", "<MessageIndexer xmlns='urn:index'><Count>2</Count></MessageIndexer>", "application/xml", new() { ["private"] = "index-secret" })
+        ]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+
+        Assert.NotNull(preview);
+        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, preview.Diagnostics.Calls!.Select(call => call.Module));
+        Assert.Equal(new[] { 2, 1 }, preview.Diagnostics.Calls.Select(call => call.InputCount));
+        var mapInput = Assert.Single(invoker.MappingInputs!.Payloads);
+        Assert.Equal("aggregate.xml", mapInput.Name);
+        Assert.Equal("application/xml", mapInput.ContentType);
+        Assert.Empty(mapInput.Metadata);
+        var aggregate = System.Xml.Linq.XDocument.Parse(mapInput.GetText()).Root!;
+        Assert.Equal(System.Xml.Linq.XName.Get("Root", aggregateNamespace), aggregate.Name);
+        Assert.Equal(new[] { "InputMessagePart_0", "InputMessagePart_1" }, aggregate.Elements().Select(element => element.Name.LocalName));
+        Assert.Equal("Billing", aggregate.Elements().First().Elements().Single().Name.LocalName);
+        Assert.Equal("MessageIndexer", aggregate.Elements().Last().Elements().Single().Name.LocalName);
+        var output = Assert.Single(preview.Outputs);
+        Assert.Equal("aggregate.xml", output.Name);
+        Assert.Equal("application/xml", output.ContentType);
+        Assert.Equal("xml-mapping-render", output.Metadata["renderedBy"]);
+        Assert.Equal("Xml", output.Metadata["renderedFormat"]);
+        Assert.False(output.Metadata.ContainsKey("private"));
+        Assert.Equal("42", System.Xml.Linq.XDocument.Parse(output.Content).Root!.Element("BillingId")!.Value);
+        Assert.Equal("2", System.Xml.Linq.XDocument.Parse(output.Content).Root!.Element("IndexCount")!.Value);
+        Assert.Equal(1, preview.Diagnostics.OutputCount);
+        Assert.Equal("render-pipeline", preview.Backend);
+        Assert.Equal("Synthetic", preview.ExecutionMode);
+    }
+
+    [Fact]
+    public async Task XmlPartsPipeline_RejectsWrongStageOrderBeforeInvokingAnyRenderer()
+    {
+        var invoker = new ActualXmlPipelineInvoker();
+        await using var server = await StartAsync(renderInvoker: invoker);
+        var stages = new[]
+        {
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() }),
+            new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
+            {
+                ["rootName"] = "Root", ["partNames"] = "a", ["outputName"] = "parts.xml"
+            })
+        };
+        var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
+            new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
+            [new("one.xml", "<one />", "application/xml"), new("two.xml", "<two />", "application/xml")]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+        Assert.DoesNotContain("outputs", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task XmlPartsPipeline_MapFailureDoesNotReturnIntermediateAggregate()
+    {
+        var invoker = new ActualXmlPipelineInvoker();
+        await using var server = await StartAsync(renderInvoker: invoker);
+        var stages = new[]
+        {
+            new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
+            {
+                ["rootName"] = "Root", ["partNames"] = "first,second", ["outputName"] = "parts.xml"
+            }),
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string>())
+        };
+        var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
+            new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
+            [new("one.xml", "<one>private-first</one>", "application/xml"), new("two.xml", "<two />", "application/xml")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.False(response.IsSuccessStatusCode);
+        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, invoker.Modules);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("private-first", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DispatchScenario_UsesExactSelectionAndCurrentBatchGrouping()
+    {
+        var renderInvoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(renderInvoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map",
+            ["batchMode"] = "PerSelection",
+            ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}},{\"value\":\"B\",\"module\":\"xslt-render\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+        [Payload("input", "1.xml", "one", "A"), Payload("input", "2.xml", "two", "B"), Payload("input", "3.xml", "three", "A")],
+        ["one|xml-mapping-render", "three|xml-mapping-render", "two|xslt-render"]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.True(preview.MatchesExpected);
+        Assert.Equal("PerSelection", preview.Diagnostics.DispatchBatchMode);
+        Assert.Equal(new[] { "A", "B" }, preview.Diagnostics.Calls!.SelectMany(call => call.SelectionValues));
+        Assert.Equal(new[] { "xml-mapping-render", "xslt-render" }, renderInvoker.Modules);
+        Assert.Equal(new[] { 2, 1 }, preview.Diagnostics.Calls.Select(call => call.InputCount));
+    }
+
+    [Fact]
+    public async Task DispatchScenario_PerPayloadPreservesInputOrder()
+    {
+        var renderInvoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(renderInvoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map",
+            ["batchMode"] = "PerPayload",
+            ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}},{\"value\":\"B\",\"module\":\"xslt-render\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A"), Payload("input", "2.xml", "two", "B"), Payload("input", "3.xml", "three", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.Equal(new[] { "xml-mapping-render", "xslt-render", "xml-mapping-render" }, renderInvoker.Modules);
+        Assert.Equal(new[] { 1, 1, 1 }, preview.Diagnostics.Calls!.Select(call => call.InputCount));
+        Assert.Equal(new[] { "one|xml-mapping-render", "two|xslt-render", "three|xml-mapping-render" }, preview.Outputs.Select(output => output.Content));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DispatchScenario_MissingOrUnknownSelectionsFailWithoutCallingRenderers(bool missing)
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+        };
+        var payload = Payload("input", "1.xml", "one", missing ? "A" : "unknown");
+        if (missing) payload.Metadata!.Remove("map");
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings, [payload]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Theory]
+    [InlineData("xslt-render", "XsltPath", "C:\\\\not-read.xslt")]
+    [InlineData("xslt-render", "xsltText", "{{config:stylesheet}}")]
+    [InlineData("xml-mapping-render", "mappingJson", "{{secret:mapping}}")]
+    public async Task DispatchScenario_RejectsFileAndConfigReferencesBeforeAnyInvocation(string module, string key, string value)
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var cases = new[] { new { value = "A", module, settings = new Dictionary<string, string> { [key] = value } } };
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = System.Text.Json.JsonSerializer.Serialize(cases)
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+        Assert.DoesNotContain("outputs", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DispatchScenario_RejectsCaseVariantRendererId()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"XML-MAPPING-RENDER\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Theory]
+    [InlineData("\"Transform\"")]
+    [InlineData("3")]
+    public async Task JoinScenario_TransformMappingsRequireExplicitTrustedPluginAcknowledgement(string sourceKind)
+    {
+        await using var server = await StartAsync();
+        var settings = JoinSettings();
+        settings["mappingJson"] = "[{\"SourceKind\":" + sourceKind + ",\"sourcePath\":\"$.id\",\"targetField\":\"id\"}]";
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+            [Payload("L", "left.json", "{\"id\":1,\"sku\":\"A\"}", "L"), Payload("R", "right.json", "{\"id\":1,\"sku\":\"A\"}", "R")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("AllowTrustedPlugins", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task JoinScenario_ReportsUncontainedPluginExecutionAfterExplicitAcknowledgement()
+    {
+        await using var server = await StartAsync(moduleInvoker: new RecordingTransformInvoker());
+        var settings = JoinSettings();
+        settings["mappingJson"] = "[{\"sourceKind\":\"Transform\",\"targetField\":\"value\",\"transformModule\":\"trusted-transform\",\"transformInputs\":[{\"sourceKind\":\"Left\",\"sourcePath\":\"$.id\"}]}]";
+        var request = new MappingRuntimePreviewRequest(1, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", settings,
+            [Payload("L", "left.json", "{\"id\":1,\"sku\":\"A\"}", "L"), Payload("R", "right.json", "{\"id\":1,\"sku\":\"A\"}", "R")],
+            AllowTrustedPlugins: true);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.Contains("without sandbox isolation", preview.ExecutionWarning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InvalidAndPluginDispatchScenariosFailWithoutCallingRenderers()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"untrusted-renderer\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Fact]
+    public async Task DispatchFailureAfterFirstInvocation_ReturnsNoPartialOutput()
+    {
+        var invoker = new RecordingRenderInvoker { FailOnCall = 2 };
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["batchMode"] = "PerPayload",
+            ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A"), Payload("input", "2.xml", "two", "A")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(2, invoker.Modules.Count);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("one|xml-mapping-render", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UnsupportedNativeNamedMessageBackend_FailsClosed()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var request = new MappingRuntimePreviewRequest(1, "native-named-message-transform", "Synthetic", JoinSettings(),
+            [Payload("L", "input.json", "{}", "L")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(invoker.Modules);
+        Assert.DoesNotContain("outputs", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ScenarioVersionAndModeAreValidatedAndPreviewDoesNotCreateFlows()
+    {
+        await using var server = await StartAsync();
+        var request = new MappingRuntimePreviewRequest(2, MultiSourceJoinMapAugmentModule.ModuleId, "Synthetic", JoinSettings(),
+            [Payload("left", "left.json", "{}", "L")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("version", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Dictionary<string, string> JoinSettings() => new()
+    {
+        ["leftSourceId"] = "L",
+        ["rightSourceId"] = "R",
+        ["joinKeysJson"] = "[{\"leftPath\":\"$.id\",\"rightPath\":\"$.id\"},{\"leftPath\":\"$.sku\",\"rightPath\":\"$.sku\"}]",
+        ["joinKind"] = "Left",
+        ["resultCardinality"] = "FanOut",
+        ["mappingJson"] = "[{\"sourceKind\":\"Left\",\"sourcePath\":\"$.id\",\"targetField\":\"id\"},{\"sourceKind\":\"Right\",\"sourcePath\":\"$.qty\",\"targetField\":\"qty\"}]"
+    };
+
+    private static MappingRuntimePreviewPayload Payload(string sourceId, string file, string content, string selected)
+        => new(file, content, "application/json", new Dictionary<string, string> { ["map"] = selected, ["sourceId"] = sourceId });
+
+    private static async Task<TestServer> StartAsync(IRenderModuleInvoker? renderInvoker = null, IModuleInvoker? moduleInvoker = null)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddProblemDetails();
+        builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+        builder.Services.AddSingleton(moduleInvoker ?? new NoopTransformInvoker());
+        builder.Services.AddSingleton<IRenderModuleInvoker>(renderInvoker ?? new RecordingRenderInvoker());
+        builder.Services.AddSingleton<IFlowDesignService>(_ => throw new InvalidOperationException("Synthetic preview must not create flows."));
+        var app = builder.Build();
+        app.UseExceptionHandler();
+        app.MapDesignerEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        return new TestServer(app, new HttpClient { BaseAddress = new Uri(address) });
+    }
+
+    private sealed class TestServer(WebApplication app, HttpClient client) : IAsyncDisposable
+    {
+        public HttpClient Client { get; } = client;
+        public async ValueTask DisposeAsync() { Client.Dispose(); await app.DisposeAsync(); }
+    }
+
+    private sealed class NoopTransformInvoker : IModuleInvoker
+    {
+        public Task<System.Text.Json.Nodes.JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context,
+            IReadOnlyList<System.Text.Json.Nodes.JsonNode?> inputs, IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("No transform should be invoked by these join fixtures.");
+    }
+
+    private sealed class RecordingTransformInvoker : IModuleInvoker
+    {
+        public Task<System.Text.Json.Nodes.JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context,
+            IReadOnlyList<System.Text.Json.Nodes.JsonNode?> inputs, IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => Task.FromResult<System.Text.Json.Nodes.JsonNode?>(System.Text.Json.Nodes.JsonValue.Create("trusted-transform-result"));
+    }
+
+    private sealed class RecordingRenderInvoker : IRenderModuleInvoker
+    {
+        public List<string> Modules { get; } = [];
+        public int? FailOnCall { get; init; }
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            Modules.Add(moduleId);
+            if (Modules.Count == FailOnCall) throw new InvalidOperationException("Renderer failed.");
+            var result = batch.Payloads.Select(payload => payload with { Content = BinaryData.FromString(payload.GetText() + "|" + moduleId) }).ToArray();
+            return Task.FromResult(new IntegrationBatch(result));
+        }
+    }
+
+    private sealed class ActualXmlPipelineInvoker : IRenderModuleInvoker
+    {
+        private readonly XmlPartsRenderModule _parts = new();
+        private readonly XmlMappingRenderModule _mapping = new();
+        public List<string> Modules { get; } = [];
+        public IntegrationBatch? MappingInputs { get; private set; }
+
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            Modules.Add(moduleId);
+            if (moduleId == "xml-parts-render")
+                return _parts.RenderAsync(context, batch, new() { Module = moduleId, Settings = new(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
+            if (moduleId == "xml-mapping-render")
+            {
+                MappingInputs = batch;
+                return _mapping.RenderAsync(context, batch, new() { Module = moduleId, Settings = new(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
+            }
+            throw new InvalidOperationException("Unexpected renderer invocation: " + moduleId);
+        }
+    }
+
+    }

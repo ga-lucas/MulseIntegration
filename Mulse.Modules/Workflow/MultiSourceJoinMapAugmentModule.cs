@@ -33,8 +33,12 @@ namespace Mulse.Modules.Workflow;
 /// into each nested item; otherwise it builds the parent record.
 /// </para>
 /// </summary>
+public sealed record JoinExecutionDiagnostics(int LeftRowCount, int RightRowCount, int MatchedPairCount,
+    int UnmatchedLeftCount, int UnmatchedRightCount, int OutputCount, string JoinKind, string Cardinality);
+
 public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModule
 {
+    public const string ModuleId = "multi-source-join-map-augment";
     private const string WorkingDocumentSelector = "*";
     private const string SourceIdMetadataKey = "sourceId";
 
@@ -73,7 +77,7 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
     }
 
     public ModuleDescriptor Descriptor { get; } = new(
-        "multi-source-join-map-augment",
+        ModuleId,
         "Multi-source join and map augment",
         ModuleKind.OrchestrationAugment,
         "Joins two named flow sources (by composite key, with Inner/Left/Right/Full semantics and either fan-out or nested cardinality) and maps the matched rows into a new JSON document. Each source's parsed payloads form a row-set: an array payload yields one row per element, any other payload yields a single row.",
@@ -81,6 +85,13 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
         Recommendation);
 
     public async Task<IntegrationBatch> AugmentAsync(
+        FlowExecutionContext context,
+        IntegrationBatch batch,
+        ModuleStepDefinition step,
+        CancellationToken cancellationToken)
+        => (await AugmentWithDiagnosticsAsync(context, batch, step, cancellationToken).ConfigureAwait(false)).Batch;
+
+    public async Task<(IntegrationBatch Batch, JoinExecutionDiagnostics Diagnostics)> AugmentWithDiagnosticsAsync(
         FlowExecutionContext context,
         IntegrationBatch batch,
         ModuleStepDefinition step,
@@ -185,7 +196,8 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
         var payloads = MaterializePayloads(
             outputs, leftSourceId, rightSourceId, joinKind, cardinality, matchedPairCount, unmatchedLeftCount, unmatchedRightCount);
 
-        return new IntegrationBatch(payloads);
+        return (new IntegrationBatch(payloads), new JoinExecutionDiagnostics(leftRows.Count, rightRows.Count, matchedPairCount,
+            unmatchedLeftCount, unmatchedRightCount, payloads.Count, joinKind.ToString(), cardinality.ToString()));
     }
 
     private async Task<JoinOutput> BuildFlatRecordAsync(
@@ -410,6 +422,9 @@ public sealed class MultiSourceJoinMapAugmentModule : IOrchestrationAugmentModul
 
     private static IReadOnlyList<WorkflowFieldMappingDefinition> ParseMappings(string mappingJson)
         => JsonSerializer.Deserialize<WorkflowFieldMappingDefinition[]>(mappingJson, SerializerOptions) ?? [];
+
+    public static bool ContainsTransformMappings(string mappingJson)
+        => ParseMappings(mappingJson).Any(mapping => mapping is not null && mapping.SourceKind == WorkflowFieldSourceKind.Transform);
 
     private static bool ShouldApply(WorkflowFieldCondition condition, bool isMatched)
         => condition switch
