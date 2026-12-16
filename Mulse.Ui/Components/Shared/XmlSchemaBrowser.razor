@@ -19,7 +19,7 @@
                             <td><code>@field.Path</code></td>
                             <td>@(field.Required ? "Required" : "Optional") / @(field.Repeating ? "repeating" : "single") / @(field.Scalar ? "scalar" : "record")</td>
                             <td>@field.UnsupportedReason @(field.HasDefaultOrFixed ? "Schema default/fixed value" : null)</td>
-                            <td><button class="secondary-button" disabled="@(!field.Scalar || field.Repeating || field.UnsupportedReason is not null)" @onclick="() => Selected.InvokeAsync(new(root, field, tree.Namespaces))">Select @Side field</button></td>
+                            <td><button class="secondary-button" aria-label="Select @Side field @field.Path" disabled="@(!field.Scalar || field.Repeating || field.UnsupportedReason is not null)" @onclick="() => Selected.InvokeAsync(new(root, field, tree.Namespaces))">Select @Side field</button></td>
                         </tr>
                     }
                 </tbody>

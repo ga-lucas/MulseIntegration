@@ -46,7 +46,43 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
-        app.MapPost("/api/flow-designer/xml-mapping/compile", (XmlMappingCompileRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+        app.MapPost("/api/flow-designer/xslt/structure/connect", (XsltStructuralConnectRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Connect(request, cancellationToken));
+            })
+            .WithName("ProposeXsltSchemaFieldConnection")
+            .WithSummary("Propose one schema-assisted source-field connection to an exact output leaf")
+            .WithDescription("Requires explicitly selected source and target XSDs, unique non-repeating simple string fields, an existing stylesheet prefix binding, and a protected target handle bound to both schemas. The proposal does not change the flow; review, synthetic comparison and explicit application are required.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xslt/structure/remove", (XsltStructuralRemoveRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Remove(request, cancellationToken));
+            })
+            .WithName("ProposeXsltLiteralRemoval")
+            .WithSummary("Propose removal of one exact literal child of the static document-root output")
+            .WithDescription("Rejects stale handles, unsupported subtrees and schema-invalid resulting sequences. The proposal requires source review, synthetic comparison and explicit application; comments and processing instructions cannot be removed as part of the output subtree.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xslt/structure/reorder", (XsltStructuralReorderRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Reorder(request, cancellationToken));
+            })
+            .WithName("ProposeXsltLiteralReorder")
+            .WithSummary("Propose one source-backed swap of adjacent static output elements")
+            .WithDescription("Both protected handles bind the exact source, schema, owner, revision and reorder analysis. Only adjacent literal elements may swap across whitespace; comments, instructions, CDATA and significant text are barriers. An optional target XSD checks the resulting direct-child sequence. The proposal requires source review, synthetic comparison and explicit application.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        app.MapPost("/api/flow-designer/xml-mapping/compile",  (XmlMappingCompileRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";
                 cancellationToken.ThrowIfCancellationRequested();

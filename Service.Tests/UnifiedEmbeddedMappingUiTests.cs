@@ -182,6 +182,7 @@ public sealed class UnifiedEmbeddedMappingUiTests
     [Theory]
     [InlineData("<not-json>")]
     [InlineData("{\"version\":2,\"roots\":[]}")]
+    [InlineData("{\"version\":1,\"version\":1,\"roots\":[]}")]
     [InlineData("{\"version\":1,\"roots\":[{\"id\":1,\"shapeType\":\"Transform\"}]}")]
     public async Task InvalidOdxInventory_FailsExplicitlyWithoutPartialInventory(string source)
     {
@@ -352,6 +353,45 @@ public sealed class UnifiedEmbeddedMappingUiTests
             Assert.Equal("false", adapter.GetProperty("settings").GetProperty("expectsResponse").GetString());
             Assert.Contains("Reviewed", adapter.GetProperty("pipeline")[0].GetProperty("settings").GetProperty("xsltText").GetString()!);
             Assert.Equal(source, settings["programJson"]);
+        });
+    }
+
+    [Fact]
+    public async Task OdxSendPipeline_DuplicateSourcePropertiesKeepBindingsReadOnly()
+    {
+        var validSource = Source();
+        var ambiguousSource = validSource.Replace("\"version\":1", "\"version\":1,\"version\":1", StringComparison.Ordinal);
+        using var parsedSource = JsonDocument.Parse(validSource);
+        var sendId = parsedSource.RootElement.GetProperty("roots")[0].GetProperty("children")[0].GetProperty("children")[1].GetProperty("id").GetInt32();
+        var sends = JsonSerializer.Serialize(new[] { new { nodeId = sendId, module = "sink", settings = new Dictionary<string, string>(), pipeline = new[] { new { module = "xslt-render", settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing } } } } });
+        var settings = new Dictionary<string, string> { ["programJson"] = ambiguousSource, ["sendsJson"] = sends };
+        var originalSends = settings["sendsJson"];
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("odx ambiguous source");
+        var editor = new OdxSendEditor();
+        Set(editor, "Settings", settings);
+        Set(editor, "Modules", Modules);
+        Set(editor, "Workspace", workspace);
+        Set(editor, "MappingOnly", true);
+        Invoke(editor, "OnParametersSet");
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "EditPipelines").Status);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_sourceError").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalSends, settings["sendsJson"]);
+
+        var activator = new Capture();
+        using var http = new HttpClient { BaseAddress = new("http://localhost/") };
+        await using var services = Services(http, activator);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<OdxSendEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings, ["Modules"] = Modules, ["MappingOnly"] = true }));
+            var html = rendered.ToHtmlString();
+            Assert.Contains("Unable to list program sends", html);
+            Assert.Contains("Renderer-stage editing is read-only", html);
+            Assert.DoesNotContain("Pipeline stage renderer", html);
+            Assert.Empty(activator.Pipelines);
+            Assert.Equal(originalSends, settings["sendsJson"]);
         });
     }
 

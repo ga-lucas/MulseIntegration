@@ -23,7 +23,7 @@ internal sealed class XsltStructuralInsertion
 
     public IReadOnlyList<XsltInsertionParent> Parents { get; }
 
-    public static XsltStructuralInsertion Analyze(string source, CancellationToken cancellationToken)
+    public static XsltStructuralInsertion Analyze(string source, CancellationToken cancellationToken, bool staticRootOnly = false, bool staticRootRemovalOnly = false, bool staticRootConnectOnly = false, bool staticRootReorderOnly = false)
     {
         var analysis = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(source), cancellationToken);
         if (analysis.Classification != "FullySupported")
@@ -38,6 +38,42 @@ internal sealed class XsltStructuralInsertion
             cancellationToken.ThrowIfCancellationRequested();
             var element = elements[index];
             if (element.Name.Namespace == Xsl || !element.Ancestors(Xsl + "template").Any()) continue;
+            if (staticRootOnly)
+            {
+                try { ValidateStaticRoot(element); }
+                catch (ArgumentException) { continue; }
+            }
+            if (staticRootRemovalOnly)
+            {
+                try
+                {
+                    if (element.Parent is not XElement outputRoot) continue;
+                    ValidateStaticRoot(outputRoot);
+                    if (element.DescendantNodes().Any(node => node is XComment or XProcessingInstruction)) continue;
+                }
+                catch (ArgumentException) { continue; }
+            }
+            if (staticRootConnectOnly)
+            {
+                try
+                {
+                    var outputRoot = element.Ancestors().FirstOrDefault(candidate => candidate.Parent?.Name == Xsl + "template"
+                        && (string?)candidate.Parent.Attribute("match") == "/");
+                    if (outputRoot is null || ReferenceEquals(outputRoot, element)) continue;
+                    ValidateStaticRoot(outputRoot);
+                    if (!IsStaticSchemaPath(outputRoot, element) || !IsConnectableTarget(element)) continue;
+                }
+                catch (ArgumentException) { continue; }
+            }
+            if (staticRootReorderOnly)
+            {
+                try
+                {
+                    if (element.Parent is not XElement outputRoot) continue;
+                    ValidateStaticRoot(outputRoot);
+                }
+                catch (ArgumentException) { continue; }
+            }
             var handle = Guid.NewGuid();
             parents.Add(new(handle, element.Name, index, ((IXmlLineInfo)element).LineNumber));
             indexes.Add(handle, index);
@@ -54,6 +90,115 @@ internal sealed class XsltStructuralInsertion
 
     public string AppendToStaticRoot(string currentSource, Guid parentHandle, string qualifiedName, CancellationToken cancellationToken)
         => AppendCore(currentSource, parentHandle, qualifiedName, null, cancellationToken, staticRootOnly: true);
+
+    public string ConnectStaticRootField(string currentSource, Guid targetHandle, string sourceSchema, string sourcePath,
+        string targetSchema, string targetPath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(_source, currentSource, StringComparison.Ordinal))
+            throw new ArgumentException("The stylesheet changed; analyze it again before connecting a field.");
+        if (!_parents.TryGetValue(targetHandle, out var index))
+            throw new ArgumentException("The target field is stale or does not belong to this analysis.");
+        var document = XDocument.Parse(_source, LoadOptions.PreserveWhitespace);
+        var target = document.Root!.DescendantsAndSelf().ElementAt(index);
+        var outputRoot = target.Ancestors().FirstOrDefault(candidate => candidate.Parent?.Name == Xsl + "template"
+            && (string?)candidate.Parent.Attribute("match") == "/");
+        if (outputRoot is null || ReferenceEquals(outputRoot, target))
+            throw new ArgumentException("A connection requires an exact target leaf beneath the static output root.");
+        ValidateStaticRoot(outputRoot);
+        if (!IsStaticSchemaPath(outputRoot, target) || !IsConnectableTarget(target))
+            throw new ArgumentException("The selected target must be an empty or single-value-expression leaf on a static literal output path.");
+        var sourceField = ResolveStringSchemaField(sourceSchema, sourcePath, cancellationToken);
+        var targetField = ResolveStringSchemaField(targetSchema, targetPath, cancellationToken);
+        var sourcePathNames = ResolveSchemaPath(sourceSchema, sourcePath, cancellationToken);
+        var targetPathNames = ResolveSchemaPath(targetSchema, targetPath, cancellationToken);
+        var outputPathNames = target.AncestorsAndSelf().TakeWhile(element => !ReferenceEquals(element, outputRoot))
+            .Reverse().Select(element => element.Name).Prepend(outputRoot.Name).ToArray();
+        if (!targetPathNames.SequenceEqual(outputPathNames))
+            throw new ArgumentException("The selected target XSD path must identify this exact output leaf.");
+        if (!sourceField.Scalar || sourceField.Repeating || sourceField.UnsupportedReason is not null
+            || !targetField.Scalar || targetField.Repeating || targetField.UnsupportedReason is not null)
+            throw new ArgumentException("Connections require unique, non-repeating, supported simple string fields at both schema ends.");
+        var outputParent = target.Parent!;
+        var targetParentPath = targetPathNames.Take(targetPathNames.Count - 1).ToArray();
+        ValidateTargetSequence(outputParent, targetParentPath, outputParent.Elements().Select(element => element.Name).ToArray(), targetSchema, cancellationToken);
+        var xpath = BuildXPath(sourcePathNames, target);
+        var valueOf = target.Element(Xsl + "value-of");
+        if (valueOf is null) target.Add(new XElement(Xsl + "value-of", new XAttribute("select", xpath)));
+        else valueOf.SetAttributeValue("select", xpath);
+        var proposed = XsltVisualProposal.Serialize(document);
+        var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
+        if (checkedProposal.Classification != "FullySupported")
+            throw new ArgumentException("The connection leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
+        return proposed;
+    }
+
+    public string ReorderStaticRootSiblings(string currentSource, Guid elementHandle, Guid adjacentHandle, string? targetSchema,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(_source, currentSource, StringComparison.Ordinal))
+            throw new ArgumentException("The stylesheet changed; analyze it again before reordering elements.");
+        if (!_parents.TryGetValue(elementHandle, out var elementIndex) || !_parents.TryGetValue(adjacentHandle, out var adjacentIndex)
+            || elementHandle == adjacentHandle)
+            throw new ArgumentException("Both reorder targets must be distinct elements from this analysis.");
+        var document = XDocument.Parse(_source, LoadOptions.PreserveWhitespace);
+        var elements = document.Root!.DescendantsAndSelf().ToArray();
+        var element = elements[elementIndex];
+        var adjacent = elements[adjacentIndex];
+        if (element.Parent is not XElement outputRoot || !ReferenceEquals(adjacent.Parent, outputRoot))
+            throw new ArgumentException("Reordering requires siblings under the same static output root.");
+        ValidateStaticRoot(outputRoot);
+        var siblingElements = outputRoot.Elements().ToArray();
+        var elementPosition = Array.IndexOf(siblingElements, element);
+        var adjacentPosition = Array.IndexOf(siblingElements, adjacent);
+        if (Math.Abs(elementPosition - adjacentPosition) != 1)
+            throw new ArgumentException("Only one-step moves between adjacent output elements are supported.");
+        var earlier = elementPosition < adjacentPosition ? element : adjacent;
+        var later = elementPosition < adjacentPosition ? adjacent : element;
+        var between = earlier.NodesAfterSelf().TakeWhile(node => !ReferenceEquals(node, later)).ToArray();
+        if (between.Any(node => node is not XText text || node is XCData || !string.IsNullOrWhiteSpace(text.Value)))
+            throw new ArgumentException("Reordering cannot cross comments, processing instructions, instructions, CDATA or significant text.");
+        var after = later.NextNode;
+        earlier.Remove();
+        later.Remove();
+        var firstGap = between.FirstOrDefault();
+        if (firstGap is not null) firstGap.AddBeforeSelf(later);
+        else if (after is not null) after.AddBeforeSelf(later);
+        else outputRoot.Add(later);
+        if (after is not null) after.AddBeforeSelf(earlier);
+        else outputRoot.Add(earlier);
+        if (targetSchema is not null)
+            ValidateTargetSequence(outputRoot, outputRoot.Elements().Select(child => child.Name).ToArray(), targetSchema, cancellationToken);
+        var proposed = XsltVisualProposal.Serialize(document);
+        var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
+        if (checkedProposal.Classification != "FullySupported")
+            throw new ArgumentException("The reorder leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
+        return proposed;
+    }
+
+    public string RemoveStaticRootChild(string currentSource, Guid elementHandle, string? targetSchema, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(_source, currentSource, StringComparison.Ordinal))
+            throw new ArgumentException("The stylesheet changed; analyze it again before removing an element.");
+        if (!_parents.TryGetValue(elementHandle, out var index))
+            throw new ArgumentException("The removal target is stale or does not belong to this analysis.");
+        var document = XDocument.Parse(_source, LoadOptions.PreserveWhitespace);
+        var element = document.Root!.DescendantsAndSelf().ElementAt(index);
+        if (element.Parent is not XElement outputRoot) throw new ArgumentException("Removal requires an exact literal child of the static output root.");
+        ValidateStaticRoot(outputRoot);
+        if (element.DescendantNodes().Any(node => node is XComment or XProcessingInstruction))
+            throw new ArgumentException("Removal cannot discard comments or processing instructions inside the selected output subtree.");
+        if (targetSchema is not null)
+            ValidateTargetSequence(outputRoot, outputRoot.Elements().Where(child => !ReferenceEquals(child, element)).Select(child => child.Name).ToArray(), targetSchema, cancellationToken);
+        element.Remove();
+        var proposed = XsltVisualProposal.Serialize(document);
+        var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
+        if (checkedProposal.Classification != "FullySupported")
+            throw new ArgumentException("The removal leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
+        return proposed;
+    }
 
     public string AppendWithTargetSchema(string currentSource, Guid parentHandle, string qualifiedName, string targetSchema, CancellationToken cancellationToken)
     {
@@ -107,6 +252,113 @@ internal sealed class XsltStructuralInsertion
         return proposed;
     }
 
+    private static bool IsConnectableTarget(XElement element)
+    {
+        if (element.Name.Namespace == Xsl) return false;
+        var nodes = element.Nodes().ToArray();
+        return nodes.Length == 0 || nodes.Length == 1 && nodes[0] is XElement valueOf
+            && valueOf.Name == Xsl + "value-of" && valueOf.Attributes().Count(attribute => !attribute.IsNamespaceDeclaration) == 1
+            && valueOf.Attribute("select") is not null;
+    }
+
+    private static bool IsStaticSchemaPath(XElement outputRoot, XElement target)
+    {
+        if (!target.Ancestors().Any(element => ReferenceEquals(element, outputRoot))) return false;
+        var containers = target.Ancestors().TakeWhile(element => !ReferenceEquals(element, outputRoot)).Reverse().Prepend(outputRoot);
+        foreach (var container in containers)
+        {
+            if (container.Nodes().Any(node => node is XCData || node is XText text && !string.IsNullOrWhiteSpace(text.Value)
+                || node is XElement child && child.Name.Namespace == Xsl)) return false;
+        }
+        return true;
+    }
+
+    private static IReadOnlyList<XName> ResolveSchemaPath(string schemaText, string path, CancellationToken cancellationToken)
+    {
+        if (path.Length > 2048 || !path.StartsWith('/', StringComparison.Ordinal))
+            throw new ArgumentException("Select a bounded absolute element path from the inspected schema.");
+        var schemaDocument = XmlMappingSchemas.ReadXml(schemaText);
+        XNamespace xs = XmlSchema.Namespace;
+        if (schemaDocument.Descendants().Any(element => element.Name == xs + "import" || element.Name == xs + "include"
+            || element.Name == xs + "redefine" || element.Name == xs + "override"))
+            throw new ArgumentException("Schema-assisted connections require self-contained schemas without imports or includes.");
+        var tree = XmlSchemaInspector.Analyze([schemaText], cancellationToken);
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length is < 2 or > 32) throw new ArgumentException("Schema-assisted paths require a root and at most 31 child elements.");
+        var names = new List<XName>(segments.Length);
+        foreach (var segment in segments)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (segment.Contains('@') || segment.Contains('[') || segment.Contains(']'))
+                throw new ArgumentException("Schema-assisted connections support element paths only, without attributes or predicates.");
+            var parts = segment.Split(':');
+            if (parts.Length is < 1 or > 2) throw new ArgumentException("The selected schema path is not a simple element path.");
+            var ns = parts.Length == 1 ? string.Empty : tree.Namespaces.GetValueOrDefault(parts[0])
+                ?? throw new ArgumentException("The selected schema path contains an unknown namespace prefix.");
+            try { XmlConvert.VerifyNCName(parts[^1]); }
+            catch (XmlException exception) { throw new ArgumentException("The selected schema path contains an invalid XML name.", exception); }
+            names.Add(XName.Get(parts[^1], ns));
+        }
+        if (!tree.Roots.Any(root => root.Path == "/" + segments[0]))
+            throw new ArgumentException("The selected path does not begin at a unique global root in the supplied schema.");
+        var matches = tree.Roots.SelectMany(root => root.Fields).Count(field => field.Path == path);
+        if (matches != 1) throw new ArgumentException("The selected schema path is ambiguous or unavailable.");
+        return names;
+    }
+
+    private static XmlSchemaField ResolveStringSchemaField(string schemaText, string path, CancellationToken cancellationToken)
+    {
+        var names = ResolveSchemaPath(schemaText, path, cancellationToken);
+        var tree = XmlSchemaInspector.Analyze([schemaText], cancellationToken);
+        var matches = tree.Roots.SelectMany(root => root.Fields).Where(field => field.Path == path).ToArray();
+        var field = matches.Length == 1 ? matches[0] : throw new ArgumentException("The selected schema path is ambiguous or unavailable.");
+        var schema = XmlMappingSchemas.Compile([schemaText], cancellationToken);
+        var current = schema.GlobalElements[new XmlQualifiedName(names[0].LocalName, names[0].NamespaceName)] as XmlSchemaElement
+            ?? throw new ArgumentException("The selected schema root is unavailable.");
+        for (var index = 1; index < names.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (current.MaxOccurs != 1 || current.ElementSchemaType is not XmlSchemaComplexType complex
+                || complex.ContentTypeParticle is not XmlSchemaSequence sequence || sequence.MaxOccurs != 1 || sequence.Items.Count > 512
+                || sequence.Items.Cast<XmlSchemaObject>().Any(item => item is not XmlSchemaElement))
+                throw new ArgumentException("Schema-assisted paths require bounded, non-repeating element sequences without choices or wildcards.");
+            var declarations = sequence.Items.OfType<XmlSchemaElement>()
+                .Where(item => item.QualifiedName == new XmlQualifiedName(names[index].LocalName, names[index].NamespaceName)).ToArray();
+            if (declarations.Length != 1)
+                throw new ArgumentException("Schema-assisted paths require one unambiguous direct element declaration at each step.");
+            current = declarations[0];
+        }
+        ValidateStringElement(current);
+        return field;
+    }
+
+    private static void ValidateStringElement(XmlSchemaElement element)
+    {
+        if (element.MaxOccurs != 1 || element.IsAbstract || element.IsNillable || !element.SubstitutionGroup.IsEmpty
+            || element.ElementSchemaType?.Datatype?.TypeCode != XmlTypeCode.String)
+            throw new ArgumentException("Schema-assisted connections support only non-repeating, non-nillable simple xs:string elements without substitutions.");
+    }
+
+    private static string BuildXPath(IReadOnlyList<XName> names, XElement context)
+    {
+        var segments = new List<string>(names.Count);
+        foreach (var name in names)
+        {
+            if (name.NamespaceName.Length == 0) segments.Add(name.LocalName);
+            else
+            {
+                var prefix = context.AncestorsAndSelf().SelectMany(element => element.Attributes().Where(attribute => attribute.IsNamespaceDeclaration))
+                    .Select(attribute => (Prefix: attribute.Name.Namespace == XNamespace.Xmlns ? attribute.Name.LocalName : "", Namespace: attribute.Value))
+                    .GroupBy(binding => binding.Prefix, StringComparer.Ordinal).Select(group => group.First())
+                    .FirstOrDefault(binding => binding.Prefix.Length > 0 && binding.Namespace == name.NamespaceName).Prefix;
+                if (string.IsNullOrEmpty(prefix) || context.GetNamespaceOfPrefix(prefix) != name.Namespace)
+                    throw new ArgumentException("Every namespaced source element must have an existing, non-default stylesheet prefix binding at the target.");
+                segments.Add(prefix + ":" + name.LocalName);
+            }
+        }
+        return "/" + string.Join("/", segments);
+    }
+
     private static void ValidateStaticRoot(XElement parent)
     {
         if (parent.Parent?.Name != Xsl + "template" || (string?)parent.Parent.Attribute("match") != "/" || parent.Parent.Elements().Count() != 1)
@@ -126,6 +378,13 @@ internal sealed class XsltStructuralInsertion
     }
 
     private static void ValidateTargetSequence(XElement parent, XName childName, string schemaText, CancellationToken cancellationToken)
+        => ValidateTargetSequence(parent, parent.Elements().Select(element => element.Name).Append(childName).ToArray(), schemaText, cancellationToken);
+
+    private static void ValidateTargetSequence(XElement parent, XName[] children, string schemaText, CancellationToken cancellationToken)
+        => ValidateTargetSequence(parent, [parent.Name], children, schemaText, cancellationToken);
+
+    private static void ValidateTargetSequence(XElement parent, IReadOnlyList<XName> parentPath, XName[] children,
+        string schemaText, CancellationToken cancellationToken)
     {
         XNamespace xs = XmlSchema.Namespace;
         var schemaDocument = XmlMappingSchemas.ReadXml(schemaText);
@@ -134,15 +393,21 @@ internal sealed class XsltStructuralInsertion
         var schemas = XmlMappingSchemas.Compile([schemaText], cancellationToken);
         var substitutionHeads = schemas.GlobalElements.Values.Cast<XmlSchemaElement>()
             .Select(element => element.SubstitutionGroup).Where(name => !name.IsEmpty).ToHashSet();
-        var root = schemas.GlobalElements[new XmlQualifiedName(parent.Name.LocalName, parent.Name.NamespaceName)] as XmlSchemaElement;
-        if (root is null || root.IsAbstract || !root.SubstitutionGroup.IsEmpty || substitutionHeads.Contains(root.QualifiedName)
-            || root.ElementSchemaType is not XmlSchemaComplexType complex || complex.IsMixed || complex.ContentModel is not null
-            || complex.ContentTypeParticle is not XmlSchemaSequence sequence || sequence.MinOccurs != 1 || sequence.MaxOccurs != 1)
-            throw new ArgumentException("The target root must have an unambiguous non-repeating simple sequence without substitutions.");
-        if (sequence.Items.Count > 512) throw new ArgumentException("Schema-assisted insertion supports at most 512 sequence declarations.");
+        var current = schemas.GlobalElements[new XmlQualifiedName(parentPath[0].LocalName, parentPath[0].NamespaceName)] as XmlSchemaElement;
+        for (var index = 1; index < parentPath.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var sequence = GetSimpleSequence(current, substitutionHeads);
+            var matches = sequence.Items.OfType<XmlSchemaElement>()
+                .Where(element => element.QualifiedName == new XmlQualifiedName(parentPath[index].LocalName, parentPath[index].NamespaceName)).ToArray();
+            if (matches.Length != 1) throw new ArgumentException("The selected target path is ambiguous or unavailable in the target schema.");
+            current = matches[0];
+        }
+        var targetSequence = GetSimpleSequence(current, substitutionHeads);
+        if (targetSequence.Items.Count > 512) throw new ArgumentException("Schema-assisted insertion supports at most 512 sequence declarations.");
         var declarations = new List<XmlSchemaElement>();
         var names = new HashSet<XmlQualifiedName>();
-        foreach (XmlSchemaObject item in sequence.Items)
+        foreach (XmlSchemaObject item in targetSequence.Items)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (item is not XmlSchemaElement element || element.MinOccurs > 1 || element.MaxOccurs != 1 || element.IsAbstract
@@ -152,15 +417,25 @@ internal sealed class XsltStructuralInsertion
                 throw new ArgumentException("The target sequence contains ambiguous duplicate declarations.");
             declarations.Add(element);
         }
-        var children = parent.Elements().Select(element => element.Name).Append(childName).ToArray();
         var position = 0;
         foreach (var declaration in declarations)
         {
             var name = XName.Get(declaration.QualifiedName.Name, declaration.QualifiedName.Namespace);
             if (position < children.Length && children[position] == name) position++;
-            else if (declaration.MinOccurs > 0) throw new ArgumentException("The resulting target sequence is missing a required element or is out of order.");
+            else if (declaration.MinOccurs > 0)
+                throw new ArgumentException("The resulting target sequence is missing a required element or is out of order.");
         }
         if (position != children.Length)
-            throw new ArgumentException("The selected element is not allowed at the end of the target sequence or exceeds its cardinality.");
+            throw new ArgumentException("The resulting child sequence is not allowed by the target schema.");
+    }
+
+    private static XmlSchemaSequence GetSimpleSequence(XmlSchemaElement? element, HashSet<XmlQualifiedName> substitutionHeads)
+    {
+        if (element is null || element.IsAbstract || !element.SubstitutionGroup.IsEmpty || substitutionHeads.Contains(element.QualifiedName)
+            || element.MaxOccurs != 1 || element.ElementSchemaType is not XmlSchemaComplexType complex || complex.IsMixed
+            || complex.ContentModel is not null || complex.ContentTypeParticle is not XmlSchemaSequence sequence
+            || sequence.MinOccurs != 1 || sequence.MaxOccurs != 1)
+            throw new ArgumentException("The target path must use unambiguous non-repeating elements with simple sequences and no substitutions.");
+        return sequence;
     }
 }

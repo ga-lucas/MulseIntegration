@@ -50,9 +50,16 @@
                                 ValueChanged='value => SetResponse(send, value)' />
                 <p class="field-hint">Requires a request-response delivery module. Captures the transport reply; it does not route a named program receive.</p>
                 }
-                <CascadingValue Value="GetSendScope(send)">
-                    <RenderPipelineEditor Owner="send" Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
-                </CascadingValue>
+                @if (_sourceError is null)
+                {
+                    <CascadingValue Value="GetSendScope(send)">
+                        <RenderPipelineEditor Owner="send" Value="@(send.PipelineDraft ?? JsonSerializer.Serialize(send.Pipeline, Options))" ValueChanged="value => ChangePipeline(send, value)" Modules="Modules" References="References" AllowEmpty="true" />
+                    </CascadingValue>
+                }
+                else
+                {
+                    <p class="field-hint" role="status">Renderer-stage editing is read-only until the ODX source bindings are repaired in Flow.</p>
+                }
                 @if (!MappingOnly) { <button type="button" class="secondary-button" @onclick="() => Remove(send)">Remove send adapter</button> }
             </fieldset>
         }
@@ -99,6 +106,7 @@
             {
                 if (source.Length > 8_000_000) throw new JsonException("Source program exceeds 8,000,000 characters.");
                 using var document = JsonDocument.Parse(source, new JsonDocumentOptions { MaxDepth = 256 });
+                MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "ODX source program");
                 if (document.RootElement.GetProperty("version").GetInt32() != 1) throw new JsonException("Expected a version-1 source program.");
                 var count = 0; var ids = new HashSet<int>();
                 void Visit(JsonElement nodes, int depth)
@@ -146,9 +154,11 @@
     {
         if (Workspace is null) { _workspaceScope = null; return; }
         _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Settings, "odx-sends", WorkspaceSnapshot);
+        var sourceOnly = _loadFailed || _sourceError is not null;
         Workspace.SetCapabilities(_workspaceScope.Identity,
-        [new("EditPipelines", _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable,
-            _loadFailed ? "Repair the authoritative send adapters JSON before editing pipelines." : "")]);
+        [new("EditPipelines", sourceOnly ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable,
+            _loadFailed ? "Repair the authoritative send adapters JSON before editing pipelines."
+                : _sourceError is not null ? "Repair the ODX source program before editing pipelines bound to its send identities." : "")]);
     }
     private MappingOwnerScope? GetSendScope(Send send)
     {

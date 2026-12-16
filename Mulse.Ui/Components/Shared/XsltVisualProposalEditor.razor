@@ -16,7 +16,7 @@
     <div hidden="@(Tabbed && _view != MapView.Graphical)" aria-label="Graphical mapping view">
     <MappingSchemaPrimer @ref="_schemaPrimer" Owner="Settings" TargetSchemaChanged="TargetSchemaChanged" />
     <p class="field-hint">Source-backed canvas for the supported XSLT subset. Unsupported stylesheets remain read-only; nothing is dropped.</p>
-    <p class="field-hint">Inline XSLT stays authoritative and cannot be safely converted to native mapping JSON. A limited empty element append is available below; connections, removals, reordering and arbitrary-XSLT conversion remain unavailable. This editor does not read paths or change renderer identity. Review the original/proposed source and compare synthetic output before applying. Serialization may normalize quotes, entities or declaration formatting. No-op proposals preserve source exactly.</p>
+    <p class="field-hint">Inline XSLT stays authoritative and is never converted to native mapping JSON. Supported XSLT can edit existing fields and propose a bounded static-root append, removal, adjacent-element reorder, or schema-assisted simple-string connection. These operations do not infer loops, conversions, conditions or missing-value behavior. Review the complete source and compare synthetic output before applying; serialization may normalize lexical XML. No-op proposals preserve source exactly.</p>
     <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeAsync">Analyze inline XSLT</button>
     @if (_analysis is null && !_busy && _error is null && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")))
     {
@@ -96,25 +96,104 @@
         {
             <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildProposalAsync">Build proposed XSLT</button>
             @if (Tabbed) { <p class="field-hint">Build opens Test to review the proposal and compare synthetic output before applying.</p> }
-            <details>
-                <summary>Append an empty output element</summary>
-                <p class="field-hint">Append under one static XML output root. A target XSD is optional; when supplied above it checks only the direct-child sequence, not full output validity, and is not attached or saved. Without an XSD, names, order and cardinality are not schema-checked. Text/HTML output and dynamic or mixed root children are rejected. Unapplied field edits must be applied or discarded first.</p>
+            <details open>
+                <summary>Structural XSLT edits</summary>
+                <p class="field-hint">Append one empty element under a static XML output root. An optional target XSD checks only the direct-child sequence; it is not attached or saved. Without an XSD, names, order and cardinality are not schema-checked. Unapplied field edits must be applied or discarded first.</p>
                 <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeStructureAsync">Find insertion parents</button>
-                @if (_structuralAnalysis is { } structure)
+                @if (_structuralAnalysis is { } structure && !_structuralRemoval && !_structuralConnect && !_structuralReorder)
                 {
-                    <label class="field-label">Insertion parent
-                        <select aria-label="XSLT insertion parent" value="@_structuralParent" @onchange="SetStructuralParent">
-                            <option value="">Select a parent</option>
-                            @foreach (var parent in structure.Parents)
-                            {
-                                <option value="@parent.Handle">Line @parent.Line: @parent.Name (source node @parent.NodeIndex)</option>
-                            }
-                        </select>
-                    </label>
-                    <label class="field-label">New element qualified name (prefix must already be declared)
-                        <input aria-label="XSLT new element name" value="@_structuralName" @oninput="SetStructuralName" />
-                    </label>
-                    <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildStructuralProposalAsync">Propose empty element</button>
+                    @if (structure.Parents.Count == 0)
+                    {
+                        <p role="status" aria-label="No eligible static document-root output element">No eligible static document-root output element is available for this bounded append. The stylesheet remains unchanged.</p>
+                    }
+                    else
+                    {
+                        <label class="field-label">Insertion parent
+                            <select aria-label="XSLT insertion parent" value="@_structuralParent" @onchange="SetStructuralParent">
+                                <option value="">Select a parent</option>
+                                @foreach (var parent in structure.Parents)
+                                {
+                                    <option value="@parent.Handle">Line @parent.Line: @parent.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <label class="field-label">New element qualified name (prefix must already be declared)
+                            <input aria-label="XSLT new element name" value="@_structuralName" @oninput="SetStructuralName" />
+                        </label>
+                        <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_structuralParent) || string.IsNullOrWhiteSpace(_structuralName))" @onclick="BuildStructuralProposalAsync">Propose empty element</button>
+                    }
+                }
+                <h5>Connect a schema field</h5>
+                <p class="field-hint">Inspect both XSDs above, select one simple source field and the matching target field, then choose an existing static output leaf at that target path. Nested literal sequences are supported; paths containing repeated/ambiguous schema structures or XSLT control-flow barriers are not. Only non-repeating xs:string elements are supported; namespaced source paths require an existing stylesheet prefix. No loop, conversion, condition or missing-value policy is inferred.</p>
+                <button type="button" class="secondary-button" disabled="@(_busy || !CanAnalyzeConnection)" @onclick="AnalyzeConnectionStructureAsync">Find connectable output fields</button>
+                @if (_structuralAnalysis is { } connectionStructure && _structuralConnect)
+                {
+                    @if (connectionStructure.Parents.Count == 0)
+                    {
+                        <p role="status">No empty or single-value-expression direct output leaves are available. The stylesheet remains unchanged.</p>
+                    }
+                    else
+                    {
+                        <label class="field-label">Output field to connect
+                            <select aria-label="XSLT connection target" value="@_structuralParent" @onchange="SetStructuralParent">
+                                <option value="">Select an output field</option>
+                                @foreach (var target in connectionStructure.Parents)
+                                {
+                                    <option value="@target.Handle">Line @target.Line: @target.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_structuralParent))" @onclick="BuildStructuralProposalAsync">Propose field connection</button>
+                    }
+                }
+                <h5>Remove an output element</h5>
+                <p class="field-hint">Remove one selected direct child of the static output root, including its entire output subtree and emitted text. Targets containing comments or processing instructions are unavailable. A supplied XSD checks the resulting sequence, not full output validity.</p>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeRemovalStructureAsync">Find removable elements</button>
+                @if (_structuralAnalysis is { } removalStructure && _structuralRemoval)
+                {
+                    @if (removalStructure.Parents.Count == 0)
+                    {
+                        <p role="status">No eligible output elements are available for this bounded removal. The stylesheet remains unchanged.</p>
+                    }
+                    else
+                    {
+                        <label class="field-label">Output element to remove
+                            <select aria-label="XSLT removal target" value="@_structuralParent" @onchange="SetStructuralParent">
+                                <option value="">Select an element</option>
+                                @foreach (var element in removalStructure.Parents)
+                                {
+                                    <option value="@element.Handle">Line @element.Line: @element.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_structuralParent))" @onclick="BuildStructuralProposalAsync">Propose element removal</button>
+                    }
+                }
+                <h5>Reorder adjacent output elements</h5>
+                <p class="field-hint">Select one direct child of the static output root, then move it one position earlier or later. Whitespace stays in place; comments, instructions, CDATA and significant text block crossing. An optional target XSD checks the resulting sequence.</p>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeReorderStructureAsync">Find reorderable elements</button>
+                @if (_structuralAnalysis is { } reorderStructure && _structuralReorder)
+                {
+                    @if (reorderStructure.Parents.Count == 0)
+                    {
+                        <p role="status">No direct output elements are available for this bounded reorder. The stylesheet remains unchanged.</p>
+                    }
+                    else
+                    {
+                        <label class="field-label">Output element to move
+                            <select aria-label="XSLT reorder target" value="@_structuralParent" @onchange="SetStructuralParent">
+                                <option value="">Select an element</option>
+                                @foreach (var element in reorderStructure.Parents)
+                                {
+                                    <option value="@element.Handle">Line @element.Line: @element.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <div class="action-row" role="group" aria-label="Move selected output element">
+                            <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(ReorderNeighbor(earlier: true)))" @onclick="() => BuildReorderProposalAsync(earlier: true)">Move selected output element earlier</button>
+                            <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(ReorderNeighbor(earlier: false)))" @onclick="() => BuildReorderProposalAsync(earlier: false)">Move selected output element later</button>
+                        </div>
+                    }
                 }
                 @if (_structuralAnalysis is not null || _structuralProposal)
                 {
@@ -154,7 +233,19 @@
     @if (_proposed is not null)
     {
         <h4>Review source changes</h4>
-        @if (_structuralProposal)
+        @if (_structuralProposal && _structuralConnect)
+        {
+            <p>Proposed connection from <code>@_structuralSourcePath</code> to <code>@_structuralTargetPath</code>, using the explicitly selected source and target XSDs. Only a simple string value expression is added or replaced; no other mapping behavior is inferred. Review source and synthetic output before applying.</p>
+        }
+        else if (_structuralProposal && _structuralReorder)
+        {
+            <p>Proposed one-position reorder of <code>@_structuralAnalysis?.Parents.FirstOrDefault(element => element.Handle == _structuralParent)?.Name</code>. Whitespace remains in place. @(_structuralSchema.Length == 0 ? "No target XSD was supplied; the resulting sequence was not schema-checked." : "The supplied target XSD was used to check the resulting direct-child sequence only.") Review source and synthetic output before applying.</p>
+        }
+        else if (_structuralProposal && _structuralRemoval)
+        {
+            <p>Proposed removal of <code>@_structuralAnalysis?.Parents.FirstOrDefault(element => element.Handle == _structuralParent)?.Name</code> and its complete output subtree, including emitted text and CDATA. @(_structuralSchema.Length == 0 ? "No target XSD was supplied; required elements and order were not schema-checked." : "The supplied target XSD was used to check the resulting direct-child sequence only.") Full source and synthetic output comparisons are required before applying.</p>
+        }
+        else if (_structuralProposal)
         {
             <p>Proposed append of <code>@_structuralName</code>. @(_structuralSchema.Length == 0 ? "No target XSD was supplied; element name, order and cardinality were not schema-checked." : "The supplied target XSD was used for a limited sequence check only.") Full source comparison below includes any serialization changes.</p>
         }
@@ -216,8 +307,10 @@
     private XsltStructuralAnalysisResponseViewModel? _structuralAnalysis;
     private readonly string _structuralClientOwner = Guid.NewGuid().ToString("N");
     private long _structuralSerial, _structuralSchemaRevision;
-    private string _structuralSchema = "", _structuralParent = "", _structuralName = "";
-    private bool _structuralProposal;
+    private string _structuralSchema = "", _structuralSourceSchema = "", _structuralParent = "", _structuralName = "", _structuralAdjacent = "";
+    private string _structuralSourcePath = "", _structuralTargetPath = "";
+    private long _structuralSourceSchemaRevision, _structuralSelectionRevision;
+    private bool _structuralProposal, _structuralRemoval, _structuralConnect, _structuralReorder;
     private void RefreshWorkspace()
     {
         if (MappingWorkspace is null)
@@ -253,7 +346,7 @@
             new("Analyze", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be analyzed; paths and references are not resolved."),
             new("EditFields", status, supported ? "" : "The stylesheet is outside the supported visual subset and remains source-only."),
             new("BuildProposal", canBuild ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canBuild ? "" : "Analyze the current supported stylesheet before proposing field edits."),
-            new("StructuralEdit", canStructure ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canStructure ? "" : "Analyze the current supported stylesheet and clear visual field drafts before a limited append proposal."),
+            new("StructuralEdit", canStructure ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canStructure ? "" : "Analyze the current supported stylesheet and clear visual field drafts before proposing a bounded append, removal, adjacent reorder, or explicitly schema-backed field connection."),
             new("Preview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be previewed."),
             new("RetainReview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT reviews can be retained."),
             new("Apply", canApply ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, canApply ? "" : "Build, compare and review a changed proposal before applying.")
@@ -277,10 +370,11 @@
         _structuralAnalysis = null;
         _structuralWorkspace = null;
         _structuralSnapshot = null;
-        _structuralSchema = _structuralParent = _structuralName = "";
+        _structuralSchema = _structuralSourceSchema = _structuralParent = _structuralName = _structuralAdjacent = "";
+        _structuralSourcePath = _structuralTargetPath = "";
         _structuralPending = false;
         if (_structuralProposal) _proposed = null;
-        _structuralProposal = false;
+        _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
     }
     private enum MapView { Graphical, Xslt, Test }
     private MapView _view;
@@ -404,8 +498,9 @@
         _structuralWorkspace = null;
         _structuralTicket = null;
         _structuralSnapshot = null;
-        _structuralSchema = _structuralParent = _structuralName = "";
-        _structuralPending = _structuralProposal = false;
+        _structuralSchema = _structuralSourceSchema = _structuralParent = _structuralName = _structuralAdjacent = "";
+        _structuralSourcePath = _structuralTargetPath = "";
+        _structuralPending = _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
         ClearComparison();
     }
     private void ClearComparison() { _before = _after = _error = null; _approved = false; _busy = false; _revision++; }
@@ -422,7 +517,8 @@
         _values[field.Id] = value;
         _proposed = null;
         _structuralAnalysis = null;
-        _structuralPending = _structuralProposal = false;
+        _structuralPending = _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
+        _structuralAdjacent = "";
         _status = null;
         ClearComparison();
         RecordWorkspaceMutation();
@@ -454,11 +550,22 @@
         && ReferenceEquals(_proposalWorkspace, MappingWorkspace) && _proposalSnapshot is { } snapshot && snapshot == Snapshot()
         && (!_structuralProposal || StructuralCurrent())
         && (MappingWorkspace is null || _proposalTicket is not null && MappingWorkspace.IsCurrent(_proposalTicket, snapshot));
-    private bool StructuralCurrent() => _structuralAnalysis is not null && ReferenceEquals(_structuralOwner, Settings)
-        && ReferenceEquals(_structuralWorkspace, MappingWorkspace) && _structuralSnapshot is { } snapshot && snapshot == Snapshot()
-        && _schemaPrimer is not null && _schemaPrimer.TryGetTargetSchema(Settings, out var schema, out var revision)
-        && schema == _structuralSchema && revision == _structuralSchemaRevision
-        && (MappingWorkspace is null || _structuralTicket is not null && MappingWorkspace.IsCurrent(_structuralTicket, snapshot));
+    private bool StructuralCurrent()
+    {
+        if (_structuralAnalysis is null || !ReferenceEquals(_structuralOwner, Settings)
+            || !ReferenceEquals(_structuralWorkspace, MappingWorkspace) || _structuralSnapshot is not { } snapshot || snapshot != Snapshot()
+            || _schemaPrimer is null || MappingWorkspace is not null && (_structuralTicket is null || !MappingWorkspace.IsCurrent(_structuralTicket, snapshot)))
+            return false;
+        if (_structuralConnect)
+            return _schemaPrimer.TryGetConnectionInputs(Settings, out var sourceSchema, out var targetSchema, out var source, out var target,
+                out var sourceRevision, out var targetRevision, out var selectionRevision)
+                && sourceSchema == _structuralSourceSchema && targetSchema == _structuralSchema
+                && source?.Field.Path == _structuralSourcePath && target?.Field.Path == _structuralTargetPath
+                && sourceRevision == _structuralSourceSchemaRevision && targetRevision == _structuralSchemaRevision
+                && selectionRevision == _structuralSelectionRevision;
+        return _schemaPrimer.TryGetTargetSchema(Settings, out var schema, out var revision)
+            && schema == _structuralSchema && revision == _structuralSchemaRevision;
+    }
     private bool UndoCurrent() => _undo is not null && ReferenceEquals(_undoOwner, Settings)
         && ReferenceEquals(_undoWorkspace, MappingWorkspace) && _undoSnapshot is { } snapshot && snapshot == Snapshot()
         && (MappingWorkspace is null || _undoTicket is not null && MappingWorkspace.IsCurrent(_undoTicket, snapshot));
@@ -468,12 +575,16 @@
         if (_structuralAnalysis is not null || _structuralProposal || _structuralPending)
         {
             CancelStructuralProposal();
-            _status = "The target XSD changed; find insertion parents again. The saved map is unchanged.";
+            _status = "The selected schemas or fields changed; analyze the current operation again. The saved map is unchanged.";
         }
         RefreshWorkspace();
         _ = InvokeAsync(StateHasChanged);
     }
     private bool _structuralPending;
+    private bool CanAnalyzeConnection => _schemaPrimer is not null
+        && _schemaPrimer.TryGetConnectionInputs(Settings, out _, out _, out var source, out var target, out _, out _, out _)
+        && source is { Field.Scalar: true, Field.Repeating: false, Field.UnsupportedReason: null }
+        && target is { Field.Scalar: true, Field.Repeating: false, Field.UnsupportedReason: null };
     private void CancelStructuralProposal()
     {
         _structuralPending = false;
@@ -482,15 +593,32 @@
         _structuralWorkspace = null;
         _structuralTicket = null;
         _structuralSnapshot = null;
-        _structuralSchema = _structuralParent = _structuralName = "";
+        _structuralSchema = _structuralSourceSchema = _structuralParent = _structuralName = _structuralAdjacent = "";
+        _structuralSourcePath = _structuralTargetPath = "";
         if (_structuralProposal) _proposed = null;
-        _structuralProposal = false;
+        _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
         ClearComparison();
     }
     private void SetStructuralParent(ChangeEventArgs args)
     {
         _structuralParent = args.Value?.ToString() ?? "";
+        _structuralAdjacent = "";
         InvalidateStructuralReview();
+    }
+    private string? ReorderNeighbor(bool earlier)
+    {
+        var parents = _structuralAnalysis?.Parents;
+        if (parents is null) return null;
+        var selectedIndex = -1;
+        for (var index = 0; index < parents.Count; index++)
+            if (parents[index].Handle == _structuralParent) { selectedIndex = index; break; }
+        var neighborIndex = selectedIndex + (earlier ? -1 : 1);
+        return neighborIndex >= 0 && neighborIndex < parents.Count ? parents[neighborIndex].Handle : null;
+    }
+    private Task BuildReorderProposalAsync(bool earlier)
+    {
+        _structuralAdjacent = ReorderNeighbor(earlier) ?? "";
+        return BuildStructuralProposalAsync();
     }
     private void SetStructuralName(ChangeEventArgs args)
     {
@@ -504,7 +632,12 @@
         _structuralProposal = _structuralPending = false;
         ClearComparison();
     }
-    private async Task AnalyzeStructureAsync()
+    private Task AnalyzeStructureAsync() => AnalyzeStructureCoreAsync(removal: false);
+    private Task AnalyzeRemovalStructureAsync() => AnalyzeStructureCoreAsync(removal: true);
+    private Task AnalyzeConnectionStructureAsync() => AnalyzeStructureCoreAsync(removal: false, connect: true);
+    private Task AnalyzeReorderStructureAsync() => AnalyzeStructureCoreAsync(removal: false, reorder: true);
+
+    private async Task AnalyzeStructureCoreAsync(bool removal, bool connect = false, bool reorder = false)
     {
         RefreshWorkspace();
         if (HasVisualEdits || !AnalysisCurrent() || _analysis?.Classification != "FullySupported")
@@ -512,7 +645,25 @@
         var primer = _schemaPrimer;
         if (primer is null || !primer.TryGetTargetSchema(Settings, out var schema, out var schemaRevision))
         { _error = "The target schema primer is not ready for this map. Reopen the current map and try again."; return; }
-        if (schema.Length > 0 && string.IsNullOrWhiteSpace(schema))
+        var sourceSchema = "";
+        var sourcePath = "";
+        var targetPath = "";
+        var sourceSchemaRevision = 0L;
+        var selectionRevision = 0L;
+        if (connect)
+        {
+            if (!primer.TryGetConnectionInputs(Settings, out sourceSchema, out schema, out var sourceSelection, out var targetSelection,
+                out sourceSchemaRevision, out schemaRevision, out selectionRevision)
+                || sourceSelection is null || targetSelection is null
+                || !sourceSelection.Field.Scalar || sourceSelection.Field.Repeating || sourceSelection.Field.UnsupportedReason is not null
+                || !targetSelection.Field.Scalar || targetSelection.Field.Repeating || targetSelection.Field.UnsupportedReason is not null)
+            { _error = "Inspect both XSDs and select supported, non-repeating scalar fields before analyzing a connection."; return; }
+            sourcePath = sourceSelection.Field.Path;
+            targetPath = targetSelection.Field.Path;
+            if (string.IsNullOrWhiteSpace(sourceSchema) || string.IsNullOrWhiteSpace(schema))
+            { _error = "Field connections require both explicitly selected source and target XSDs."; return; }
+        }
+        else if (schema.Length > 0 && string.IsNullOrWhiteSpace(schema))
         { _error = "The supplied target XSD is blank. Clear it or provide a valid XSD."; return; }
         CancelStructuralProposal();
         var revision = _revision;
@@ -526,33 +677,55 @@
         _error = _status = null;
         try
         {
-            var result = await ApiClient.AnalyzeXsltStructureAsync(new(_original, _structuralClientOwner, serial, schema.Length == 0 ? null : schema, StaticRootOnly: true), _lifetime.Token);
+            var result = await ApiClient.AnalyzeXsltStructureAsync(new(_original, _structuralClientOwner, serial, schema.Length == 0 ? null : schema,
+                StaticRootOnly: !removal && !connect && !reorder, StaticRootRemovalOnly: removal,
+                StaticRootConnectOnly: connect, SourceSchema: connect ? sourceSchema : null,
+                SourcePath: connect ? sourcePath : null, TargetPath: connect ? targetPath : null,
+                StaticRootReorderOnly: reorder), _lifetime.Token);
+            var inputsCurrent = connect
+                ? primer.TryGetConnectionInputs(Settings, out var currentSourceSchema, out var currentTargetSchema, out var currentSource, out var currentTarget,
+                    out var currentSourceRevision, out var currentTargetRevision, out var currentSelectionRevision)
+                    && currentSourceSchema == sourceSchema && currentTargetSchema == schema
+                    && currentSource?.Field.Path == sourcePath && currentTarget?.Field.Path == targetPath
+                    && currentSourceRevision == sourceSchemaRevision && currentTargetRevision == schemaRevision
+                    && currentSelectionRevision == selectionRevision
+                : primer.TryGetTargetSchema(Settings, out var currentSchema, out var currentSchemaRevision)
+                    && currentSchema == schema && currentSchemaRevision == schemaRevision;
             if (Current(revision, snapshot, workspace, ticket, epoch) && AnalysisCurrent()
-                && ReferenceEquals(primer, _schemaPrimer) && primer.TryGetTargetSchema(Settings, out var current, out var currentRevision)
-                && current == schema && currentRevision == schemaRevision)
+                && ReferenceEquals(primer, _schemaPrimer) && inputsCurrent)
             {
                 _structuralAnalysis = result;
+                _structuralRemoval = removal;
+                _structuralConnect = connect;
+                _structuralReorder = reorder;
                 _structuralWorkspace = workspace;
                 _structuralTicket = ticket;
                 _structuralOwner = Settings;
                 _structuralSnapshot = snapshot;
                 _structuralSchema = schema;
+                _structuralSourceSchema = sourceSchema;
                 _structuralSchemaRevision = schemaRevision;
+                _structuralSourceSchemaRevision = sourceSchemaRevision;
+                _structuralSelectionRevision = selectionRevision;
+                _structuralSourcePath = sourcePath;
+                _structuralTargetPath = targetPath;
                 _structuralParent = "";
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
-        { if (Current(revision, snapshot, workspace, ticket, epoch)) _error = "Unable to find insertion parents; saved XSLT is unchanged: " + exception.Message; }
+        { if (Current(revision, snapshot, workspace, ticket, epoch)) _error = $"Unable to find {(connect ? "connectable output fields" : removal ? "removable elements" : reorder ? "reorderable elements" : "insertion parents")}; saved XSLT is unchanged: " + exception.Message; }
         finally { if (revision == _revision) { _structuralPending = false; _busy = false; } }
     }
     private async Task BuildStructuralProposalAsync()
     {
         if (!StructuralCurrent() || !AnalysisCurrent() || HasVisualEdits || _structuralAnalysis is null
             || !_structuralAnalysis.Parents.Any(parent => parent.Handle == _structuralParent))
-        { _error = "The parent, map, or target XSD changed. Find insertion parents again before proposing an element."; return; }
-        if (string.IsNullOrWhiteSpace(_structuralName))
+        { _error = "The selected target, map, schema, or schema field changed. Analyze the current operation again before proposing an edit."; return; }
+        if (!_structuralRemoval && !_structuralConnect && !_structuralReorder && string.IsNullOrWhiteSpace(_structuralName))
         { _error = "Supply the qualified name of the new element."; return; }
+        if (_structuralReorder && !_structuralAnalysis.Parents.Any(parent => parent.Handle == _structuralAdjacent))
+        { _error = "Select an adjacent output element to swap with the selected element."; return; }
         _proposed = null;
         _structuralProposal = false;
         ClearComparison();
@@ -564,9 +737,17 @@
         _structuralPending = _busy = true;
         try
         {
-            var request = new XsltStructuralAppendRequestViewModel(_original, _structuralClientOwner, _structuralSerial,
-                _structuralAnalysis.AnalysisId, _structuralParent, _structuralName, _structuralSchema.Length == 0 ? null : _structuralSchema, StaticRootOnly: true);
-            var result = await ApiClient.ProposeXsltAppendAsync(request, _lifetime.Token);
+            var schema = _structuralSchema.Length == 0 ? null : _structuralSchema;
+            var result = _structuralConnect
+                ? await ApiClient.ProposeXsltConnectAsync(new(_original, _structuralClientOwner, _structuralSerial, _structuralAnalysis.AnalysisId,
+                    _structuralParent, _structuralSourceSchema, _structuralSourcePath, _structuralSchema, _structuralTargetPath), _lifetime.Token)
+                : _structuralReorder
+                    ? await ApiClient.ProposeXsltReorderAsync(new(_original, _structuralClientOwner, _structuralSerial, _structuralAnalysis.AnalysisId,
+                        _structuralParent, _structuralAdjacent, schema), _lifetime.Token)
+                    : _structuralRemoval
+                        ? await ApiClient.ProposeXsltRemoveAsync(new(_original, _structuralClientOwner, _structuralSerial, _structuralAnalysis.AnalysisId, _structuralParent, schema), _lifetime.Token)
+                        : await ApiClient.ProposeXsltAppendAsync(new(_original, _structuralClientOwner, _structuralSerial, _structuralAnalysis.AnalysisId,
+                            _structuralParent, _structuralName, schema, StaticRootOnly: true), _lifetime.Token);
             if (Current(revision, snapshot, workspace, ticket, epoch) && StructuralCurrent() && AnalysisCurrent())
             {
                 _proposed = result.ProposedXslt;
@@ -582,7 +763,7 @@
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
-        { if (Current(revision, snapshot, workspace, ticket, epoch) && StructuralCurrent()) _error = "Unable to propose insertion; saved XSLT is unchanged: " + exception.Message; }
+        { if (Current(revision, snapshot, workspace, ticket, epoch) && StructuralCurrent()) _error = $"Unable to propose {(_structuralConnect ? "field connection" : _structuralReorder ? "reorder" : _structuralRemoval ? "removal" : "insertion")}; saved XSLT is unchanged: " + exception.Message; }
         finally { if (revision == _revision) { _structuralPending = false; _busy = false; } }
     }
     private async Task AnalyzeAsync()

@@ -50,12 +50,26 @@
     private string? _error;
     private bool _busy;
     private int _revision;
-    private long _targetRevision;
+    private long _sourceRevision, _targetRevision, _selectionRevision;
 
     public bool TryGetTargetSchema(object owner, out string schema, out long revision)
     {
         schema = _targetSchema;
         revision = _targetRevision;
+        return ReferenceEquals(owner, Owner) && ReferenceEquals(owner, _loadedOwner);
+    }
+
+    public bool TryGetConnectionInputs(object owner, out string sourceSchema, out string targetSchema,
+        out XmlSchemaSelectionViewModel? sourceSelection, out XmlSchemaSelectionViewModel? targetSelection,
+        out long sourceRevision, out long targetRevision, out long selectionRevision)
+    {
+        sourceSchema = _sourceSchema;
+        targetSchema = _targetSchema;
+        sourceSelection = _sourceSelection;
+        targetSelection = _targetSelection;
+        sourceRevision = _sourceRevision;
+        targetRevision = _targetRevision;
+        selectionRevision = _selectionRevision;
         return ReferenceEquals(owner, Owner) && ReferenceEquals(owner, _loadedOwner);
     }
 
@@ -70,7 +84,9 @@
             _workspaceScope = null;
             _loadedOwner = Owner;
             _revision++;
+            _sourceRevision++;
             _targetRevision++;
+            _selectionRevision++;
             _sourceSchema = _targetSchema = string.Empty;
             _sourceTree = _targetTree = null;
             _sourceSelection = _targetSelection = null;
@@ -85,7 +101,9 @@
             _workspaceScope = null;
             _loadedOwner = null;
             _revision++;
+            _sourceRevision++;
             _targetRevision++;
+            _selectionRevision++;
             _sourceSchema = _targetSchema = string.Empty;
             _sourceTree = _targetTree = null;
             _sourceSelection = _targetSelection = null;
@@ -100,7 +118,9 @@
         _workspaceSession = MappingWorkspace;
         _workspaceScope = next;
         _revision++;
+        _sourceRevision++;
         _targetRevision++;
+        _selectionRevision++;
         _busy = false;
         var artifacts = MappingWorkspace.GetArtifacts(next.Identity);
         _sourceSchema = artifacts.FirstOrDefault(item => item.Id == "inspection-source-schema")?.Text ?? string.Empty;
@@ -171,15 +191,15 @@
             return;
         }
         _revision++;
-        if (source) { _sourceSchema = value; _sourceTree = null; _sourceSelection = null; }
-        else { _targetRevision++; _targetSchema = value; _targetTree = null; _targetSelection = null; }
+        if (source) { _sourceRevision++; _selectionRevision++; _sourceSchema = value; _sourceTree = null; _sourceSelection = null; }
+        else { _targetRevision++; _selectionRevision++; _targetSchema = value; _targetTree = null; _targetSelection = null; }
         _error = null;
         _busy = false;
         if (MappingWorkspace is not null && _workspaceScope is not null)
             _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         RefreshCapabilities();
         SaveArtifacts();
-        if (!source) TargetSchemaChanged?.Invoke(Owner);
+        TargetSchemaChanged?.Invoke(Owner);
     }
 
     private async Task AnalyzeAsync(bool source)
@@ -197,7 +217,9 @@
             {
                 if (source) { _sourceTree = tree; _sourceSelection = null; }
                 else { _targetTree = tree; _targetSelection = null; }
+                _selectionRevision++;
                 SaveCurrentDraft();
+                TargetSchemaChanged?.Invoke(Owner);
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -208,8 +230,23 @@
     private bool Current(int revision, MappingOperationTicket? ticket)
         => revision == _revision && (ticket is null || MappingWorkspace?.IsCurrent(ticket, WorkspaceSnapshot) == true);
 
-    private Task SelectSource(XmlSchemaSelectionViewModel selection) { _sourceSelection = selection; SaveCurrentDraft(); return Task.CompletedTask; }
-    private Task SelectTarget(XmlSchemaSelectionViewModel selection) { _targetSelection = selection; SaveCurrentDraft(); return Task.CompletedTask; }
+    private Task SelectSource(XmlSchemaSelectionViewModel selection)
+    {
+        _sourceSelection = selection;
+        _selectionRevision++;
+        SaveCurrentDraft();
+        TargetSchemaChanged?.Invoke(Owner);
+        return Task.CompletedTask;
+    }
+
+    private Task SelectTarget(XmlSchemaSelectionViewModel selection)
+    {
+        _targetSelection = selection;
+        _selectionRevision++;
+        SaveCurrentDraft();
+        TargetSchemaChanged?.Invoke(Owner);
+        return Task.CompletedTask;
+    }
 
     public void Dispose() { _revision++; _lifetime.Cancel(); _lifetime.Dispose(); }
 }

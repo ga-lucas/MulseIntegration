@@ -74,6 +74,15 @@ public interface IMulseApiClient
     Task<XsltStructuralAppendResponseViewModel> ProposeXsltAppendAsync(XsltStructuralAppendRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support structural XSLT proposals.");
 
+    Task<XsltStructuralAppendResponseViewModel> ProposeXsltRemoveAsync(XsltStructuralRemoveRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structural XSLT removal proposals.");
+
+    Task<XsltStructuralAppendResponseViewModel> ProposeXsltConnectAsync(XsltStructuralConnectRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support schema-assisted XSLT field connections.");
+
+    Task<XsltStructuralAppendResponseViewModel> ProposeXsltReorderAsync(XsltStructuralReorderRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structural XSLT reordering.");
+
     Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support condition preview.");
 

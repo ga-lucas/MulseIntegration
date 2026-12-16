@@ -107,9 +107,82 @@ public sealed class XsltStructuralProposalApiTests
             Assert.Equal(HttpStatusCode.BadRequest, changedMode.StatusCode);
             using var addedSchema = await http.PostAsJsonAsync(appendUrl, boundedRequest with { TargetSchema = Schema }, Token);
             Assert.Equal(HttpStatusCode.BadRequest, addedSchema.StatusCode);
-            var nested = Assert.Single(bounded.Parents.Where(parent => parent.Name == "Item").Take(1));
-            using var nestedProposal = await http.PostAsJsonAsync(appendUrl, boundedRequest with { ParentHandle = nested.Handle }, Token);
-            Assert.Equal(HttpStatusCode.BadRequest, nestedProposal.StatusCode);
+            Assert.DoesNotContain(bounded.Parents, parent => parent.Name == "Item");
+
+            const string removeUrl = "/api/flow-designer/xslt/structure/remove";
+            using var removalAnalysisResponse = await http.PostAsJsonAsync(analyzeUrl,
+                new XsltStructuralAnalysisRequest(Source, "draft/a", 5, StaticRootRemovalOnly: true), Token);
+            var removalAnalysis = Assert.IsType<XsltStructuralAnalysisResponse>(await removalAnalysisResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var removalTarget = removalAnalysis.Parents.First(parent => parent.Name == "Item");
+            var removalRequest = new XsltStructuralRemoveRequest(Source, "draft/a", 5, removalAnalysis.AnalysisId, removalTarget.Handle);
+            using var removalResponse = await http.PostAsJsonAsync(removeUrl, removalRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, removalResponse.StatusCode);
+            Assert.True(removalResponse.Headers.CacheControl?.NoStore);
+            var removal = Assert.IsType<XsltStructuralAppendResponse>(await removalResponse.Content.ReadFromJsonAsync<XsltStructuralAppendResponse>(Token));
+            Assert.Single(XDocument.Parse(removal.ProposedXslt).Descendants("Item"));
+            using var wrongMode = await http.PostAsJsonAsync(appendUrl, new XsltStructuralAppendRequest(Source, "draft/a", 5,
+                removalAnalysis.AnalysisId, removalTarget.Handle, "Added", StaticRootRemovalOnly: true), Token);
+            Assert.Equal(HttpStatusCode.BadRequest, wrongMode.StatusCode);
+            using var wrongOwner = await http.PostAsJsonAsync(removeUrl, removalRequest with { Owner = "draft/other" }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, wrongOwner.StatusCode);
+            var typedRemovalAnalysis = await client.AnalyzeXsltStructureAsync(new(Source, "draft/a", 5, StaticRootRemovalOnly: true), Token);
+            var typedTarget = typedRemovalAnalysis.Parents.First(parent => parent.Name == "Item");
+            var typedRemoval = await client.ProposeXsltRemoveAsync(new(Source, "draft/a", 5, typedRemovalAnalysis.AnalysisId, typedTarget.Handle), Token);
+            Assert.Single(XDocument.Parse(typedRemoval.ProposedXslt).Descendants("Item"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.ProposeXsltRemoveAsync(
+                new(Source, "draft/a", 6, typedRemovalAnalysis.AnalysisId, typedTarget.Handle), Token));
+
+            const string connectionSourceSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:input' xmlns:i='urn:input' elementFormDefault='qualified'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+            const string connectionTargetSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+            const string connectionSource = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:i='urn:input'><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+            var sourcePath = Service.Mapping.XmlSchemaInspector.Analyze([connectionSourceSchema], Token).Roots.Single().Fields.Single(field => field.LocalPath == "/Input/Value").Path;
+            var targetPath = Service.Mapping.XmlSchemaInspector.Analyze([connectionTargetSchema], Token).Roots.Single().Fields.Single(field => field.LocalPath == "/Result/Value").Path;
+            using var connectionAnalysisResponse = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(connectionSource, "draft/a", 9,
+                connectionTargetSchema, StaticRootConnectOnly: true, SourceSchema: connectionSourceSchema, SourcePath: sourcePath, TargetPath: targetPath), Token);
+            var connectionAnalysis = Assert.IsType<XsltStructuralAnalysisResponse>(await connectionAnalysisResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var connectionTarget = Assert.Single(connectionAnalysis.Parents, parent => parent.Name == "Value");
+            var connectionRequest = new XsltStructuralConnectRequest(connectionSource, "draft/a", 9, connectionAnalysis.AnalysisId,
+                connectionTarget.Handle, connectionSourceSchema, sourcePath, connectionTargetSchema, targetPath);
+            const string connectUrl = "/api/flow-designer/xslt/structure/connect";
+            using var connectionResponse = await http.PostAsJsonAsync(connectUrl, connectionRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, connectionResponse.StatusCode);
+            Assert.True(connectionResponse.Headers.CacheControl?.NoStore);
+            var connection = Assert.IsType<XsltStructuralAppendResponse>(await connectionResponse.Content.ReadFromJsonAsync<XsltStructuralAppendResponse>(Token));
+            Assert.Contains("/i:Input/i:Value", connection.ProposedXslt);
+            using var changedConnectionSchema = await http.PostAsJsonAsync(connectUrl, connectionRequest with { SourceSchema = connectionSourceSchema + " " }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, changedConnectionSchema.StatusCode);
+            using var changedConnectionPath = await http.PostAsJsonAsync(connectUrl, connectionRequest with { SourcePath = "/Input/Other" }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, changedConnectionPath.StatusCode);
+            var typedConnection = await client.ProposeXsltConnectAsync(new(connectionSource, "draft/a", 9, connectionAnalysis.AnalysisId,
+                connectionTarget.Handle, connectionSourceSchema, sourcePath, connectionTargetSchema, targetPath), Token);
+            Assert.Contains("/i:Input/i:Value", typedConnection.ProposedXslt);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.ProposeXsltConnectAsync(
+                new(connectionSource, "draft/a", 10, connectionAnalysis.AnalysisId, connectionTarget.Handle,
+                    connectionSourceSchema, sourcePath, connectionTargetSchema, targetPath), Token));
+
+            const string reorderSource = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><A/><B/></Result></xsl:template></xsl:stylesheet>";
+            const string reorderSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='A' type='xs:string' minOccurs='0'/><xs:element name='B' type='xs:string' minOccurs='0'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+            using var reorderAnalysisResponse = await http.PostAsJsonAsync(analyzeUrl,
+                new XsltStructuralAnalysisRequest(reorderSource, "draft/a", 14, StaticRootReorderOnly: true), Token);
+            var reorderAnalysis = Assert.IsType<XsltStructuralAnalysisResponse>(await reorderAnalysisResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var reorderA = Assert.Single(reorderAnalysis.Parents, item => item.Name == "A");
+            var reorderB = Assert.Single(reorderAnalysis.Parents, item => item.Name == "B");
+            const string reorderUrl = "/api/flow-designer/xslt/structure/reorder";
+            var reorderRequest = new XsltStructuralReorderRequest(reorderSource, "draft/a", 14, reorderAnalysis.AnalysisId, reorderB.Handle, reorderA.Handle);
+            using var reorderResponse = await http.PostAsJsonAsync(reorderUrl, reorderRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, reorderResponse.StatusCode);
+            Assert.True(reorderResponse.Headers.CacheControl?.NoStore);
+            var reordered = Assert.IsType<XsltStructuralAppendResponse>(await reorderResponse.Content.ReadFromJsonAsync<XsltStructuralAppendResponse>(Token));
+            Assert.Equal(new[] { "B", "A" }, XDocument.Parse(reordered.ProposedXslt).Descendants("Result").Single().Elements().Select(item => item.Name.LocalName));
+            using var alteredSchema = await http.PostAsJsonAsync(reorderUrl, reorderRequest with { TargetSchema = reorderSchema + " " }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, alteredSchema.StatusCode);
+            using var mismatchedHandles = await http.PostAsJsonAsync(reorderUrl, reorderRequest with { AdjacentHandle = parents[0].Handle }, Token);
+            Assert.Equal(HttpStatusCode.BadRequest, mismatchedHandles.StatusCode);
+            var typedReorderAnalysis = await client.AnalyzeXsltStructureAsync(new(reorderSource, "draft/a", 14, StaticRootReorderOnly: true), Token);
+            var typedA = Assert.Single(typedReorderAnalysis.Parents, item => item.Name == "A");
+            var typedB = Assert.Single(typedReorderAnalysis.Parents, item => item.Name == "B");
+            var typedReorder = await client.ProposeXsltReorderAsync(new(reorderSource, "draft/a", 14, typedReorderAnalysis.AnalysisId, typedB.Handle, typedA.Handle), Token);
+            Assert.Equal(new[] { "B", "A" }, XDocument.Parse(typedReorder.ProposedXslt).Descendants("Result").Single().Elements().Select(item => item.Name.LocalName));
         }
         finally { await app.StopAsync(Token); }
     }

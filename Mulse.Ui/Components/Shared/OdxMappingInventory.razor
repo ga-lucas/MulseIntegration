@@ -36,6 +36,7 @@
         {
             if (ProgramJson.Length > 8_000_000) throw new JsonException("Source program exceeds 8,000,000 characters.");
             using var document = JsonDocument.Parse(ProgramJson, new JsonDocumentOptions { MaxDepth = 256 });
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "ODX source program");
             if (document.RootElement.GetProperty("version").GetInt32() != 1) throw new JsonException("Expected a version-1 source program.");
             var count = 0;
             var ids = new HashSet<int>();
