@@ -349,7 +349,8 @@
         }
         _workspaceSession = MappingWorkspace;
         _workspaceScope = nextScope;
-        var inline = !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"));
+        var inline = !string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) && !StoredMapReference.IsImportedMap(Settings.GetValueOrDefault("xsltText"))
+            && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"));
         var supported = _analysis?.Classification == "FullySupported";
         var status = supported ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly;
         var canBuild = supported && AnalysisCurrent();
@@ -817,6 +818,11 @@
 
     private async Task AnalyzeCoreAsync(bool preserveStatus)
     {
+        if (StoredMapReference.IsImportedMap(Settings.GetValueOrDefault("xsltText")))
+        {
+            _error = "This stylesheet is a shared imported-map reference. Edit the stored map in Configuration; the reference is unchanged.";
+            return;
+        }
         if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
         {
             _error = "Visual proposals do not read Service paths. Use a separate inline map copy; the saved path is unchanged.";

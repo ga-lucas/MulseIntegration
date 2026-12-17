@@ -1231,6 +1231,7 @@ public partial class Designer : IAsyncDisposable
         public Dictionary<string, string>? Owner { get; set; }
         public string? KeysSource { get; set; }
         public string? MappingsSource { get; set; }
+        public string? SettingsSnapshot { get; set; }
         public string? Error { get; set; }
         public string? Notice { get; set; }
         public MappingOwnerScope? WorkspaceScope { get; set; }

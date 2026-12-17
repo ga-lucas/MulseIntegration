@@ -56,6 +56,17 @@ public static class ConfigValueEndpoints
             .Produces<ConfigValueResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
+        app.MapPut("/api/config-values/{reference}/if-unchanged", async Task<Results<NoContent, Conflict, BadRequest>> (string reference, ConditionalConfigValueRequest request, IRuntimeConfigurationStore store, CancellationToken cancellationToken) =>
+        {
+            if (request.Expected is null || request.Value is null || request.Expected.Length > 1_000_000 || request.Value.Length > 1_000_000)
+                return TypedResults.BadRequest();
+            return await store.TrySetConfigValueAsync(reference, request.Expected, request.Value, cancellationToken).ConfigureAwait(false)
+                ? TypedResults.NoContent() : TypedResults.Conflict();
+        })
+            .WithName("SetConfigValueIfUnchanged")
+            .WithSummary("Update an existing config value only when its content is unchanged")
+            .WithTags("Configuration");
+
         app.MapDelete("/api/config-values/{reference}", async Task<NoContent> (string reference, IRuntimeConfigurationStore runtimeConfigurationStore, CancellationToken cancellationToken) =>
             {
                 await runtimeConfigurationStore.DeleteConfigValueAsync(reference, cancellationToken).ConfigureAwait(false);

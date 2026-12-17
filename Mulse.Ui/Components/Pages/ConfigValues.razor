@@ -178,11 +178,80 @@
                                 <td class="action-row">
                                     <button class="run-button" @onclick="() => SaveAsync(value.Reference)" disabled="@_isSaving">Save</button>
                                     <button class="secondary-button" @onclick="() => DeleteAsync(value.Reference)" disabled="@_isSaving">Delete</button>
+                                    @if (value.Reference.StartsWith("biztalk-map.", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "xml-mapping-render")'>Edit XML map visually</button>
+                                        <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "xslt-render")'>Edit XSLT visually</button>
+                                    }
                                 </td>
                             </tr>
                         }
                     </tbody>
                 </table>
+            }
+
+            @if (_mapDraft is { } draft)
+            {
+                <section aria-label="Stored map editor">
+                    <h3>Stored map: @draft.Reference</h3>
+                    <p role="status">This is a shared configuration value, not a flow draft. Saving it changes every flow that references it, including enabled flows. Review usage and test with synthetic data before saving. Existing references remain unchanged.</p>
+                    <p>The editor changes a temporary draft only. Apply or discard unapplied input before saving; the map editor's "save flow" messages do not save this shared value.</p>
+                    <CascadingValue Value="draft.Workspace" IsFixed="true">
+                        <CascadingValue Value="draft.Inputs" IsFixed="true">
+                            <XmlMapEditor @key="draft" Module="@draft.Module" Settings="draft.Settings" />
+                        </CascadingValue>
+                    </CascadingValue>
+                    <div class="action-row">
+                        <button type="button" class="run-button" disabled="@(_isSaving || draft.HasConflict)" @onclick="RequestMapSave">Review shared map save</button>
+                        @if (draft.HasConflict)
+                        {
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="InspectCurrentMapAsync">Inspect current stored map</button>
+                        }
+                        <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="RequestMapClose">Close map editor</button>
+                    </div>
+                    @if (draft.ConflictValue is not null)
+                    {
+                        <div role="region" aria-label="Shared map conflict comparison">
+                            <p>The stored map changed. These are complete source values, not a structural merge. Adopting the current value as the comparison base keeps your draft unchanged; a later save replaces the entire shared value for every referencing flow.</p>
+                            <label class="field-label">Previously opened value<textarea class="mapping-input" aria-label="Previously opened shared map" readonly>@draft.Expected</textarea></label>
+                            <label class="field-label">Current stored value<textarea class="mapping-input" aria-label="Current stored shared map" readonly>@draft.ConflictValue</textarea></label>
+                            <label class="field-label">Your applied draft<textarea class="mapping-input" aria-label="Draft shared map" readonly>@draft.ConflictDraft</textarea></label>
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="AcceptCurrentMapBase">Keep draft and use current value as save base</button>
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="() => draft.ConflictValue = null">Cancel conflict comparison</button>
+                        </div>
+                    }
+                    @if (draft.ReviewValue is not null)
+                    {
+                        var affected = _allUsages.Where(usage => string.Equals(usage.Reference, draft.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        <div role="alert">
+                            <p>Save this shared map for every flow using @draft.Reference? This does not save or approve any flow. The save fails if the stored content differs from the version opened here.</p>
+                            <p>Known references from the last configuration refresh (this list may have changed):</p>
+                            @if (affected.Length == 0)
+                            {
+                                <p>No references were found in that snapshot.</p>
+                            }
+                            else
+                            {
+                                <ul aria-label="Known shared map usages">
+                                    @foreach (var usage in affected)
+                                    {
+                                        <li>@usage.FlowId: @usage.SettingPath</li>
+                                    }
+                                </ul>
+                            }
+                            <button type="button" class="run-button" disabled="@_isSaving" @onclick="SaveMapAsync">Confirm shared map save</button>
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="() => draft.ReviewValue = null">Cancel shared map save</button>
+                        </div>
+                    }
+                    @if (draft.ConfirmClose)
+                    {
+                        <div role="alert">
+                            <p>Discard the unsaved shared-map draft and any unapplied input?</p>
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="() => _mapDraft = null">Discard map draft</button>
+                            <button type="button" class="secondary-button" disabled="@_isSaving" @onclick="() => draft.ConfirmClose = false">Keep map draft</button>
+                        </div>
+                    }
+                </section>
             }
 
             <h3>Add a new value</h3>
@@ -246,6 +315,143 @@
     private bool _reviewLoading;
     private bool _reviewFailed;
     private ConfigReviewViewModel? _review;
+    private StoredMapDraft? _mapDraft;
+
+    private sealed class StoredMapDraft
+    {
+        public required string Reference { get; init; }
+        public required string Module { get; init; }
+        public required string Expected { get; set; }
+        public required Dictionary<string, string> Settings { get; init; }
+        public MappingWorkspaceSession Workspace { get; } = new();
+        public PendingMappingInputs Inputs { get; } = new();
+        public string Key => Module == "xslt-render" ? "xsltText" : "mappingJson";
+        public string? ReviewValue { get; set; }
+        public long ReviewInputRevision { get; set; }
+        public long ReviewMapRevision { get; set; }
+        public bool ConfirmClose { get; set; }
+        public bool HasConflict { get; set; }
+        public string? ConflictValue { get; set; }
+        public string? ConflictDraft { get; set; }
+        public long ConflictInputRevision { get; set; }
+        public long ConflictMapRevision { get; set; }
+        public long MapRevision => Workspace.GetOwner(Workspace.Root, Settings, Module == "xslt-render" ? "inline-xslt-map" : "native-xml-map").Revision;
+    }
+
+    private void OpenMap(ConfigValueViewModel value, string module)
+    {
+        if (_mapDraft is not null) return;
+        var key = module == "xslt-render" ? "xsltText" : "mappingJson";
+        _mapDraft = new() { Reference = value.Reference, Module = module, Expected = value.Value, Settings = new() { [key] = value.Value } };
+        _mapDraft.Workspace.BeginDraft("stored-map");
+        _errorMessage = _statusMessage = null;
+    }
+
+    private void RequestMapSave()
+    {
+        if (_mapDraft is not { } draft) return;
+        draft.ReviewValue = null;
+        draft.ConfirmClose = false;
+        if (draft.Inputs.HasEntries) { _errorMessage = "Apply or discard all unapplied mapping input before saving."; return; }
+        var value = draft.Settings[draft.Key];
+        if (value.Length > 1_000_000) { _errorMessage = "Stored map exceeds the runtime limit of 1,000,000 characters."; return; }
+        if (value == draft.Expected) { _errorMessage = "The stored map draft has no applied changes."; return; }
+        _errorMessage = null;
+        draft.ReviewValue = value;
+        draft.ReviewInputRevision = draft.Inputs.Revision;
+        draft.ReviewMapRevision = draft.MapRevision;
+    }
+
+    private void RequestMapClose()
+    {
+        if (_mapDraft is not { } draft) return;
+        draft.ReviewValue = null;
+        draft.ConflictValue = null;
+        if (draft.Inputs.HasEntries || draft.Settings[draft.Key] != draft.Expected) draft.ConfirmClose = true;
+        else _mapDraft = null;
+    }
+
+    private async Task InspectCurrentMapAsync()
+    {
+        if (_mapDraft is not { HasConflict: true } draft) return;
+        draft.ConflictValue = null;
+        draft.ConfirmClose = false;
+        if (draft.Inputs.HasEntries) { _errorMessage = "Apply or discard all unapplied mapping input before comparing the conflict."; return; }
+        if (draft.Expected.Length > 1_000_000 || draft.Settings[draft.Key].Length > 1_000_000)
+        {
+            _errorMessage = "The opened value or draft exceeds the runtime limit of 1,000,000 characters; your draft is retained.";
+            return;
+        }
+        _isSaving = true;
+        _errorMessage = _statusMessage = null;
+        try
+        {
+            var values = await ApiClient.GetConfigValuesAsync(CancellationToken.None);
+            var current = values.FirstOrDefault(value => string.Equals(value.Reference, draft.Reference, StringComparison.OrdinalIgnoreCase));
+            if (current is null) { _errorMessage = "The stored map was deleted. Your draft is retained; restore the reference separately before comparing."; return; }
+            if (current.Value.Length > 1_000_000) { _errorMessage = "The current stored map exceeds the runtime limit of 1,000,000 characters; your draft is retained."; return; }
+            if (draft.Inputs.HasEntries) { _errorMessage = "Apply or discard all unapplied mapping input before comparing the conflict."; return; }
+            if (draft.Settings[draft.Key].Length > 1_000_000) { _errorMessage = "The map draft exceeds the runtime limit of 1,000,000 characters; your draft is retained."; return; }
+            draft.ConflictValue = current.Value;
+            draft.ConflictDraft = draft.Settings[draft.Key];
+            draft.ConflictInputRevision = draft.Inputs.Revision;
+            draft.ConflictMapRevision = draft.MapRevision;
+        }
+        catch (Exception exception)
+        {
+            _errorMessage = $"Unable to inspect the current stored map: {exception.Message}";
+        }
+        finally { _isSaving = false; }
+    }
+
+    private void AcceptCurrentMapBase()
+    {
+        if (_mapDraft is not { ConflictValue: { } current } draft) return;
+        draft.ConflictValue = null;
+        if (draft.Inputs.HasEntries || draft.Inputs.Revision != draft.ConflictInputRevision || draft.MapRevision != draft.ConflictMapRevision || draft.Settings[draft.Key] != draft.ConflictDraft)
+        {
+            _errorMessage = "The map draft changed after the conflict comparison. Inspect the current stored map again.";
+            return;
+        }
+        draft.Expected = current;
+        draft.HasConflict = false;
+        _errorMessage = null;
+        _statusMessage = "Comparison base updated; your draft was not saved or merged. Review the shared map save again.";
+    }
+
+    private async Task SaveMapAsync()
+    {
+        if (_mapDraft is not { ReviewValue: { } reviewed } draft) return;
+        draft.ReviewValue = null;
+        if (draft.Inputs.HasEntries || draft.Inputs.Revision != draft.ReviewInputRevision || draft.MapRevision != draft.ReviewMapRevision || draft.Settings[draft.Key] != reviewed)
+        {
+            _errorMessage = "The map draft changed after review. Review the shared map save again.";
+            return;
+        }
+        _isSaving = true;
+        _errorMessage = _statusMessage = null;
+        try
+        {
+            if (!await ApiClient.TrySetConfigValueAsync(draft.Reference, draft.Expected, reviewed, CancellationToken.None))
+            {
+                draft.HasConflict = true;
+                draft.ConflictValue = null;
+                _errorMessage = "The stored map changed or was deleted since this editor opened. Your draft is retained; inspect the current value before saving.";
+                return;
+            }
+            var hasSeparateRawDraft = _pendingValues.TryGetValue(draft.Reference, out var rawValue) && rawValue != draft.Expected;
+            draft.Expected = reviewed;
+            if (!hasSeparateRawDraft) _pendingValues[draft.Reference] = reviewed;
+            _statusMessage = $"Saved shared map '{draft.Reference}'. All flows using this reference now use the new value.";
+            if (hasSeparateRawDraft) _statusMessage += " The separate unsaved raw value was retained; saving it will replace the shared map.";
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            _errorMessage = $"Unable to save the shared map: {exception.Message}";
+        }
+        finally { _isSaving = false; }
+    }
 
     private async Task ShowReviewAsync()
     {

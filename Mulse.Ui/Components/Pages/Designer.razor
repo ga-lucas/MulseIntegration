@@ -918,6 +918,8 @@
                 @if (IsJoinNode(node))
                 {
                     var joinEditor = EnsureJoinEditor(node);
+                    var joinScope = joinEditor.WorkspaceScope;
+                    var joinSnapshot = joinEditor.SettingsSnapshot;
                     var leftValue = NormalizeLeftSourceValue(node.Settings.GetValueOrDefault(LeftSourceKey));
                     var rightValue = node.Settings.GetValueOrDefault(RightSourceKey) ?? string.Empty;
                     var joinKind = string.IsNullOrWhiteSpace(node.Settings.GetValueOrDefault(JoinKindKey)) ? "Left" : node.Settings[JoinKindKey];
@@ -930,8 +932,8 @@
                     <div hidden="@(_joinView != JoinMappingView.Graphical)" aria-label="Graphical join mapping view">
 
                     <h3>Join inputs</h3>
-                    <label class="field-label">Left source</label>
-                    <select class="selector" value="@leftValue" @onchange="@(args => SetJoinSetting(node, LeftSourceKey, args.Value?.ToString()))">
+                    <label class="field-label" for="@($"join-left-{node.Id}")">Left source</label>
+                    <select id="@($"join-left-{node.Id}")" class="selector" value="@leftValue" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, LeftSourceKey, args.Value?.ToString()))">
                         <option value="@WorkingDocumentSelector">* (working document so far)</option>
                         @foreach (var parse in ParseNodes)
                         {
@@ -944,8 +946,8 @@
                     </select>
                     <HelpTooltip Label="Join sources">Sources are parse node ids. Choose "*" to join against everything accumulated so far when chaining joins.</HelpTooltip>
 
-                    <label class="field-label">Right source *</label>
-                    <select class="selector" value="@rightValue" @onchange="@(args => SetJoinSetting(node, RightSourceKey, args.Value?.ToString()))">
+                    <label class="field-label" for="@($"join-right-{node.Id}")">Right source *</label>
+                    <select id="@($"join-right-{node.Id}")" class="selector" value="@rightValue" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, RightSourceKey, args.Value?.ToString()))">
                         <option value="">(select a parse node)</option>
                         @foreach (var parse in ParseNodes)
                         {
@@ -957,16 +959,16 @@
                         }
                     </select>
 
-                    <label class="field-label">Join kind</label>
-                    <select class="selector" value="@joinKind" @onchange="@(args => SetJoinSetting(node, JoinKindKey, args.Value?.ToString()))">
+                    <label class="field-label" for="@($"join-kind-{node.Id}")">Join kind</label>
+                    <select id="@($"join-kind-{node.Id}")" class="selector" value="@joinKind" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, JoinKindKey, args.Value?.ToString()))">
                         @foreach (var option in JoinKindOptions)
                         {
                             <option value="@option">@option</option>
                         }
                     </select>
 
-                    <label class="field-label">Result cardinality</label>
-                    <select class="selector" value="@cardinality" @onchange="@(args => SetJoinSetting(node, CardinalityKey, args.Value?.ToString()))">
+                    <label class="field-label" for="@($"join-cardinality-{node.Id}")">Result cardinality</label>
+                    <select id="@($"join-cardinality-{node.Id}")" class="selector" value="@cardinality" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, CardinalityKey, args.Value?.ToString()))">
                         @foreach (var option in CardinalityOptions)
                         {
                             <option value="@option">@CardinalityLabel(option)</option>
@@ -978,7 +980,7 @@
                         <label class="field-label">Nested target path *</label>
                         <ReferenceInput Value="@(node.Settings.GetValueOrDefault(NestedPathKey) ?? string.Empty)"
                                         Placeholder="order.lineItems" Label="Nested target path" References="_configReferences"
-                                        ValueChanged="value => SetJoinSetting(node, NestedPathKey, value)" />
+                                        ValueChanged="value => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, NestedPathKey, value)" />
                         <HelpTooltip Label="Nested target">Where the array of mapped right rows is written on each left row, e.g. <code>order.lineItems</code>. Required for nested cardinality.</HelpTooltip>
                     }
 
@@ -1002,14 +1004,14 @@
                     {
                         <div class="inline-row" @key="key">
                             <ReferenceInput Placeholder="@($"Left path ({JoinSideName(node, "Left")})")" Value="@key.LeftPath"
-                                            Label="Left join path" References="_configReferences" ValueChanged="value => SetJoinKeyPath(node, key, true, value)" />
+                                            Label="Left join path" References="_configReferences" ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinKeyPath(node, key, true, value))" />
                             <ReferenceInput Placeholder="@($"Right path ({JoinSideName(node, "Right")})")" Value="@key.RightPath"
-                                            Label="Right join path" References="_configReferences" ValueChanged="value => SetJoinKeyPath(node, key, false, value)" />
-                            <button class="secondary-button" @onclick="@(() => RemoveJoinKey(node, key))">Remove</button>
+                                            Label="Right join path" References="_configReferences" ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinKeyPath(node, key, false, value))" />
+                            <button class="secondary-button" aria-label="Remove join key" @onclick="@(() => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => RemoveJoinKey(node, key)))">Remove</button>
                         </div>
                     }
                     <div class="action-row">
-                        <button class="secondary-button" @onclick="@(() => AddJoinKey(node))">Add join key</button>
+                        <button class="secondary-button" @onclick="@(() => AddJoinKeyFromView(node, joinEditor, joinScope, joinSnapshot))">Add join key</button>
                     </div>
 
                     <h3>Join field mappings</h3>
@@ -1031,7 +1033,7 @@
                                 var isTransformRow = string.Equals(row.SourceKind, "Transform", StringComparison.OrdinalIgnoreCase);
                                 <tr @key="row">
                                     <td>
-                                        <select class="selector compact" value="@row.SourceKind" @onchange="@(args => SetJoinMappingField(node, row, JoinMappingField.SourceKind, args.Value?.ToString()))">
+                                        <select class="selector compact" aria-label="Mapping source kind" value="@row.SourceKind" @onchange="@(args => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.SourceKind, args.Value?.ToString())))">
                                             @foreach (var kind in SourceKindOptions)
                                             {
                                                 <option value="@kind">@JoinSideLabel(node, row, kind)</option>
@@ -1045,12 +1047,12 @@
                                         }
                                         else
                                         {
-                                            <ReferenceInput Value="@row.SourcePath" ValueChanged="value => SetJoinMappingField(node, row, JoinMappingField.SourcePath, value)" Label="Mapping source path" References="_configReferences" />
+                                            <ReferenceInput Value="@row.SourcePath" ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.SourcePath, value))" Label="Mapping source path" References="_configReferences" />
                                         }
                                     </td>
-                                    <td><ReferenceInput Value="@row.TargetField" ValueChanged="value => SetJoinMappingField(node, row, JoinMappingField.TargetField, value)" Label="Mapping target field" References="_configReferences" /></td>
+                                    <td><ReferenceInput Value="@row.TargetField" ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.TargetField, value))" Label="Mapping target field" References="_configReferences" /></td>
                                     <td>
-                                        <select class="selector compact" value="@row.Condition" @onchange="@(args => SetJoinMappingField(node, row, JoinMappingField.Condition, args.Value?.ToString()))">
+                                        <select class="selector compact" aria-label="Mapping condition" value="@row.Condition" @onchange="@(args => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.Condition, args.Value?.ToString())))">
                                             @foreach (var condition in ConditionOptions)
                                             {
                                                 <option value="@condition">@condition</option>
@@ -1060,10 +1062,10 @@
                                     <td>
                                         @if (!isTransformRow)
                                         {
-                                            <ReferenceInput Value="@row.LiteralValue" ValueChanged="value => SetJoinMappingField(node, row, JoinMappingField.LiteralValue, value)" Label="Mapping literal JSON" References="_configReferences" />
+                                            <ReferenceInput Value="@row.LiteralValue" ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.LiteralValue, value))" Label="Mapping literal JSON" References="_configReferences" />
                                         }
                                     </td>
-                                    <td><button class="secondary-button" @onclick="@(() => RemoveJoinMapping(node, row))">Remove</button></td>
+                                    <td><button class="secondary-button" aria-label="Remove mapping" @onclick="@(() => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => RemoveJoinMapping(node, row)))">Remove</button></td>
                                 </tr>
                                 @if (isTransformRow)
                                 {
@@ -1071,7 +1073,7 @@
                                     <tr @key="(TransformEditor: row, 1)">
                                         <td colspan="6">
                                             <label class="field-label">Transform module *</label>
-                                            <select class="selector" value="@(row.TransformModule ?? string.Empty)" @onchange="@(args => SetJoinMappingField(node, row, JoinMappingField.TransformModule, args.Value?.ToString()))">
+                                            <select class="selector" aria-label="Transform module" value="@(row.TransformModule ?? string.Empty)" @onchange="@(args => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetJoinMappingField(node, row, JoinMappingField.TransformModule, args.Value?.ToString())))">
                                                 <option value="">(select a transform)</option>
                                                 @foreach (var module in TransformModules)
                                                 {
@@ -1096,7 +1098,7 @@
                                             {
                                                 var isLiteralInput = string.Equals(input.SourceKind, "Literal", StringComparison.OrdinalIgnoreCase);
                                                 <div class="inline-row" @key="input">
-                                                    <select class="selector compact" value="@input.SourceKind" @onchange="@(args => SetTransformInputField(node, row, input, JoinMappingField.SourceKind, args.Value?.ToString()))">
+                                                    <select class="selector compact" aria-label="Transform input source kind" value="@input.SourceKind" @onchange="@(args => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetTransformInputField(node, row, input, JoinMappingField.SourceKind, args.Value?.ToString())))">
                                                         @foreach (var kind in ScalarSourceKindOptions)
                                                         {
                                                             <option value="@kind">@JoinSideLabel(node, kind)</option>
@@ -1105,21 +1107,21 @@
                                                     @if (isLiteralInput)
                                                     {
                                                         <ReferenceInput Placeholder="Literal JSON value" Value="@input.LiteralValue" Label="Transform literal JSON" References="_configReferences"
-                                                                        ValueChanged="value => SetTransformInputField(node, row, input, JoinMappingField.LiteralValue, value)" />
+                                                                        ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetTransformInputField(node, row, input, JoinMappingField.LiteralValue, value))" />
                                                     }
                                                     else
                                                     {
                                                         <ReferenceInput Placeholder="Source path" Value="@input.SourcePath" Label="Transform source path" References="_configReferences"
-                                                                        ValueChanged="value => SetTransformInputField(node, row, input, JoinMappingField.SourcePath, value)" />
+                                                                        ValueChanged="value => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetTransformInputField(node, row, input, JoinMappingField.SourcePath, value))" />
                                                     }
-                                                    <button class="secondary-button" @onclick="@(() => RemoveTransformInput(node, row, input))">Remove</button>
+                                                    <button class="secondary-button" aria-label="Remove transform input" @onclick="@(() => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => RemoveTransformInput(node, row, input)))">Remove</button>
                                                 </div>
                                             }
                                             <div class="action-row">
-                                                <button class="secondary-button" @onclick="@(() => AddTransformInput(node, row))">Add input</button>
+                                                <button class="secondary-button" @onclick="@(() => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => AddTransformInput(node, row)))">Add input</button>
                                             </div>
 
-                                            @(RenderSettingsEditor(transformModule?.Settings, row.TransformSettings, (key, value) => SetTransformSetting(node, row, key, value)))
+                                            @(RenderSettingsEditor(transformModule?.Settings, row.TransformSettings, (key, value) => ApplyJoinViewAction(node, joinEditor, joinScope, joinSnapshot, () => SetTransformSetting(node, row, key, value))))
                                         </td>
                                     </tr>
                                 }
@@ -1128,7 +1130,7 @@
                     </table>
                     <HelpTooltip Label="Literal JSON">Literal values are raw JSON, so text literals need quotes: <code>"enriched"</code>.</HelpTooltip>
                     <div class="action-row">
-                        <button class="secondary-button" @onclick="@(() => AddJoinMapping(node))">Add mapping</button>
+                        <button class="secondary-button" @onclick="@(() => AddJoinMappingFromView(node, joinEditor, joinScope, joinSnapshot))">Add mapping</button>
                     </div>
                     </fieldset>
                     </div>

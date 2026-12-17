@@ -88,6 +88,8 @@ internal static class BizTalkUpdatePlanner
             .ToArray();
         if (states.ContainsValue(BizTalkUpdatePieceState.Removed))
             notes.Add("Pieces the importer no longer produces are listed for information only; an update never deletes anything from the saved flow.");
+        if (states.Any(static pair => BizTalkOriginPieces.KindOf(pair.Key) == "config" && IsSelectable(pair.Value)))
+            notes.Add("Selected stored configuration values are shared: replacing them affects every referencing flow, including enabled flows, not only this imported flow.");
         var actionable = states.Values.Any(static state => state is BizTalkUpdatePieceState.Add or BizTalkUpdatePieceState.UpdateInPlace or BizTalkUpdatePieceState.Conflict or BizTalkUpdatePieceState.AlreadyCurrent);
         var mode = actionable ? BizTalkUpdateMode.InPlace : BizTalkUpdateMode.NothingToDo;
         var summary = mode == BizTalkUpdateMode.InPlace

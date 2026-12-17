@@ -20,5 +20,8 @@ public interface IFlowDefinitionService
     /// </summary>
     Task<PipelineDefinition> ReplaceImportedAsync(string flowId, PipelineDefinition pipeline, CancellationToken cancellationToken);
 
+    Task<PipelineDefinition> ReplaceImportedAtomicallyAsync(ImportedFlowUpdate update, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Atomic imported flow updates are not supported.");
+
     Task DeleteAsync(string flowId, CancellationToken cancellationToken);
 }

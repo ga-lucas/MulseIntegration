@@ -331,7 +331,7 @@ public sealed class BizTalkWizardUiTests
     private static FlowViewModel Flow(string id) => new(id, false, "Interval", null, false, [], [], [], [], [], [], [], [], [], [], []);
 
     private static BizTalkUpdatePlanViewModel InPlacePlan(string flowId) => new(flowId, "InPlace", "The flow can be updated piece by piece.", null,
-        [new("augment/1", "Augment", "Rule policy", "UpdateInPlace", true, true)], new Dictionary<string, int>(), []);
+        [new("augment/1", "Augment", "Rule policy", "UpdateInPlace", true, true)], new Dictionary<string, int>(), []) { ReviewToken = "review-token" };
 
     private static async Task ReachReviewWithACandidateAsync(Fixture fixture, BizTalkImportWizard wizard)
     {
@@ -427,6 +427,7 @@ public sealed class BizTalkWizardUiTests
             Assert.Equal("/api/biztalk-import/flows/billing-copy/update", update.Path);
             Assert.Contains("\"replacePieces\":[\"augment/1\"]", update.Body);
             Assert.Contains("\"suggestedFlowId\":\"billing-send\"", update.Body);
+            Assert.Contains("\"reviewToken\":\"review-token\"", update.Body);
             var html = fixture.Html();
             Assert.Contains("Updated &#x27;billing-copy&#x27;: replaced 1 piece(s). Nothing was deleted.", html);
             Assert.DoesNotContain("Replace 1 selected piece(s)", html);

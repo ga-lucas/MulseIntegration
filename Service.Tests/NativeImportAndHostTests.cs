@@ -231,7 +231,7 @@ public sealed class NativeImportAndHostTests : IDisposable
         Directory.CreateDirectory(_directory);
         var path = Path.Combine(_directory, "pending-state.json");
         var definition = new NativeFlowDefinition { Durable = true, Nodes = [new() { Kind = NativeFlowNodeKind.Render, Module = "renderer",
-            Settings = new() { ["path"] = "{{config:map}}" } }] };
+            Settings = new() { ["path"] = "{{config:map}}", ["other"] = "{{config:missing-map}}" } }] };
         var flow = Flow(new() { Module = NativeFlowDefinition.ModuleId, Settings = new() { ["flowJson"] = JsonSerializer.Serialize(definition, Json) } });
         var state = new RuntimeMulseState { Pipelines = [flow], OrchestrationCheckpoints = [new() { FlowId = flow.Id, CorrelationKey = "held", Native = new() }],
             ConfigValues = new() { ["map"] = "original" } };
@@ -241,6 +241,15 @@ public sealed class NativeImportAndHostTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteAllFlowsAsync(TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.RestoreWorkspaceAsync(new(), true, TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.SetConfigValueAsync("map", "changed", TestContext.Current.CancellationToken));
+        Assert.False(await disk.TrySetConfigValueAsync("map", "stale", "changed", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TrySetConfigValueAsync("map", "original", "changed", TestContext.Current.CancellationToken));
+        Assert.False(await disk.TryAddConfigValueAsync("map", "changed", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TryAddConfigValueAsync("missing-map", "created", TestContext.Current.CancellationToken));
+        Assert.Null(disk.TryGetConfigValue("missing-map"));
+        var snapshot = Assert.Single(disk.GetState().Pipelines);
+        var update = new ImportedFlowUpdate(snapshot, snapshot, [new("map", "original", "changed"), new("missing-map", null, "created")]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TryApplyImportedFlowUpdateAsync(update, TestContext.Current.CancellationToken));
+        Assert.Null(disk.TryGetConfigValue("missing-map"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.DeleteConfigValueAsync("map", TestContext.Current.CancellationToken));
         Assert.Equal("original", disk.GetState().ConfigValues["map"]); Assert.Single(disk.GetState().OrchestrationCheckpoints);
     }

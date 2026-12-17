@@ -2,6 +2,10 @@
 @implements IDisposable
 
 <section aria-label="Unified XML map editor">
+    @if (StoredMapReference.IsImportedMap(Settings.GetValueOrDefault(Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) ? "mappingJson" : "xsltText")))
+    {
+        <p role="status">This imported map is a shared stored configuration value, not inline map source. <a href="/config-values" target="_blank" rel="noopener">Open configuration in a new tab</a> and choose the matching stored map to edit it visually. Saving that value affects every flow using the reference; this flow draft is unchanged. Save any pending flow edits separately.</p>
+    }
     @if (Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase))
     {
         <div class="map-tabs" role="group" aria-label="Map representation">

@@ -65,6 +65,21 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         return GetById(flowId);
     }
 
+    public async Task<PipelineDefinition> ReplaceImportedAtomicallyAsync(ImportedFlowUpdate update, CancellationToken cancellationToken)
+    {
+        var pipeline = update.ReplacementFlow;
+        if (!string.Equals(update.ExpectedFlow.Id, pipeline.Id, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The imported flow identifiers must match.", nameof(update));
+        if (update.ExpectedFlow.Migration is null || pipeline.Migration is null)
+            throw new InvalidOperationException($"Flow '{pipeline.Id}' was not created by an import, so it has no import to replace.");
+        pipeline = FlowMappings.CopyPipeline(pipeline, pipeline.Id, false, pipeline.Category, pipeline.Migration);
+        ValidatePipeline(pipeline, allowExisting: true);
+        using var moduleUsage = moduleCatalog.PinFlowModules(pipeline);
+        if (!await runtimeConfigurationStore.TryApplyImportedFlowUpdateAsync(update with { ReplacementFlow = pipeline }, cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException($"Flow '{pipeline.Id}' or its import configuration changed during the update. Request a fresh update plan.");
+        return pipeline;
+    }
+
     public Task<PipelineDefinition> DuplicateAsync(string flowId, string newFlowId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(newFlowId))

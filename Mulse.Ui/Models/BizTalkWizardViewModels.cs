@@ -83,9 +83,12 @@ public sealed record BizTalkUpdatePlanViewModel(
     DateTimeOffset? ImportedUtc,
     IReadOnlyList<BizTalkUpdatePieceViewModel> Pieces,
     IReadOnlyDictionary<string, int> Counts,
-    IReadOnlyList<string> Notes);
+    IReadOnlyList<string> Notes)
+{
+    public string? ReviewToken { get; init; }
+}
 
-public sealed record UpdateImportedBizTalkFlowRequestViewModel(CreateImportedBizTalkFlowRequestViewModel Import, IReadOnlyList<string> ReplacePieces);
+public sealed record UpdateImportedBizTalkFlowRequestViewModel(CreateImportedBizTalkFlowRequestViewModel Import, IReadOnlyList<string> ReplacePieces, string? ReviewToken);
 
 public sealed record BizTalkUpdateResultViewModel(string Mode, FlowViewModel Flow, IReadOnlyList<string> ReplacedPieces, IReadOnlyList<string> Notes);
 

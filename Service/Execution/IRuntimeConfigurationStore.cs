@@ -17,6 +17,10 @@ public interface IRuntimeConfigurationStore
 
     Task<RuntimeMulseState> UpsertFlowAsync(PipelineDefinition pipeline, CancellationToken cancellationToken);
 
+    /// <summary>Atomically replaces an imported flow and selected configuration values if the supplied snapshot is still current.</summary>
+    Task<bool> TryApplyImportedFlowUpdateAsync(ImportedFlowUpdate update, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This store does not support atomic imported flow updates.");
+
     Task<IReadOnlyList<string>> DisableFlowsWithMissingModulesAsync(IReadOnlyList<ModuleCatalogEntry> available, CancellationToken cancellationToken);
 
     Task<RuntimeMulseState> DeleteFlowAsync(string flowId, CancellationToken cancellationToken);
@@ -40,6 +44,14 @@ public interface IRuntimeConfigurationStore
     /// <c>{{secret:reference}}</c> placeholder token with the given reference name.
     /// </summary>
     Task<RuntimeMulseState> SetConfigValueAsync(string reference, string value, CancellationToken cancellationToken);
+
+    /// <summary>Replaces an existing value only if its current content exactly matches the expected content.</summary>
+    Task<bool> TrySetConfigValueAsync(string reference, string expected, string value, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This store does not support conditional configuration updates.");
+
+    /// <summary>Creates a value only if the reference is absent; never overwrites an existing value.</summary>
+    Task<bool> TryAddConfigValueAsync(string reference, string value, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This store does not support conditional configuration creation.");
 
     /// <summary>Reads one stored config/secret value without copying the whole workspace; null when it is not set.</summary>
     string? TryGetConfigValue(string reference) => GetState().ConfigValues.GetValueOrDefault(reference);

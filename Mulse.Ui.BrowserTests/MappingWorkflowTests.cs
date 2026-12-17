@@ -35,7 +35,7 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
         if (_context is not null) await _context.DisposeAsync();
         if (_browser is not null) await _browser.DisposeAsync();
         _playwright?.Dispose();
-        if (_app is not null) await _app.DisposeAsync();
+        if (_app is not null) await BrowserHarnessHost.StopAsync(_app, TestContext.Current.CancellationToken);
     }
 
     private ILocator Button(string name) => _page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });

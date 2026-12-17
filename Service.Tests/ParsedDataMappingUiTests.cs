@@ -486,6 +486,55 @@ public sealed class ParsedDataMappingUiTests
     }
 
     [Fact]
+    public async Task ParsedWorkspace_AncestorRevisionAndWorkspaceReplacementClearOwnerHistory()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        using var editor = Editor(new Dictionary<string, string> { ["mappingJson"] = "{}" }, new MulseApiClient(http));
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("orders");
+        editor.MappingWorkspace = workspace;
+        editor.ParentOwnerScope = workspace.Root;
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "AddInputMapping", "/id");
+        var edited = editor.Settings["mappingJson"];
+        var oldMap = Field(editor, "_map").GetValue(editor);
+        Assert.Single((IList)Field(editor, "_undo").GetValue(editor)!);
+        Field(editor, "_sample").SetValue(editor, "{\"id\":1}");
+        await (Task)Invoke(editor, "InspectAsync")!;
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.NotNull(Field(editor, "_preview").GetValue(editor));
+        var field = Assert.Single(((ParsedDataMapViewModel)oldMap!).Fields);
+        Invoke(editor, "RequestRemove", field);
+        workspace.RecordMutation(workspace.Root.Identity);
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal(edited, editor.Settings["mappingJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "Undo");
+        Assert.Equal(edited, editor.Settings["mappingJson"]);
+        Invoke(editor, "AddInputMapping", "/stale");
+        Assert.Equal(edited, editor.Settings["mappingJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal(edited, editor.Settings["mappingJson"]);
+        Assert.NotSame(oldMap, Field(editor, "_map").GetValue(editor));
+        Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Empty((IList)Field(editor, "_undo").GetValue(editor)!);
+        Assert.Null(Field(editor, "_parsed").GetValue(editor));
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+
+        Invoke(editor, "AddInputMapping", "/other");
+        Assert.Single((IList)Field(editor, "_undo").GetValue(editor)!);
+        var replacement = new MappingWorkspaceSession();
+        replacement.BeginDraft("orders");
+        editor.MappingWorkspace = replacement;
+        editor.ParentOwnerScope = replacement.Root;
+        Invoke(editor, "OnParametersSet");
+        Assert.Empty((IList)Field(editor, "_undo").GetValue(editor)!);
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(replacement.DraftId, scope.Identity.DraftId);
+    }
+
+    [Fact]
     public async Task ParsedWorkspace_RestoresScopedArtifactsAndInvalidatesSourceChanges()
     {
         using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };

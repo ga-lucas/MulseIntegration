@@ -269,6 +269,7 @@ public sealed class BizTalkImportUpdateTests
         Assert.Equal(BizTalkUpdatePieceState.UpdateInPlace, StateOf(plan, "config:biztalk-map.stale"));
         Assert.Equal(BizTalkUpdatePieceState.Add, StateOf(plan, "config:biztalk-map.new"));
         Assert.DoesNotContain(plan.Pieces, piece => piece.Key == "config:biztalk-map.keep");
+        Assert.Contains(plan.Notes, note => note.Contains("including enabled flows", StringComparison.Ordinal));
 
         var applied = Apply(saved, fresh, store, "config:biztalk-map.stale", "config:biztalk-map.new");
         Assert.Equal([("biztalk-map.new", "n", false), ("biztalk-map.stale", "s2", true)],

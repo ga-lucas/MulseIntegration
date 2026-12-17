@@ -489,6 +489,48 @@ public sealed class FlowWorkspaceRenderingTests
             await designer.OnViewChanged(0, 0, 1600, 800);
             Assert.Equal(newer, settings["joinKeysJson"]);
             Assert.Contains("The join definition changed; select the row again", WebUtility.HtmlDecode(rendered.ToHtmlString()));
+
+            state = Invoke("EnsureJoinEditor", join)!;
+            row = ((System.Collections.IList)state.GetType().GetProperty("Keys")!.GetValue(state)!)[0]!;
+            var scope = state.GetType().GetProperty("WorkspaceScope")!.GetValue(state);
+            var snapshot = state.GetType().GetProperty("SettingsSnapshot")!.GetValue(state);
+            var workspace = (MappingWorkspaceSession)typeof(Designer).GetField("_mappingWorkspace", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(designer)!;
+            workspace.RecordMutation(workspace.Root.Identity);
+            Invoke("SetJoinKeyPath", join, row, true, "stale ancestor");
+            Assert.Equal(newer, settings["joinKeysJson"]);
+            var replacement = Invoke("EnsureJoinEditor", join)!;
+            Assert.NotSame(state, replacement);
+            Invoke("SetJoinKeyPath", join, row, true, "stale after refresh");
+            Invoke("AddJoinKeyFromView", join, state, scope, snapshot);
+            Invoke("AddJoinMappingFromView", join, state, scope, snapshot);
+            Invoke("SetJoinSettingFromView", join, state, scope, snapshot, "joinKind", "Inner");
+            Assert.Equal(newer, settings["joinKeysJson"]);
+            Assert.Equal("[]", settings["mappingJson"]);
+            Assert.NotEqual("Inner", settings.GetValueOrDefault("joinKind"));
+            Assert.Contains("The join definition changed", (string)replacement.GetType().GetProperty("Notice")!.GetValue(replacement)!);
+
+            object? Current(string property) => replacement.GetType().GetProperty(property)!.GetValue(replacement);
+            var renderedScope = Current("WorkspaceScope");
+            var renderedSnapshot = Current("SettingsSnapshot");
+            Invoke("AddJoinMappingFromView", join, replacement, renderedScope, renderedSnapshot);
+            Assert.Contains("sourceKind", settings["mappingJson"]);
+            var rowActionCalled = false;
+            Invoke("ApplyJoinViewAction", join, replacement, renderedScope, renderedSnapshot, (Action)(() => rowActionCalled = true));
+            Assert.False(rowActionCalled);
+            Invoke("ApplyJoinViewAction", join, replacement, Current("WorkspaceScope"), Current("SettingsSnapshot"), (Action)(() => rowActionCalled = true));
+            Assert.True(rowActionCalled);
+            Invoke("SetJoinSettingFromView", join, replacement, Current("WorkspaceScope"), Current("SettingsSnapshot"), "joinKind", "Inner");
+            Assert.Equal("Inner", settings["joinKind"]);
+            Invoke("AddJoinKeyFromView", join, replacement, Current("WorkspaceScope"), Current("SettingsSnapshot"));
+            using var keysDocument = System.Text.Json.JsonDocument.Parse(settings["joinKeysJson"]);
+            Assert.Equal(2, keysDocument.RootElement.GetArrayLength());
+            var currentKeys = settings["joinKeysJson"];
+            workspace.RecordMutation(workspace.Root.Identity);
+            Invoke("SetJoinSetting", join, "joinKind", "Left");
+            Assert.Equal("Inner", settings["joinKind"]);
+            nodes.Remove(join);
+            Invoke("AddJoinKey", join);
+            Assert.Equal(currentKeys, settings["joinKeysJson"]);
         });
     }
 

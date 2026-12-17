@@ -248,6 +248,32 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         }
     }
 
+    public async Task<bool> TryApplyImportedFlowUpdateAsync(ImportedFlowUpdate update, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(update.ExpectedFlow.Id, update.ReplacementFlow.Id, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Imported flow update identifiers must match.", nameof(update));
+        if (update.ConfigValues.Select(static item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != update.ConfigValues.Count)
+            throw new ArgumentException("Imported flow update contains duplicate configuration references.", nameof(update));
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var index = _state.Pipelines.FindIndex(flow => string.Equals(flow.Id, update.ExpectedFlow.Id, StringComparison.OrdinalIgnoreCase));
+            if (index < 0 || JsonSerializer.Serialize(_state.Pipelines[index], SerializerOptions) != JsonSerializer.Serialize(update.ExpectedFlow, SerializerOptions)) return false;
+            foreach (var item in update.ConfigValues)
+                if (!string.Equals(_state.ConfigValues.GetValueOrDefault(item.Name), item.Expected, StringComparison.Ordinal)) return false;
+            DurableBatchSafety.EnsureUnchanged(_state.Pipelines[index], update.ReplacementFlow, _state.OrchestrationCheckpoints);
+            foreach (var item in update.ConfigValues)
+                if (item.Replacement is not null && !string.Equals(item.Expected, item.Replacement, StringComparison.Ordinal)) EnsureBatchConfigEditable(item.Name);
+            var updated = Clone(_state);
+            updated.Pipelines[index] = Clone(update.ReplacementFlow);
+            foreach (var item in update.ConfigValues)
+                if (item.Replacement is not null) updated.ConfigValues[item.Name] = item.Replacement;
+            await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<IReadOnlyList<string>> DisableFlowsWithMissingModulesAsync(IReadOnlyList<ModuleCatalogEntry> available, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -461,6 +487,42 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
             updated.ConfigValues[reference] = value;
             await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
             return Clone(_state);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> TrySetConfigValueAsync(string reference, string expected, string value, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_state.ConfigValues.TryGetValue(reference, out var current) || !string.Equals(current, expected, StringComparison.Ordinal)) return false;
+            if (!string.Equals(current, value, StringComparison.Ordinal)) EnsureBatchConfigEditable(reference);
+            var updated = Clone(_state);
+            updated.ConfigValues[reference] = value;
+            await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> TryAddConfigValueAsync(string reference, string value, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_state.ConfigValues.ContainsKey(reference)) return false;
+            EnsureBatchConfigEditable(reference);
+            var updated = Clone(_state);
+            updated.ConfigValues.Add(reference, value);
+            await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
+            return true;
         }
         finally
         {

@@ -1,4 +1,7 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Service.BizTalkImport.Origin;
 using Service.Models;
@@ -49,11 +52,14 @@ public static class BizTalkMigrationEndpoints
 
         app.MapPost("/api/biztalk-import/flows/{flowId}/update-plan", async Task<Ok<BizTalkUpdatePlan>> (string flowId, CreateImportedBizTalkFlowRequest request, IBizTalkImportService bizTalkImportService, HttpContext httpContext, CancellationToken cancellationToken) =>
             {
-                var flowDefinitionService = httpContext.RequestServices.GetRequiredService<IFlowDefinitionService>();
                 var runtimeConfigurationStore = httpContext.RequestServices.GetRequiredService<IRuntimeConfigurationStore>();
-                var existing = flowDefinitionService.GetById(flowId);
                 var candidate = await ResolveFlowCandidateAsync(request, bizTalkImportService, cancellationToken).ConfigureAwait(false);
-                return TypedResults.Ok(BizTalkUpdatePlanner.Plan(existing, candidate, runtimeConfigurationStore.TryGetConfigValue).Plan);
+                var snapshot = runtimeConfigurationStore.GetState();
+                var existing = snapshot.Pipelines.FirstOrDefault(flow => string.Equals(flow.Id, flowId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new KeyNotFoundException($"No configured flow with id '{flowId}' was found.");
+                var plan = BizTalkUpdatePlanner.Plan(existing, candidate, name => snapshot.ConfigValues.GetValueOrDefault(name)).Plan;
+                var protector = httpContext.RequestServices.GetRequiredService<IDataProtectionProvider>().CreateProtector("Mulse.BizTalkImport.UpdateReview.v1");
+                return TypedResults.Ok(plan with { ReviewToken = Convert.ToBase64String(protector.Protect(ReviewDigest(existing, candidate, snapshot))) });
             })
             .WithName("PlanBizTalkFlowUpdate")
             .WithSummary("Plan an in-place update of an imported BizTalk flow")
@@ -68,9 +74,15 @@ public static class BizTalkMigrationEndpoints
             {
                 var flowDefinitionService = httpContext.RequestServices.GetRequiredService<IFlowDefinitionService>();
                 var runtimeConfigurationStore = httpContext.RequestServices.GetRequiredService<IRuntimeConfigurationStore>();
-                var existing = flowDefinitionService.GetById(flowId);
                 var candidate = await ResolveFlowCandidateAsync(request.Import, bizTalkImportService, cancellationToken).ConfigureAwait(false);
-                var plan = BizTalkUpdatePlanner.Plan(existing, candidate, runtimeConfigurationStore.TryGetConfigValue).Plan;
+                var snapshot = runtimeConfigurationStore.GetState();
+                var existing = snapshot.Pipelines.FirstOrDefault(flow => string.Equals(flow.Id, flowId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new KeyNotFoundException($"No configured flow with id '{flowId}' was found.");
+                string? ReadConfig(string name) => snapshot.ConfigValues.GetValueOrDefault(name);
+                var protector = httpContext.RequestServices.GetRequiredService<IDataProtectionProvider>().CreateProtector("Mulse.BizTalkImport.UpdateReview.v1");
+                if (!ReviewMatches(request.ReviewToken, protector, ReviewDigest(existing, candidate, snapshot)))
+                    throw new InvalidOperationException("The update review is missing, invalid, or out of date. Request a fresh update plan.");
+                var plan = BizTalkUpdatePlanner.Plan(existing, candidate, ReadConfig).Plan;
                 switch (plan.Mode)
                 {
                     case BizTalkUpdateMode.NewDraft or BizTalkUpdateMode.NoOrigin:
@@ -82,15 +94,11 @@ public static class BizTalkMigrationEndpoints
                         return TypedResults.Ok(new BizTalkUpdateResult(plan.Mode, FlowMappings.MapFlow(existing), [], plan.Notes));
                 }
 
-                var applied = BizTalkUpdatePlanner.Apply(existing, candidate, runtimeConfigurationStore.TryGetConfigValue, request.ReplacePieces.ToArray(),
+                var applied = BizTalkUpdatePlanner.Apply(existing, candidate, ReadConfig, request.ReplacePieces.ToArray(),
                     (httpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
-                // New config values go in first so the saved flow's references resolve; overwrites follow the flow save so a rejected save never loses an edited value.
-                foreach (var write in applied.ConfigWrites.Where(static write => !write.Overwrite))
-                    if (runtimeConfigurationStore.TryGetConfigValue(write.Name) is null)
-                        await runtimeConfigurationStore.SetConfigValueAsync(write.Name, write.Content, cancellationToken).ConfigureAwait(false);
-                var saved = await flowDefinitionService.ReplaceImportedAsync(flowId, applied.Pipeline, cancellationToken).ConfigureAwait(false);
-                foreach (var write in applied.ConfigWrites.Where(static write => write.Overwrite))
-                    await runtimeConfigurationStore.SetConfigValueAsync(write.Name, write.Content, cancellationToken).ConfigureAwait(false);
+                var writes = applied.ConfigWrites.ToDictionary(write => write.Name, write => write.Content, StringComparer.OrdinalIgnoreCase);
+                var config = ReviewConfigNames(existing, candidate).Select(name => new ImportedConfigUpdate(name, ReadConfig(name), writes.GetValueOrDefault(name))).ToArray();
+                var saved = await flowDefinitionService.ReplaceImportedAtomicallyAsync(new ImportedFlowUpdate(existing, applied.Pipeline, config), cancellationToken).ConfigureAwait(false);
                 return TypedResults.Ok(new BizTalkUpdateResult(BizTalkUpdateMode.InPlace, FlowMappings.MapFlow(saved), applied.Replaced, applied.Plan.Notes));
             })
             .WithName("UpdateBizTalkFlow")
@@ -167,6 +175,33 @@ public static class BizTalkMigrationEndpoints
         return app;
     }
 
+    private static string[] ReviewConfigNames(PipelineDefinition existing, BizTalkFlowCandidateResponse candidate)
+        => candidate.StoredConfigValues.Keys.Concat(existing.Migration?.Origin?.Pieces.Keys
+            .Where(key => key.StartsWith(BizTalkOriginPieces.ConfigPrefix, StringComparison.Ordinal))
+            .Select(key => key[BizTalkOriginPieces.ConfigPrefix.Length..]) ?? [])
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static byte[] ReviewDigest(PipelineDefinition existing, BizTalkFlowCandidateResponse candidate, RuntimeMulseState snapshot)
+    {
+        var names = ReviewConfigNames(existing, candidate);
+        var input = new
+        {
+            Existing = existing,
+            Candidate = candidate.DraftFlow,
+            FreshConfig = candidate.StoredConfigValues.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+            CurrentConfig = names.Select(name => new { Name = name, Value = snapshot.ConfigValues.GetValueOrDefault(name) }).ToArray()
+        };
+        return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input));
+    }
+
+    private static bool ReviewMatches(string? token, IDataProtector protector, byte[] digest)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length > 4096) return false;
+        try { return CryptographicOperations.FixedTimeEquals(protector.Unprotect(Convert.FromBase64String(token)), digest); }
+        catch (FormatException) { return false; }
+        catch (CryptographicException) { return false; }
+    }
+
     /// <summary>
     /// Re-runs BizTalk analysis for the given source path and resolves the single generated draft flow
     /// candidate matching <see cref="CreateImportedBizTalkFlowRequest.SuggestedFlowId"/>. Shared by the import
@@ -212,8 +247,7 @@ public static class BizTalkMigrationEndpoints
         {
             var runtimeConfigurationStore = services.GetRequiredService<IRuntimeConfigurationStore>();
             foreach (var (name, content) in candidate.StoredConfigValues)
-                if (runtimeConfigurationStore.TryGetConfigValue(name) is null)
-                    await runtimeConfigurationStore.SetConfigValueAsync(name, content, cancellationToken).ConfigureAwait(false);
+                await runtimeConfigurationStore.TryAddConfigValueAsync(name, content, cancellationToken).ConfigureAwait(false);
         }
 
         var draft = candidate.DraftFlow;

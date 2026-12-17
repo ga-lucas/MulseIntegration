@@ -21,6 +21,147 @@ public sealed class XmlMappingUiTests
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
     [Theory]
+    [InlineData("{\"targetRoot\":\"A\",\"TargetRoot\":\"B\"}")]
+    [InlineData("{\"fields\":[{\"sourcePath\":\"/a\",\"SourcePath\":\"/b\",\"targetPath\":\"value\"}]}")]
+    public void AmbiguousXmlMapping_RemainsSourceOnlyUntilRepaired(string source)
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("xml");
+        var editor = new XmlMappingEditor { Value = source, MappingWorkspace = workspace, ParentOwnerScope = workspace.Root };
+        Invoke(editor, "OnParametersSet");
+
+        Assert.Equal(source, editor.Value);
+        Assert.Null(Field(editor, "_map").GetValue(editor));
+        Assert.Contains("duplicate property", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Contains(workspace.GetCapabilities(scope.Identity), capability => capability.Operation == "EditMapping" && capability.Status == MappingCapabilityStatus.SourceOnly);
+
+        editor.Value = "{}";
+        Invoke(editor, "OnParametersSet");
+        Assert.NotNull(Field(editor, "_map").GetValue(editor));
+        Assert.Contains(workspace.GetCapabilities(scope.Identity), capability => capability.Operation == "EditMapping" && capability.Status == MappingCapabilityStatus.Editable);
+    }
+
+    [Theory]
+    [InlineData("{{config:biztalk-map.Order-0123456789}}", true)]
+    [InlineData("{{config:BIZTALK-MAP.Order-0123456789}}", true)]
+    [InlineData("{{secret:biztalk-map.Order-0123456789}}", false)]
+    [InlineData("{{config:biztalk-map.}}", false)]
+    [InlineData("{{config:biztalk-map.Order}} trailing", false)]
+    [InlineData("{{config:biztalk-map.Order{nested}}}", false)]
+    public void ImportedReference_IsRecognizedOnlyAsACompleteConfigToken(string value, bool expected)
+        => Assert.Equal(expected, StoredMapReference.IsImportedMap(value));
+
+    [Fact]
+    public void ImportedReference_RemainsUnchangedAndSourceOnly()
+    {
+        const string reference = "{{config:biztalk-map.Order-0123456789}}";
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("imported");
+        var editor = new XmlMappingEditor { Value = reference, MappingWorkspace = workspace, ParentOwnerScope = workspace.Root };
+        Invoke(editor, "OnParametersSet");
+        Assert.Null(Field(editor, "_map").GetValue(editor));
+        Assert.Equal(reference, editor.Value);
+        Assert.Contains("shared imported-map reference", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "EditMapping").Status);
+    }
+
+    [Fact]
+    public async Task XmlEditor_RejectsEditsAfterUnobservedAuthoritativeSourceReplacement()
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["other"] = "preserve" };
+        var editor = new XmlMappingEditor { Owner = settings, Value = settings["mappingJson"] };
+        editor.ValueChanged = EventCallback.Factory.Create<string>(new object(), value => settings["mappingJson"] = value);
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        var loaded = editor.Value;
+        settings["mappingJson"] = "{\"targetRoot\":\"Replacement\"}";
+        await (Task)Invoke(editor, "UndoAsync")!;
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        Assert.Equal(loaded, editor.Value);
+        Assert.Equal("{\"targetRoot\":\"Replacement\"}", settings["mappingJson"]);
+        Assert.Equal("preserve", settings["other"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        editor.Value = settings["mappingJson"];
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        Assert.Equal(editor.Value, settings["mappingJson"]);
+        Assert.Equal("Replacement", JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!.TargetRoot);
+    }
+
+    [Fact]
+    public async Task NestedXmlEditAndUndo_PreserveOriginAndInvalidateSiblingOperations()
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("xml");
+        var pipeline = workspace.GetOwner(workspace.Root, new object(), "pipeline", "before");
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var sibling = workspace.GetOwner(pipeline, new object(), "sibling", "unchanged");
+        workspace.SetCapabilities(sibling.Identity, [new("Review", MappingCapabilityStatus.Editable, "")]);
+        var siblingTicket = workspace.BeginOperation(sibling.Identity, "Review", "unchanged");
+        var editor = new XmlMappingEditor { Owner = settings, Value = "{}", MappingWorkspace = workspace, ParentOwnerScope = pipeline };
+        editor.ValueChanged = EventCallback.Factory.Create<string>(new object(), value =>
+        {
+            settings["mappingJson"] = value;
+            workspace.RecordChildMutation(pipeline.Identity, settings, value);
+        });
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        Assert.False(workspace.IsCurrent(siblingTicket, "unchanged"));
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(scope.Revision, workspace.Get(scope.Identity).Revision);
+        Assert.Single((IList)Field(editor, "_undo").GetValue(editor)!);
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.Equal(scope.Identity, Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor)).Identity);
+        Assert.Single((IList)Field(editor, "_redo").GetValue(editor)!);
+        await (Task)Invoke(editor, "RedoAsync")!;
+        Assert.Single(JsonSerializer.Deserialize<XmlMappingViewModel>(settings["mappingJson"], Options)!.Fields);
+    }
+
+    [Fact]
+    public async Task XmlWorkspace_AncestorRevisionAndWorkspaceReplacementClearOwnerHistory()
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("xml");
+        var owner = new object();
+        var editor = new XmlMappingEditor { Value = "{}", Owner = owner, MappingWorkspace = workspace, ParentOwnerScope = workspace.Root };
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        var edited = editor.Value;
+        var oldMap = Field(editor, "_map").GetValue(editor);
+        Assert.Single((IList)Field(editor, "_undo").GetValue(editor)!);
+        var field = Assert.Single(((XmlMappingViewModel)oldMap!).Fields);
+        Invoke(editor, "RequestRemoveField", field);
+        workspace.RecordMutation(workspace.Root.Identity);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal(edited, editor.Value);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(edited, editor.Value);
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        Assert.Equal(edited, editor.Value);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal(edited, editor.Value);
+        Assert.NotSame(oldMap, Field(editor, "_map").GetValue(editor));
+        Assert.Single(((XmlMappingViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Empty((IList)Field(editor, "_undo").GetValue(editor)!);
+
+        await (Task)Invoke(editor, "AddFieldAsync")!;
+        Assert.Single((IList)Field(editor, "_undo").GetValue(editor)!);
+        var replacement = new MappingWorkspaceSession();
+        replacement.BeginDraft("xml");
+        editor.MappingWorkspace = replacement;
+        editor.ParentOwnerScope = replacement.Root;
+        Invoke(editor, "OnParametersSet");
+        Assert.Empty((IList)Field(editor, "_undo").GetValue(editor)!);
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(replacement.DraftId, scope.Identity.DraftId);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task EditorChanges_SurviveDesignerCreateUpdateAndReopenForManualAndImportedDrafts(bool imported)
@@ -495,6 +636,7 @@ public sealed class XmlMappingUiTests
         var sourceSelection = new XmlSchemaSelectionViewModel(source.Roots.Single(), source.Roots.Single().Fields.Single(field => field.LocalPath == "/Order/Id"), source.Namespaces);
         var targetSelection = new XmlSchemaSelectionViewModel(target.Roots.Single(), target.Roots.Single().Fields.Single(field => field.LocalPath == "/Result/Number"), target.Namespaces);
         var editor = new XmlMappingEditor();
+        Invoke(editor, "OnParametersSet");
         await (Task)Invoke(editor, "AddSchemaFieldAsync", new XmlSchemaFieldPairViewModel(sourceSelection, targetSelection))!;
         var map = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!;
         Assert.Equal("tn1:Result", map.TargetRoot);

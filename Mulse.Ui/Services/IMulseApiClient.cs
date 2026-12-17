@@ -227,6 +227,9 @@ public interface IMulseApiClient
 
     Task<ConfigValueViewModel> SetConfigValueAsync(string reference, string value, CancellationToken cancellationToken);
 
+    Task<bool> TrySetConfigValueAsync(string reference, string expected, string value, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support conditional configuration updates.");
+
     Task DeleteConfigValueAsync(string reference, CancellationToken cancellationToken);
 
     Task<ModulePackageViewModel> ReloadModulePackageAsync(string packageId, CancellationToken cancellationToken);

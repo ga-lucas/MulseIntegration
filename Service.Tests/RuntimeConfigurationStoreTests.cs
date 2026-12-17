@@ -188,6 +188,109 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ConditionalConfigUpdate_RejectsStaleAndMissingValuesAndPersistsOneWinner()
+    {
+        var store = CreateStore();
+        var token = TestContext.Current.CancellationToken;
+        await store.SetConfigValueAsync("biztalk-map.example", "original", token);
+        var writes = await Task.WhenAll(
+            store.TrySetConfigValueAsync("biztalk-map.example", "original", "first", token),
+            store.TrySetConfigValueAsync("biztalk-map.example", "original", "second", token));
+        Assert.Single(writes, success => success);
+        var winner = store.GetState().ConfigValues["biztalk-map.example"];
+        Assert.Contains(winner, new[] { "first", "second" });
+        Assert.Equal(winner, CreateStore().GetState().ConfigValues["biztalk-map.example"]);
+        Assert.False(await store.TrySetConfigValueAsync("biztalk-map.example", "original", "stale", token));
+        await store.DeleteConfigValueAsync("biztalk-map.example", token);
+        Assert.False(await store.TrySetConfigValueAsync("biztalk-map.example", winner, "resurrected", token));
+        Assert.False(store.GetState().ConfigValues.ContainsKey("biztalk-map.example"));
+    }
+
+    [Fact]
+    public async Task ConditionalConfigCreation_OnlyOneWriterWinsAndExistingEditsSurviveRestart()
+    {
+        var store = CreateStore();
+        var token = TestContext.Current.CancellationToken;
+        var writes = await Task.WhenAll(
+            store.TryAddConfigValueAsync("biztalk-map.example", "first", token),
+            store.TryAddConfigValueAsync("BIZTALK-MAP.EXAMPLE", "second", token));
+        Assert.Single(writes, success => success);
+        var winner = store.TryGetConfigValue("biztalk-map.example");
+        Assert.Contains(winner, new[] { "first", "second" });
+        Assert.Equal(winner, CreateStore().TryGetConfigValue("biztalk-map.example"));
+        await store.SetConfigValueAsync("biztalk-map.example", "user edit", token);
+        Assert.False(await store.TryAddConfigValueAsync("biztalk-map.example", "imported", token));
+        Assert.Equal("user edit", CreateStore().TryGetConfigValue("biztalk-map.example"));
+    }
+
+    [Fact]
+    public async Task ConditionalConfigCreation_FailedPersistenceDoesNotPublish()
+    {
+        var protector = new FailingProtector();
+        var store = CreateStore(protector: protector);
+        protector.OnProtect = () => throw new IOException("Injected persistence failure.");
+        await Assert.ThrowsAsync<IOException>(() => store.TryAddConfigValueAsync("biztalk-map.example", "imported", TestContext.Current.CancellationToken));
+        Assert.Null(store.TryGetConfigValue("biztalk-map.example"));
+        Assert.Null(CreateStore().TryGetConfigValue("biztalk-map.example"));
+    }
+
+    [Fact]
+    public async Task ImportedUpdate_CommitsFlowAndValuesTogetherAndRejectsStaleSnapshots()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = CreateStore();
+        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "original" }, token);
+        await store.SetConfigValueAsync("map", "original", token);
+        var original = Assert.Single(store.GetState().Pipelines);
+        var changed = new PipelineDefinition { Id = "flow-a", Name = "updated" };
+        var update = new ImportedFlowUpdate(original, changed, [new("map", "original", "updated"), new("new-map", null, "new")]);
+        Assert.True(await store.TryApplyImportedFlowUpdateAsync(update, token));
+        var persisted = CreateStore().GetState();
+        Assert.Equal("updated", Assert.Single(persisted.Pipelines).Name);
+        Assert.Equal("updated", persisted.ConfigValues["map"]);
+        Assert.Equal("new", persisted.ConfigValues["new-map"]);
+        Assert.False(await store.TryApplyImportedFlowUpdateAsync(update, token));
+        var staleConfig = new ImportedFlowUpdate(persisted.Pipelines[0], new() { Id = "flow-a", Name = "wrong" }, [new("map", "original", "wrong")]);
+        Assert.False(await store.TryApplyImportedFlowUpdateAsync(staleConfig, token));
+        Assert.Equal("updated", Assert.Single(CreateStore().GetState().Pipelines).Name);
+        Assert.Equal("updated", store.TryGetConfigValue("map"));
+    }
+
+    [Fact]
+    public async Task ImportedUpdate_ConcurrentUpdatesHaveOneWinner()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = CreateStore();
+        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "original" }, token);
+        await store.SetConfigValueAsync("map", "original", token);
+        var original = Assert.Single(store.GetState().Pipelines);
+        ImportedFlowUpdate Update(string value) => new(original, new() { Id = "flow-a", Name = value }, [new("map", "original", value)]);
+        var results = await Task.WhenAll(store.TryApplyImportedFlowUpdateAsync(Update("first"), token), store.TryApplyImportedFlowUpdateAsync(Update("second"), token));
+        Assert.Single(results, result => result);
+        var persisted = CreateStore().GetState();
+        var winner = Assert.Single(persisted.Pipelines).Name;
+        Assert.Contains(winner, new[] { "first", "second" });
+        Assert.Equal(winner, persisted.ConfigValues["map"]);
+    }
+
+    [Fact]
+    public async Task ImportedUpdate_FailedPersistenceDoesNotPublishFlowOrConfig()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var protector = new FailingProtector();
+        var store = CreateStore(protector: protector);
+        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "original" }, token);
+        await store.SetConfigValueAsync("map", "original", token);
+        var update = new ImportedFlowUpdate(Assert.Single(store.GetState().Pipelines), new() { Id = "flow-a", Name = "updated" }, [new("map", "original", "updated")]);
+        protector.OnProtect = () => throw new IOException("Injected persistence failure.");
+        await Assert.ThrowsAsync<IOException>(() => store.TryApplyImportedFlowUpdateAsync(update, token));
+        Assert.Equal("original", Assert.Single(store.GetState().Pipelines).Name);
+        var persisted = CreateStore().GetState();
+        Assert.Equal("original", Assert.Single(persisted.Pipelines).Name);
+        Assert.Equal("original", persisted.ConfigValues["map"]);
+    }
+
+    [Fact]
     public void GetState_ReturnsIndependentCopy_MutatingItDoesNotAffectStore()
     {
         var store = CreateStore(new MulseOptions { Pipelines = [new PipelineDefinition { Id = "flow-a" }] });

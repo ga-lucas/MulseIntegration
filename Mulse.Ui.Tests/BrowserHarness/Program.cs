@@ -73,6 +73,8 @@ public static class BrowserHarnessHost
             app.MapModuleEndpoints();
             app.MapFlowEndpoints();
             app.MapConfigValueEndpoints();
+            app.MapEncryptionEndpoints();
+            app.MapBizTalkMigrationEndpoints();
         }
         app.MapGet("/harness-ui.styles.css", () => Results.File(scopedStyles, "text/css"));
         app.MapStaticAssets();
@@ -89,6 +91,12 @@ public static class BrowserHarnessHost
             await app.DisposeAsync();
             throw;
         }
+    }
+
+    public static async Task StopAsync(WebApplication app, CancellationToken cancellationToken)
+    {
+        try { await app.StopAsync(cancellationToken); }
+        finally { await app.DisposeAsync(); }
     }
 }
 

@@ -747,7 +747,7 @@
     private Task ApplyUpdateAsync(string[] pieces) => RunAsync(async () =>
     {
         if (_plan is null || _planCandidate is null) return;
-        var request = new UpdateImportedBizTalkFlowRequestViewModel(_session.BuildImportRequest(_planCandidate.SuggestedFlowId), pieces);
+        var request = new UpdateImportedBizTalkFlowRequestViewModel(_session.BuildImportRequest(_planCandidate.SuggestedFlowId), pieces, _plan.ReviewToken);
         var result = await Api.UpdateBizTalkFlowAsync(_plan.FlowId, request, CancellationToken.None);
         _session.ImportedFlowId = result.Flow.Id;
         _dirty = true;

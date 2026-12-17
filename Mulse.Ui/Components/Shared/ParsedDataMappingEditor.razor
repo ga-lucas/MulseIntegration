@@ -270,6 +270,8 @@
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private MappingOwnerScope? _workspaceScope;
+    private MappingWorkspaceSession? _scopeWorkspace;
+    private MappingOwnerIdentity? _scopeParentIdentity;
     private string? _workspaceSnapshot;
     private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, Sources }, Options);
     private sealed record ParsedTargetHint(string Scope, string[] Paths);
@@ -282,17 +284,24 @@
         => "parsed-target-structure-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(scopePath)));
     private void RefreshWorkspace()
     {
-        if (MappingWorkspace is null) return;
+        if (MappingWorkspace is null) { _workspaceScope = null; _scopeWorkspace = null; _scopeParentIdentity = null; _workspaceSnapshot = null; return; }
+        var previousCurrent = WorkspaceRevisionCurrent();
         var snapshot = WorkspaceSnapshot;
-        var next = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Settings, "parsed-data-map", snapshot);
-        if (_workspaceScope?.Identity != next.Identity)
+        var parent = ParentOwnerScope ?? MappingWorkspace.Root;
+        var next = MappingWorkspace.GetOwner(parent, Settings, "parsed-data-map", snapshot);
+        if (!ReferenceEquals(_scopeWorkspace, MappingWorkspace) || _workspaceScope?.Identity != next.Identity)
         {
-            SaveWorkspaceDraft(_workspaceScope?.Identity, _workspaceSnapshot);
-            PublishParsedArtifacts(_workspaceScope?.Identity);
+            if (previousCurrent && _workspaceScope is not null)
+            {
+                SaveWorkspaceDraft(_workspaceScope.Identity, _workspaceSnapshot);
+                PublishParsedArtifacts(_workspaceScope.Identity);
+            }
             _workspaceScope = next;
+            _scopeWorkspace = MappingWorkspace;
             RestoreWorkspaceDraft(next.Identity);
         }
         else _workspaceScope = next;
+        _scopeParentIdentity = parent.Identity;
         _workspaceSnapshot = snapshot;
         var editable = _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
         MappingWorkspace.SetCapabilities(_workspaceScope.Identity,
@@ -305,6 +314,12 @@
             new("ReplaceSource", MappingCapabilityStatus.Editable, "")
         ]);
     }
+    private bool WorkspaceRevisionCurrent() => MappingWorkspace is null ? _scopeWorkspace is null
+        : ReferenceEquals(_scopeWorkspace, MappingWorkspace) && _workspaceScope is not null
+            && _workspaceScope.Identity.DraftId == MappingWorkspace.DraftId && MappingWorkspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision;
+    private bool CurrentOwner() => ReferenceEquals(_loadedOwner, Settings) && Snapshot() == _currentSnapshot
+        && (MappingWorkspace is null ? _scopeWorkspace is null : WorkspaceRevisionCurrent()
+            && _scopeParentIdentity == (ParentOwnerScope ?? MappingWorkspace.Root).Identity && _workspaceSnapshot == WorkspaceSnapshot);
     private void RecordWorkspaceMutation()
     {
         if (MappingWorkspace is null || _workspaceScope is null) return;
@@ -461,10 +476,16 @@
     protected override void OnParametersSet()
     {
         var priorWorkspaceSnapshot = _workspaceSnapshot;
+        var priorWorkspace = _scopeWorkspace;
+        var priorIdentity = _workspaceScope?.Identity;
+        var priorRevisionCurrent = WorkspaceRevisionCurrent();
         RefreshWorkspace();
+        var invalidatedByAncestor = priorIdentity is not null && priorIdentity == _workspaceScope?.Identity
+            && ReferenceEquals(priorWorkspace, _scopeWorkspace) && !priorRevisionCurrent;
         var workspaceChanged = priorWorkspaceSnapshot is not null && priorWorkspaceSnapshot != _workspaceSnapshot;
         var snapshot = Snapshot();
-        var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
+        var ownerChanged = !ReferenceEquals(_loadedOwner, Settings) || !ReferenceEquals(priorWorkspace, _scopeWorkspace)
+            || priorIdentity != _workspaceScope?.Identity || !priorRevisionCurrent;
         if (!ownerChanged && !workspaceChanged && snapshot == _currentSnapshot && _loaded is not null) return;
         _revision++;
         _operationRevision++;
@@ -523,6 +544,12 @@
         if (MappingWorkspace is not null && _workspaceScope is not null)
         {
             RestoreWorkspaceDraft(_workspaceScope.Identity);
+            if (invalidatedByAncestor)
+            {
+                InvalidateSample();
+                _notice = "The containing mapping owner changed. Discover the sample again before using previous inspection results.";
+                PersistWorkspaceState();
+            }
             if (mappingLoadError is not null) _error = mappingLoadError;
         }
     }
@@ -582,6 +609,7 @@
         var changed = _pendingInputRevision != Inputs.Revision;
         CancelChange();
         if (change is null) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before applying this change."; return; }
         if (changed) { _error = "Unapplied mapping input changed since this action was reviewed. Review the change again."; return; }
         change();
     }
@@ -608,6 +636,7 @@
     private void Undo()
     {
         if (_undo.Count == 0) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before undoing."; return; }
         var previous = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         PushHistory(_redo, _currentSnapshot);
@@ -616,6 +645,7 @@
     private void Redo()
     {
         if (_redo.Count == 0) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before redoing."; return; }
         var next = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         PushHistory(_undo, _currentSnapshot);
@@ -623,6 +653,7 @@
     }
     private void Persist()
     {
+        if (!CurrentOwner()) { _loadedOwner = null; _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
         _revision++;
         CancelChange();
         var json = JsonSerializer.Serialize(_map, Options);

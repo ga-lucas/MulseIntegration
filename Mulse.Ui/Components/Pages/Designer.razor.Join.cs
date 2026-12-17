@@ -147,13 +147,13 @@ public partial class Designer
         var keys = node.Settings.GetValueOrDefault(JoinKeysKey);
         var mappings = node.Settings.GetValueOrDefault(MappingsKey);
         if (_joinEditors.TryGetValue(node.Id, out var existing)
-            && ReferenceEquals(existing.Owner, node.Settings) && existing.KeysSource == keys && existing.MappingsSource == mappings)
+            && JoinStateCurrent(node, existing) && existing.KeysSource == keys && existing.MappingsSource == mappings)
         {
             existing.WorkspaceScope = RegisterJoinWorkspace(node, existing.Error is null);
             return existing;
         }
 
-        var state = new JoinEditorState { Owner = node.Settings, KeysSource = keys, MappingsSource = mappings };
+        var state = new JoinEditorState { Owner = node.Settings, KeysSource = keys, MappingsSource = mappings, SettingsSnapshot = JsonSerializer.Serialize(node.Settings, JsonOptions) };
         try
         {
             state.Keys.AddRange(DeserializeJoinKeys(keys));
@@ -185,16 +185,34 @@ public partial class Designer
         return scope;
     }
 
+    private bool JoinStateCurrent(FlowNode node, JoinEditorState state)
+        => _nodes.Contains(node) && ReferenceEquals(state.Owner, node.Settings) && state.SettingsSnapshot == JsonSerializer.Serialize(node.Settings, JsonOptions)
+            && state.WorkspaceScope is { } scope && scope.Identity.DraftId == _mappingWorkspace.DraftId
+            && _mappingWorkspace.Get(scope.Identity).Revision == scope.Revision;
+
     private void RecordJoinMutation(FlowNode node)
     {
         var state = _joinEditors.GetValueOrDefault(node.Id) ?? EnsureJoinEditor(node);
         if (state.WorkspaceScope is null) return;
-        state.WorkspaceScope = _mappingWorkspace.RecordMutation(state.WorkspaceScope.Identity, JsonSerializer.Serialize(node.Settings, JsonOptions));
+        state.SettingsSnapshot = JsonSerializer.Serialize(node.Settings, JsonOptions);
+        state.WorkspaceScope = _mappingWorkspace.RecordMutation(state.WorkspaceScope.Identity, state.SettingsSnapshot);
         state.WorkspaceScope = RegisterJoinWorkspace(node, state.Error is null);
     }
 
     private bool TryEditableJoinEditor(FlowNode node, out JoinEditorState state)
     {
+        if (!_nodes.Contains(node))
+        {
+            _errorMessage = "The join was removed; reopen the flow before editing.";
+            state = new JoinEditorState { Notice = _errorMessage };
+            return false;
+        }
+        if (_joinEditors.TryGetValue(node.Id, out var previous) && !JoinStateCurrent(node, previous))
+        {
+            state = EnsureJoinEditor(node);
+            state.Notice = "The join definition changed; select the row again before editing.";
+            return false;
+        }
         state = EnsureJoinEditor(node);
         if (state.Error is not null) return false;
         var capability = _mappingWorkspace.GetCapability(state.WorkspaceScope!.Identity, "EditMapping");
@@ -224,8 +242,44 @@ public partial class Designer
             ?? throw new JsonException($"{setting} must be an array, not null.");
     }
 
+    private bool JoinViewCurrent(FlowNode node, JoinEditorState state, MappingOwnerScope? scope, string? snapshot)
+    {
+        if (_joinEditors.TryGetValue(node.Id, out var current) && ReferenceEquals(current, state)
+            && current.WorkspaceScope == scope && current.SettingsSnapshot == snapshot && JoinStateCurrent(node, current)) return true;
+        if (_nodes.Contains(node)) EnsureJoinEditor(node).Notice = "The join definition changed; reopen the join before editing.";
+        else _errorMessage = "The join was removed; reopen the flow before editing.";
+        return false;
+    }
+
+    private void ApplyJoinViewAction(FlowNode node, JoinEditorState state, MappingOwnerScope? scope, string? snapshot, Action action)
+    {
+        if (JoinViewCurrent(node, state, scope, snapshot)) action();
+    }
+
+    private void SetJoinSettingFromView(FlowNode node, JoinEditorState state, MappingOwnerScope? scope, string? snapshot, string key, string? value)
+    {
+        if (JoinViewCurrent(node, state, scope, snapshot)) SetJoinSetting(node, key, value);
+    }
+
+    private void AddJoinKeyFromView(FlowNode node, JoinEditorState state, MappingOwnerScope? scope, string? snapshot)
+    {
+        if (JoinViewCurrent(node, state, scope, snapshot)) AddJoinKey(node);
+    }
+
+    private void AddJoinMappingFromView(FlowNode node, JoinEditorState state, MappingOwnerScope? scope, string? snapshot)
+    {
+        if (JoinViewCurrent(node, state, scope, snapshot)) AddJoinMapping(node);
+    }
+
     private void SetJoinSetting(FlowNode node, string key, string? value)
     {
+        if (!_nodes.Contains(node)) { _errorMessage = "The join was removed; reopen the flow before editing."; return; }
+        if (_joinEditors.TryGetValue(node.Id, out var state) && !JoinStateCurrent(node, state))
+        {
+            state = EnsureJoinEditor(node);
+            state.Notice = "The join definition changed; reopen the join before editing.";
+            return;
+        }
         var next = value ?? string.Empty;
         if (node.Settings.GetValueOrDefault(key) == next) return;
         node.Settings[key] = next;

@@ -53,7 +53,11 @@ public sealed record BizTalkUpdatePlan(
     DateTimeOffset? ImportedUtc,
     IReadOnlyList<BizTalkUpdatePiece> Pieces,
     IReadOnlyDictionary<string, int> Counts,
-    IReadOnlyList<string> Notes);
+    IReadOnlyList<string> Notes)
+{
+    /// <summary>Opaque server-protected review snapshot; submit it with the update.</summary>
+    public string? ReviewToken { get; init; }
+}
 
 /// <summary>Payload for updating an already imported flow from a fresh analysis.</summary>
 public sealed record UpdateImportedBizTalkFlowRequest
@@ -64,6 +68,9 @@ public sealed record UpdateImportedBizTalkFlowRequest
 
     /// <summary>Piece keys from the plan to replace; ignored for NewDraft and NoOrigin, which create a whole new flow.</summary>
     public IReadOnlyList<string> ReplacePieces { get; init; } = [];
+
+    /// <summary>The token from the plan the user reviewed.</summary>
+    public string? ReviewToken { get; init; }
 }
 
 public sealed record BizTalkUpdateResult(

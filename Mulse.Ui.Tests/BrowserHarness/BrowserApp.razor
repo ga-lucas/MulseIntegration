@@ -1,5 +1,6 @@
 @page "/"
 @page "/designer/{FlowId}"
+@page "/config-values"
 @inject NavigationManager Navigation
 
 <!DOCTYPE html>
@@ -14,7 +15,11 @@
     <link rel="stylesheet" href="/harness-ui.styles.css" />
 </head>
 <body>
-    @if (DesignerFlowId is null)
+    @if (new Uri(Navigation.Uri).AbsolutePath.Equals("/config-values", StringComparison.OrdinalIgnoreCase))
+    {
+        <Mulse.Ui.Components.Pages.ConfigValues @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    }
+    else if (DesignerFlowId is null)
     {
         <BrowserTestEditor />
     }

@@ -252,7 +252,7 @@
     private string WorkspaceViewSnapshot => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Value)));
     private void RefreshWorkspace()
     {
-        if (MappingWorkspace is null) return;
+        if (MappingWorkspace is null) { _workspaceScope = null; return; }
         _workspaceScope = MappingWorkspace.GetOwner(ParentOwnerScope ?? MappingWorkspace.Root, Owner ?? this, "native-xml-map", Value);
         var editStatus = _map is null && !string.IsNullOrWhiteSpace(Value) ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
         var previewStatus = _map is null ? MappingCapabilityStatus.Unavailable : MappingCapabilityStatus.Editable;
@@ -339,6 +339,7 @@
     private void ClearInput(object item, string kind) => Inputs.Remove(InputKey(item, kind));
     private async Task CommitTextAsync(object item, string kind, string? value, Action<string> apply)
     {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
         apply(value ?? string.Empty);
         ClearInput(item, kind);
         await WriteAsync();
@@ -356,6 +357,10 @@
     private readonly List<string> _undo = [];
     private readonly List<string> _redo = [];
     private object? _loadedOwner;
+    private MappingWorkspaceSession? _loadedWorkspace;
+    private MappingOwnerIdentity? _loadedParentIdentity;
+    private bool _ownerMappingExists;
+    private string? _ownerMappingValue;
     private bool _initialized, _restoring;
     private string? _initialValue, _pendingDescription;
     private Func<Task>? _pendingChange;
@@ -408,8 +413,10 @@
 
     protected override void OnParametersSet()
     {
+        MappingOwnerIdentity? parentIdentity = MappingWorkspace is null ? null : (ParentOwnerScope ?? MappingWorkspace.Root).Identity;
+        var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner) || !ReferenceEquals(_loadedWorkspace, MappingWorkspace)
+            || _loadedParentIdentity != parentIdentity || !WorkspaceRevisionCurrent();
         RefreshWorkspace();
-        var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner);
         if (!ownerChanged && _loadedValue == Value) return;
         if (!_restoring)
         {
@@ -419,6 +426,9 @@
         }
         _initialized = true;
         _loadedOwner = Owner;
+        _loadedWorkspace = MappingWorkspace;
+        _loadedParentIdentity = parentIdentity;
+        CaptureOwnerSource();
         _rawInputOwner = new object();
         CancelChange();
         _selectedField = null;
@@ -431,8 +441,19 @@
         _error = null;
         _revision++;
         if (string.IsNullOrWhiteSpace(Value)) { _map = null; RefreshWorkspace(); PublishAttachedSchemas(); RestoreWorkspaceSelection(); return; }
+        if (StoredMapReference.IsImportedMap(Value))
+        {
+            _map = null;
+            _error = "This mapping is a shared imported-map reference, not inline JSON. Edit the stored map in Configuration; the reference is unchanged.";
+            RefreshWorkspace();
+            PublishAttachedSchemas();
+            RestoreWorkspaceSelection();
+            return;
+        }
         try
         {
+            using var document = JsonDocument.Parse(Value);
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "XML mapping");
             _map = JsonSerializer.Deserialize<XmlMappingViewModel>(Value, Options);
             if (_map is null || _map.Version is not (1 or 2) || _map.Namespaces is null || _map.Fields is null || _map.CustomFunctions is null
                 || _map.Fields.Any(field => field is null || field.Operations is null || field.Operations.Count > 16
@@ -460,6 +481,19 @@
         RestoreWorkspaceSelection();
     }
 
+    private bool WorkspaceRevisionCurrent() => MappingWorkspace is null || _workspaceScope is not null
+        && _workspaceScope.Identity.DraftId == MappingWorkspace.DraftId && MappingWorkspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision;
+    private void CaptureOwnerSource()
+    {
+        _ownerMappingValue = null;
+        _ownerMappingExists = Owner is IReadOnlyDictionary<string, string> settings && settings.TryGetValue("mappingJson", out _ownerMappingValue);
+    }
+    private bool CurrentOwnerSource() => Owner is not IReadOnlyDictionary<string, string> settings
+        || settings.TryGetValue("mappingJson", out var value) == _ownerMappingExists && value == _ownerMappingValue;
+    private bool CurrentOwner() => _initialized && ReferenceEquals(_loadedOwner, Owner) && ReferenceEquals(_loadedWorkspace, MappingWorkspace)
+        && _loadedValue == Value && CurrentOwnerSource() && (MappingWorkspace is null || _loadedParentIdentity == (ParentOwnerScope ?? MappingWorkspace.Root).Identity)
+        && WorkspaceRevisionCurrent();
+
     private static void PushHistory(List<string> history, string value)
     {
         if (history.Count == HistoryLimit) history.RemoveAt(0);
@@ -475,6 +509,7 @@
 
     private async Task WriteAsync()
     {
+        if (!CurrentOwner()) { _initialized = false; _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
         _error = null;
         _preview = null;
         _revision++;
@@ -486,11 +521,28 @@
             _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, Value);
         PublishAttachedSchemas();
         SaveWorkspaceSelection();
-        await ValueChanged.InvokeAsync(Value);
+        await PublishValueAsync(Value);
+    }
+
+    private async Task PublishValueAsync(string value)
+    {
+        Task NotifyOwner()
+        {
+            var callback = ValueChanged.InvokeAsync(value);
+            CaptureOwnerSource();
+            return callback;
+        }
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+        {
+            var ticket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "ReplaceSource", value);
+            await MappingWorkspace.PropagateMutationAsync(ticket, NotifyOwner);
+        }
+        else await NotifyOwner();
     }
 
     private async Task SetRawAsync(string value)
     {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
         if (value == _loadedValue) return;
         RecordChange(value);
         await RestoreAsync(value);
@@ -514,12 +566,13 @@
         _restoring = true;
         try { OnParametersSet(); }
         finally { _restoring = false; }
-        await ValueChanged.InvokeAsync(value);
+        await PublishValueAsync(value);
     }
 
     private async Task UndoAsync()
     {
         if (_undo.Count == 0) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before undoing."; return; }
         var value = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         PushHistory(_redo, _loadedValue ?? string.Empty);
@@ -529,6 +582,7 @@
     private async Task RedoAsync()
     {
         if (_redo.Count == 0) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before redoing."; return; }
         var value = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         PushHistory(_undo, _loadedValue ?? string.Empty);
@@ -570,6 +624,7 @@
         var inputChanged = _pendingInputRevision != Inputs.Revision;
         CancelChange();
         if (change is null) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before applying this change."; return; }
         if (inputChanged) { _error = "Unapplied mapping input changed since this action was reviewed. Review the change again."; return; }
         await change();
     }
