@@ -153,18 +153,26 @@ public sealed class ModuleCatalog : IModuleCatalog
     public IDisposable PinFlowModules(PipelineDefinition flow)
     {
         lock (_syncRoot)
+            return PinFlowModulesCore(flow, _runtimeConfigurationStore.GetState().ConfigValues, flow.Enabled);
+    }
+
+    public IDisposable PinFlowModules(PipelineDefinition flow, IReadOnlyDictionary<string, string> configValues)
+    {
+        lock (_syncRoot)
+            return PinFlowModulesCore(flow, configValues, validate: true);
+    }
+
+    private IDisposable PinFlowModulesCore(PipelineDefinition flow, IReadOnlyDictionary<string, string> configValues, bool validate)
+    {
+        if (validate) FlowModuleDependencies.EnsureAvailable(flow, GetAll(), configValues);
+        var packages = FlowModuleDependencies.References(flow, configValues)
+            .Select(reference => _modulesById.GetValueOrDefault(reference.Id)?.Package)
+            .OfType<RegisteredPackage>().Where(package => !package.IsUnloading).Distinct().ToArray();
+        foreach (var package in packages) package.ActiveLeaseCount++;
+        return new ModuleUsageLease(() =>
         {
-            var configValues = _runtimeConfigurationStore.GetState().ConfigValues;
-            if (flow.Enabled) FlowModuleDependencies.EnsureAvailable(flow, GetAll(), configValues);
-            var packages = FlowModuleDependencies.References(flow, configValues)
-                .Select(reference => _modulesById.GetValueOrDefault(reference.Id)?.Package)
-                .OfType<RegisteredPackage>().Where(package => !package.IsUnloading).Distinct().ToArray();
-            foreach (var package in packages) package.ActiveLeaseCount++;
-            return new ModuleUsageLease(() =>
-            {
-                foreach (var package in packages) ReleaseLease(package);
-            });
-        }
+            foreach (var package in packages) ReleaseLease(package);
+        });
     }
 
     public async Task SynchronizeAsync(CancellationToken cancellationToken)

@@ -45,6 +45,9 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         _protector = protector ?? NoOpRuntimeStatePayloadProtector.Instance;
         _keyEnvironmentVariable = options.Value.Encryption.KeyEnvironmentVariable;
         _state = database is null ? LoadState(options.Value, protector) : LoadDatabase(options.Value, protector);
+        foreach (var name in _state.ConfigValues.Keys)
+            if (!_state.ConfigRevisions.TryGetValue(name, out var revision) || revision == Guid.Empty)
+                _state.ConfigRevisions[name] = Guid.NewGuid();
     }
 
     private RuntimeMulseState LoadDatabase(MulseOptions options, IRuntimeStatePayloadProtector? initialProtector)
@@ -144,7 +147,11 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
             }
             updated.Pipelines.AddRange(Clone(restored.Pipelines));
             updated.ManagedPackages.AddRange(Clone(restored.ManagedPackages));
-            foreach (var pair in restored.ConfigValues) updated.ConfigValues.Add(pair.Key, pair.Value);
+            foreach (var pair in restored.ConfigValues)
+            {
+                updated.ConfigValues.Add(pair.Key, pair.Value);
+                updated.ConfigRevisions[pair.Key] = Guid.NewGuid();
+            }
             await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
             return Clone(_state);
         }
@@ -186,6 +193,15 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
 
     private async Task CommitWorkspaceAsync(RuntimeMulseState updated, CancellationToken cancellationToken)
     {
+        foreach (var name in updated.ConfigRevisions.Keys.Where(name => !updated.ConfigValues.ContainsKey(name)).ToArray())
+            updated.ConfigRevisions.Remove(name);
+        foreach (var pair in updated.ConfigValues)
+        {
+            if (!_state.ConfigValues.TryGetValue(pair.Key, out var previous) || !string.Equals(previous, pair.Value, StringComparison.Ordinal))
+                updated.ConfigRevisions[pair.Key] = Guid.NewGuid();
+            else if (!updated.ConfigRevisions.TryGetValue(pair.Key, out var revision) || revision == Guid.Empty)
+                updated.ConfigRevisions[pair.Key] = _state.ConfigRevisions[pair.Key];
+        }
         await WriteStateAsync(updated, _protector, _usesEnvelope, cancellationToken).ConfigureAwait(false);
         _state = updated;
     }
@@ -248,6 +264,32 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         }
     }
 
+    public async Task<bool> TryCreateImportedFlowAsync(ImportedFlowCreation creation, CancellationToken cancellationToken)
+    {
+        if (creation.ConfigValues.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != creation.ConfigValues.Count
+            || creation.ExpectedConfigValues.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != creation.ExpectedConfigValues.Count)
+            throw new ArgumentException("Imported flow creation contains duplicate configuration references.", nameof(creation));
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_state.Pipelines.Any(flow => string.Equals(flow.Id, creation.Flow.Id, StringComparison.OrdinalIgnoreCase))) return false;
+            if (_state.ConfigValues.Count != creation.ExpectedConfigValues.Count
+                || creation.ExpectedConfigValues.Any(pair => !_state.ConfigValues.TryGetValue(pair.Key, out var value) || !string.Equals(value, pair.Value, StringComparison.Ordinal))) return false;
+            var updated = Clone(_state);
+            foreach (var pair in creation.ConfigValues)
+            {
+                if (updated.ConfigValues.ContainsKey(pair.Key)) continue;
+                EnsureBatchConfigEditable(pair.Key);
+                updated.ConfigValues.Add(pair.Key, pair.Value);
+            }
+            updated.Pipelines.Add(Clone(creation.Flow));
+            updated.Pipelines = updated.Pipelines.OrderBy(static flow => flow.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<bool> TryApplyImportedFlowUpdateAsync(ImportedFlowUpdate update, CancellationToken cancellationToken)
     {
         if (!string.Equals(update.ExpectedFlow.Id, update.ReplacementFlow.Id, StringComparison.OrdinalIgnoreCase))
@@ -259,8 +301,11 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         {
             var index = _state.Pipelines.FindIndex(flow => string.Equals(flow.Id, update.ExpectedFlow.Id, StringComparison.OrdinalIgnoreCase));
             if (index < 0 || JsonSerializer.Serialize(_state.Pipelines[index], SerializerOptions) != JsonSerializer.Serialize(update.ExpectedFlow, SerializerOptions)) return false;
+            if (update.ExpectedConfigSnapshot is { } snapshot && (_state.ConfigValues.Count != snapshot.Count
+                || snapshot.Any(pair => !_state.ConfigValues.TryGetValue(pair.Key, out var value) || !string.Equals(value, pair.Value, StringComparison.Ordinal)))) return false;
             foreach (var item in update.ConfigValues)
-                if (!string.Equals(_state.ConfigValues.GetValueOrDefault(item.Name), item.Expected, StringComparison.Ordinal)) return false;
+                if (!string.Equals(_state.ConfigValues.GetValueOrDefault(item.Name), item.Expected, StringComparison.Ordinal)
+                    || (item.ExpectedRevision is { } revision && _state.ConfigRevisions.GetValueOrDefault(item.Name) != revision)) return false;
             DurableBatchSafety.EnsureUnchanged(_state.Pipelines[index], update.ReplacementFlow, _state.OrchestrationCheckpoints);
             foreach (var item in update.ConfigValues)
                 if (item.Replacement is not null && !string.Equals(item.Expected, item.Replacement, StringComparison.Ordinal)) EnsureBatchConfigEditable(item.Name);
@@ -510,6 +555,22 @@ public sealed class RuntimeConfigurationStore : IRuntimeConfigurationStore
         {
             _gate.Release();
         }
+    }
+
+    public async Task<Guid?> TrySetConfigValueAtRevisionAsync(string reference, Guid expectedRevision, string value, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (expectedRevision == Guid.Empty || !_state.ConfigValues.TryGetValue(reference, out var current)
+                || !_state.ConfigRevisions.TryGetValue(reference, out var revision) || revision != expectedRevision) return null;
+            if (!string.Equals(current, value, StringComparison.Ordinal)) EnsureBatchConfigEditable(reference);
+            var updated = Clone(_state);
+            updated.ConfigValues[reference] = value;
+            await CommitWorkspaceAsync(updated, cancellationToken).ConfigureAwait(false);
+            return _state.ConfigRevisions[reference];
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task<bool> TryAddConfigValueAsync(string reference, string value, CancellationToken cancellationToken)

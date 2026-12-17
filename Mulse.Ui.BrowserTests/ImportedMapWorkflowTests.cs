@@ -62,6 +62,15 @@ public sealed class ImportedMapWorkflowTests
             var reference = referenceToken[9..^2];
             var store = app.Services.GetRequiredService<IRuntimeConfigurationStore>();
             var original = Assert.IsType<string>(store.TryGetConfigValue(reference));
+            await store.DeleteConfigValueAsync(reference, token);
+            using var duplicate = await client.PostAsJsonAsync("/api/biztalk-import/flows", new CreateImportedBizTalkFlowRequest
+            {
+                SourcePath = project, GenerateNativeFlow = true, DeriveNativeMapChoices = true,
+                SuggestedFlowId = candidate.SuggestedFlowId, NewFlowId = flow.Id
+            }, token);
+            Assert.False(duplicate.IsSuccessStatusCode);
+            Assert.Null(store.TryGetConfigValue(reference));
+            await store.SetConfigValueAsync(reference, original, token);
 
             playwright = await Playwright.CreateAsync();
             browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
@@ -135,7 +144,14 @@ public sealed class ImportedMapWorkflowTests
             Assert.Equal("changed since review", currentStore.TryGetConfigValue(reference));
             Assert.Equal(flowJson, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Augments.Single().Settings["flowJson"]);
             await currentStore.SetConfigValueAsync(reference, saved, token);
-            using var updateResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update, token);
+            using var revertedResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update, token);
+            Assert.False(revertedResponse.IsSuccessStatusCode);
+            Assert.Equal(saved, currentStore.TryGetConfigValue(reference));
+            using var refreshedPlanResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update-plan", import, token);
+            refreshedPlanResponse.EnsureSuccessStatusCode();
+            var refreshedPlan = await refreshedPlanResponse.Content.ReadFromJsonAsync<BizTalkUpdatePlan>(token);
+            Assert.NotNull(refreshedPlan);
+            using var updateResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update with { ReviewToken = refreshedPlan.ReviewToken }, token);
             updateResponse.EnsureSuccessStatusCode();
             var updatedMap = Assert.IsType<string>(app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(reference));
             Assert.NotEqual(saved, updatedMap);
@@ -193,10 +209,28 @@ public sealed class ImportedMapWorkflowTests
             using var stale = await client.PutAsJsonAsync(url, new { expected = "original", value = "stale" }, token);
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
             Assert.Equal("saved", store.TryGetConfigValue("biztalk-map.test"));
+            const string revisionUrl = "/api/config-values/biztalk-map.test/if-revision";
+            var revision = store.GetState().ConfigRevisions["biztalk-map.test"];
+            using var invalidRevision = await client.PutAsJsonAsync(revisionUrl, new { expectedRevision = Guid.Empty, value = "draft" }, token);
+            Assert.Equal(HttpStatusCode.BadRequest, invalidRevision.StatusCode);
+            using var missingRevision = await client.PutAsJsonAsync("/api/config-values/missing/if-revision", new { expectedRevision = revision, value = "draft" }, token);
+            Assert.Equal(HttpStatusCode.Conflict, missingRevision.StatusCode);
+            await store.SetConfigValueAsync("biztalk-map.test", "changed", token);
+            await store.SetConfigValueAsync("biztalk-map.test", "saved", token);
+            using var reverted = await client.PutAsJsonAsync(revisionUrl, new { expectedRevision = revision, value = "draft" }, token);
+            Assert.Equal(HttpStatusCode.Conflict, reverted.StatusCode);
+            var current = store.GetState().ConfigRevisions["biztalk-map.test"];
+            using var revisionSuccess = await client.PutAsJsonAsync(revisionUrl, new { expectedRevision = current, value = "final" }, token);
+            Assert.Equal(HttpStatusCode.OK, revisionSuccess.StatusCode);
+            var committed = await revisionSuccess.Content.ReadFromJsonAsync<ConfigValueRevisionResponse>(token);
+            Assert.NotNull(committed);
+            Assert.Equal(store.GetState().ConfigRevisions["biztalk-map.test"], committed.Revision);
             await BrowserHarnessHost.StopAsync(app, token);
             app = null;
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
-            Assert.Equal("saved", app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue("biztalk-map.test"));
+            var reloaded = app.Services.GetRequiredService<IRuntimeConfigurationStore>();
+            Assert.Equal("final", reloaded.TryGetConfigValue("biztalk-map.test"));
+            Assert.Equal(committed.Revision, reloaded.GetState().ConfigRevisions["biztalk-map.test"]);
         }
         finally
         {

@@ -10,6 +10,9 @@ public interface IModuleCatalog
 
     IDisposable PinFlowModules(PipelineDefinition flow);
 
+    IDisposable PinFlowModules(PipelineDefinition flow, IReadOnlyDictionary<string, string> configValues)
+        => throw new NotSupportedException("This catalog does not support pinning against prospective configuration.");
+
     ValueTask<ModuleLease<IFetchModule>> LeaseFetchAsync(string moduleId, CancellationToken cancellationToken);
 
     ValueTask<ModuleLease<IParseModule>> LeaseParseAsync(string moduleId, CancellationToken cancellationToken);

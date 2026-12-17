@@ -84,6 +84,30 @@ public sealed class WorkspacePersistenceTests
 
     [Theory]
     [MemberData(nameof(Providers))]
+    public async Task LegacyConfigurationDocument_GainsDurableRevisionOnWrite(string provider)
+    {
+        using var fixture = new DatabaseFixture(provider);
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Store().SetConfigValueAsync("map", "original", token);
+        using (var db = fixture.Factory.CreateDbContext())
+        {
+            Assert.Single(db.ConfigurationValues).Payload = Encoding.UTF8.GetBytes("{\"key\":\"map\",\"value\":\"original\"}");
+            await db.SaveChangesAsync(token);
+        }
+        var store = fixture.Store();
+        var revision = store.GetState().ConfigRevisions["map"];
+        Assert.NotEqual(Guid.Empty, revision);
+        await store.SetConfigValueAsync("unrelated", "value", token);
+        var reopened = fixture.Store();
+        Assert.Equal(revision, reopened.GetState().ConfigRevisions["map"]);
+        await reopened.SetConfigValueAsync("map", "changed", token);
+        await reopened.SetConfigValueAsync("map", "original", token);
+        Assert.Null(await reopened.TrySetConfigValueAtRevisionAsync("map", revision, "draft", token));
+        Assert.Equal(reopened.GetState().ConfigRevisions["map"], fixture.Store().GetState().ConfigRevisions["map"]);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
     public async Task LegacyImport_IsAtomicRetainsPendingWorkAndNeverReimports(string provider)
     {
         using var fixture = new DatabaseFixture(provider);

@@ -97,7 +97,8 @@ public static class BizTalkMigrationEndpoints
                 var applied = BizTalkUpdatePlanner.Apply(existing, candidate, ReadConfig, request.ReplacePieces.ToArray(),
                     (httpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
                 var writes = applied.ConfigWrites.ToDictionary(write => write.Name, write => write.Content, StringComparer.OrdinalIgnoreCase);
-                var config = ReviewConfigNames(existing, candidate).Select(name => new ImportedConfigUpdate(name, ReadConfig(name), writes.GetValueOrDefault(name))).ToArray();
+                var config = ReviewConfigNames(existing, candidate).Select(name => new ImportedConfigUpdate(name, ReadConfig(name), writes.GetValueOrDefault(name),
+                    snapshot.ConfigRevisions.TryGetValue(name, out var revision) ? revision : null)).ToArray();
                 var saved = await flowDefinitionService.ReplaceImportedAtomicallyAsync(new ImportedFlowUpdate(existing, applied.Pipeline, config), cancellationToken).ConfigureAwait(false);
                 return TypedResults.Ok(new BizTalkUpdateResult(BizTalkUpdateMode.InPlace, FlowMappings.MapFlow(saved), applied.Replaced, applied.Plan.Notes));
             })
@@ -189,7 +190,8 @@ public static class BizTalkMigrationEndpoints
             Existing = existing,
             Candidate = candidate.DraftFlow,
             FreshConfig = candidate.StoredConfigValues.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-            CurrentConfig = names.Select(name => new { Name = name, Value = snapshot.ConfigValues.GetValueOrDefault(name) }).ToArray()
+            CurrentConfig = names.Select(name => new { Name = name, Value = snapshot.ConfigValues.GetValueOrDefault(name),
+                Revision = snapshot.ConfigRevisions.TryGetValue(name, out var revision) ? revision : (Guid?)null }).ToArray()
         };
         return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input));
     }
@@ -243,13 +245,6 @@ public static class BizTalkMigrationEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        if (candidate.StoredConfigValues.Count > 0)
-        {
-            var runtimeConfigurationStore = services.GetRequiredService<IRuntimeConfigurationStore>();
-            foreach (var (name, content) in candidate.StoredConfigValues)
-                await runtimeConfigurationStore.TryAddConfigValueAsync(name, content, cancellationToken).ConfigureAwait(false);
-        }
-
         var draft = candidate.DraftFlow;
         if (draft.Migration is { } migration)
         {
@@ -260,7 +255,7 @@ public static class BizTalkMigrationEndpoints
         var pipeline = FlowMappings.MapPipeline(draft);
         if (!string.IsNullOrWhiteSpace(newFlowId))
             pipeline = FlowMappings.CopyPipeline(pipeline, newFlowId.Trim(), false, pipeline.Category);
-        return await flowDefinitionService.CreateAsync(pipeline, cancellationToken).ConfigureAwait(false);
+        return await flowDefinitionService.CreateImportedAtomicallyAsync(pipeline, candidate.StoredConfigValues, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Zips every scaffolded module's source code into an in-memory archive keyed by its file name.</summary>

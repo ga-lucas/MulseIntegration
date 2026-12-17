@@ -87,6 +87,7 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
         var reloaded = CreateStore().GetState();
         Assert.Equal("saved", reloaded.ConfigValues["after-failure"]);
         reloaded.ConfigValues.Clear();
+        reloaded.ConfigRevisions.Clear();
         Assert.Equal(original, System.Text.Json.JsonSerializer.Serialize(reloaded));
     }
 
@@ -207,6 +208,65 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task RevisionCheckedConfigUpdate_RejectsRevertsRecreationAndRestoreAcrossRestart()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = CreateStore();
+        await store.SetConfigValueAsync("map", "original", token);
+        var originalRevision = store.GetState().ConfigRevisions["map"];
+        Assert.NotEqual(Guid.Empty, originalRevision);
+        Assert.Equal(originalRevision, CreateStore().GetState().ConfigRevisions["MAP"]);
+        await store.SetConfigValueAsync("other", "unrelated", token);
+        Assert.Equal(originalRevision, store.GetState().ConfigRevisions["map"]);
+        await store.SetConfigValueAsync("map", "changed", token);
+        await store.SetConfigValueAsync("map", "original", token);
+        Assert.Null(await store.TrySetConfigValueAtRevisionAsync("map", originalRevision, "draft", token));
+        var currentRevision = store.GetState().ConfigRevisions["map"];
+        Assert.Equal(currentRevision, CreateStore().GetState().ConfigRevisions["map"]);
+        var results = await Task.WhenAll(
+            store.TrySetConfigValueAtRevisionAsync("map", currentRevision, "first", token),
+            store.TrySetConfigValueAtRevisionAsync("MAP", currentRevision, "second", token));
+        var winner = Assert.Single(results, revision => revision.HasValue)!.Value;
+        Assert.Equal(winner, CreateStore().GetState().ConfigRevisions["map"]);
+        var value = store.TryGetConfigValue("map")!;
+        await store.DeleteConfigValueAsync("map", token);
+        await store.SetConfigValueAsync("map", value, token);
+        Assert.Null(await store.TrySetConfigValueAtRevisionAsync("map", winner, "draft", token));
+        var beforeRestore = store.GetState().ConfigRevisions["map"];
+        await store.RestoreWorkspaceAsync(store.GetState(), true, token);
+        Assert.Null(await store.TrySetConfigValueAtRevisionAsync("map", beforeRestore, "draft", token));
+        Assert.Equal(store.GetState().ConfigRevisions["map"], CreateStore().GetState().ConfigRevisions["map"]);
+    }
+
+    [Fact]
+    public async Task RevisionCheckedConfigUpdate_FailedPersistenceDoesNotPublishRevision()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var protector = new FailingProtector();
+        var store = CreateStore(protector: protector);
+        await store.SetConfigValueAsync("map", "original", token);
+        var revision = store.GetState().ConfigRevisions["map"];
+        protector.OnProtect = () => throw new IOException("Injected persistence failure.");
+        await Assert.ThrowsAsync<IOException>(() => store.TrySetConfigValueAtRevisionAsync("map", revision, "draft", token));
+        Assert.Equal(revision, store.GetState().ConfigRevisions["map"]);
+        Assert.Equal(revision, CreateStore().GetState().ConfigRevisions["map"]);
+        Assert.Equal("original", store.TryGetConfigValue("map"));
+    }
+
+    [Fact]
+    public async Task LegacyConfigWithoutRevision_IsAssignedAndPersistsOnNextWrite()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_tempDirectory);
+        await File.WriteAllTextAsync(Path.Combine(_tempDirectory, "mulse-runtime.json"), "{\"configValues\":{\"map\":\"original\"}}", token);
+        var store = CreateStore();
+        var revision = store.GetState().ConfigRevisions["map"];
+        Assert.NotEqual(Guid.Empty, revision);
+        await store.SetConfigValueAsync("other", "value", token);
+        Assert.Equal(revision, CreateStore().GetState().ConfigRevisions["map"]);
+    }
+
+    [Fact]
     public async Task ConditionalConfigCreation_OnlyOneWriterWinsAndExistingEditsSurviveRestart()
     {
         var store = CreateStore();
@@ -235,6 +295,41 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportedCreation_CommitsTogetherAndRejectsDuplicateOrStaleSnapshots()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = CreateStore();
+        await store.SetConfigValueAsync("shared", "user edit", token);
+        var snapshot = store.GetState().ConfigValues;
+        var values = new Dictionary<string, string> { ["shared"] = "imported", ["new-map"] = "new" };
+        ImportedFlowCreation Creation(string id) => new(new() { Id = id }, snapshot, values);
+        var results = await Task.WhenAll(store.TryCreateImportedFlowAsync(Creation("first"), token), store.TryCreateImportedFlowAsync(Creation("second"), token));
+        Assert.Single(results, result => result);
+        var persisted = CreateStore().GetState();
+        Assert.Single(persisted.Pipelines);
+        Assert.Equal("user edit", persisted.ConfigValues["shared"]);
+        Assert.Equal("new", persisted.ConfigValues["new-map"]);
+        Assert.False(await store.TryCreateImportedFlowAsync(new(persisted.Pipelines[0], persisted.ConfigValues, new Dictionary<string, string> { ["leaked"] = "no" }), token));
+        Assert.False(store.GetState().ConfigValues.ContainsKey("leaked"));
+        Assert.False(await store.TryCreateImportedFlowAsync(Creation("third"), token));
+    }
+
+    [Fact]
+    public async Task ImportedCreation_FailedPersistenceDoesNotPublishFlowOrConfig()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var protector = new FailingProtector();
+        var store = CreateStore(protector: protector);
+        protector.OnProtect = () => throw new IOException("Injected persistence failure.");
+        var creation = new ImportedFlowCreation(new() { Id = "imported" }, store.GetState().ConfigValues, new Dictionary<string, string> { ["map"] = "new" });
+        await Assert.ThrowsAsync<IOException>(() => store.TryCreateImportedFlowAsync(creation, token));
+        Assert.Empty(store.GetState().Pipelines);
+        Assert.Empty(store.GetState().ConfigValues);
+        Assert.Empty(CreateStore().GetState().Pipelines);
+        Assert.Empty(CreateStore().GetState().ConfigValues);
+    }
+
+    [Fact]
     public async Task ImportedUpdate_CommitsFlowAndValuesTogetherAndRejectsStaleSnapshots()
     {
         var token = TestContext.Current.CancellationToken;
@@ -254,6 +349,23 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
         Assert.False(await store.TryApplyImportedFlowUpdateAsync(staleConfig, token));
         Assert.Equal("updated", Assert.Single(CreateStore().GetState().Pipelines).Name);
         Assert.Equal("updated", store.TryGetConfigValue("map"));
+    }
+
+    [Fact]
+    public async Task ImportedUpdate_RejectsRevertedConfigurationRevision()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var store = CreateStore();
+        await store.UpsertFlowAsync(new() { Id = "flow-a", Name = "original" }, token);
+        await store.SetConfigValueAsync("map", "original", token);
+        var snapshot = store.GetState();
+        var update = new ImportedFlowUpdate(Assert.Single(snapshot.Pipelines), new() { Id = "flow-a", Name = "updated" },
+            [new("map", "original", "updated", snapshot.ConfigRevisions["map"])]);
+        await store.SetConfigValueAsync("map", "changed", token);
+        await store.SetConfigValueAsync("map", "original", token);
+        Assert.False(await store.TryApplyImportedFlowUpdateAsync(update, token));
+        Assert.Equal("original", Assert.Single(CreateStore().GetState().Pipelines).Name);
+        Assert.Equal("original", store.TryGetConfigValue("map"));
     }
 
     [Fact]

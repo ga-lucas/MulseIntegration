@@ -15,9 +15,10 @@ public static class ConfigValueEndpoints
         app.MapGet("/api/config-values", Ok<ConfigValueResponse[]> (IRuntimeConfigurationStore runtimeConfigurationStore, CancellationToken cancellationToken) =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var response = runtimeConfigurationStore.GetState().ConfigValues
+                var state = runtimeConfigurationStore.GetState();
+                var response = state.ConfigValues
                     .OrderBy(static entry => entry.Key, StringComparer.OrdinalIgnoreCase)
-                    .Select(static entry => new ConfigValueResponse(entry.Key, entry.Value))
+                    .Select(entry => new ConfigValueResponse(entry.Key, entry.Value, state.ConfigRevisions.GetValueOrDefault(entry.Key)))
                     .ToArray();
                 return TypedResults.Ok(response);
             })
@@ -46,8 +47,8 @@ public static class ConfigValueEndpoints
 
         app.MapPut("/api/config-values/{reference}", async Task<Ok<ConfigValueResponse>> (string reference, SetConfigValueRequest request, IRuntimeConfigurationStore runtimeConfigurationStore, CancellationToken cancellationToken) =>
             {
-                await runtimeConfigurationStore.SetConfigValueAsync(reference, request.Value, cancellationToken).ConfigureAwait(false);
-                return TypedResults.Ok(new ConfigValueResponse(reference, request.Value));
+                var state = await runtimeConfigurationStore.SetConfigValueAsync(reference, request.Value, cancellationToken).ConfigureAwait(false);
+                return TypedResults.Ok(new ConfigValueResponse(reference, request.Value, state.ConfigRevisions.GetValueOrDefault(reference)));
             })
             .WithName("SetConfigValue")
             .WithSummary("Create or update a config/secret value")
@@ -65,6 +66,17 @@ public static class ConfigValueEndpoints
         })
             .WithName("SetConfigValueIfUnchanged")
             .WithSummary("Update an existing config value only when its content is unchanged")
+            .WithTags("Configuration");
+
+        app.MapPut("/api/config-values/{reference}/if-revision", async Task<Results<Ok<ConfigValueRevisionResponse>, Conflict, BadRequest>> (string reference, RevisionConfigValueRequest request, IRuntimeConfigurationStore store, CancellationToken cancellationToken) =>
+        {
+            if (request.ExpectedRevision == Guid.Empty || request.Value is null || request.Value.Length > 1_000_000)
+                return TypedResults.BadRequest();
+            var revision = await store.TrySetConfigValueAtRevisionAsync(reference, request.ExpectedRevision, request.Value, cancellationToken).ConfigureAwait(false);
+            return revision is { } committed ? TypedResults.Ok(new ConfigValueRevisionResponse(committed)) : TypedResults.Conflict();
+        })
+            .WithName("SetConfigValueAtRevision")
+            .WithSummary("Update an existing config value only at its current revision")
             .WithTags("Configuration");
 
         app.MapDelete("/api/config-values/{reference}", async Task<NoContent> (string reference, IRuntimeConfigurationStore runtimeConfigurationStore, CancellationToken cancellationToken) =>

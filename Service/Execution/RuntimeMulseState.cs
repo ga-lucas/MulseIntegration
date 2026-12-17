@@ -29,4 +29,12 @@ public sealed class RuntimeMulseState
     }
 
     private Dictionary<string, string> _configValues = new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, Guid> ConfigRevisions
+    {
+        get => _configRevisions;
+        set => _configRevisions = new(value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private Dictionary<string, Guid> _configRevisions = new(StringComparer.OrdinalIgnoreCase);
 }

@@ -230,6 +230,9 @@ public interface IMulseApiClient
     Task<bool> TrySetConfigValueAsync(string reference, string expected, string value, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support conditional configuration updates.");
 
+    Task<Guid?> TrySetConfigValueAtRevisionAsync(string reference, Guid expectedRevision, string value, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support revision-checked configuration updates.");
+
     Task DeleteConfigValueAsync(string reference, CancellationToken cancellationToken);
 
     Task<ModulePackageViewModel> ReloadModulePackageAsync(string packageId, CancellationToken cancellationToken);

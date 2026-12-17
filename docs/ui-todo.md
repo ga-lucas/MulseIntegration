@@ -121,6 +121,7 @@ The [mapping round-trip roadmap](mapping-round-trip-todo.md) is the centralized,
 
 #### Completed foundation
 
+- [x] Shared imported XML/XSLT map saves use persisted configuration revisions, rejecting intervening change-and-revert and delete/recreate as well as ordinary concurrent changes. Conflict inspection retains the draft and requires a fresh review. Import-update reviews also reject changes to existing configuration revisions; raw configuration saves and flow updates have separate concurrency semantics.
 - [x] Add a Mapping workspace to the flow designer and separate graphical authoring from source and synthetic testing for parsed-data and inline XSLT maps.
 - [x] Share a presentation-only source-tree / connection / target-tree surface across parsed-data, native XML and the supported inline XSLT subset. Provide path search, branch collapse, independent bounded tree pages and connection selection without modifying the map.
 - [x] Support parsed-data field links, constants and nested object/repeat templates, and supported native XML schema/sample-based links, first-repeat review and source replacement. Keep each existing runtime and its validation, draft, undo and review behavior.

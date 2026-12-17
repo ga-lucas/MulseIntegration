@@ -28,6 +28,19 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         return GetById(pipeline.Id);
     }
 
+    public async Task<PipelineDefinition> CreateImportedAtomicallyAsync(PipelineDefinition pipeline, IReadOnlyDictionary<string, string> configValues, CancellationToken cancellationToken)
+    {
+        pipeline = FlowMappings.CopyPipeline(pipeline, pipeline.Id, false, pipeline.Category, pipeline.Migration);
+        var snapshot = runtimeConfigurationStore.GetState();
+        var effectiveConfig = new Dictionary<string, string>(snapshot.ConfigValues, StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in configValues) effectiveConfig.TryAdd(pair.Key, pair.Value);
+        ValidatePipeline(pipeline, allowExisting: false, effectiveConfig);
+        using var moduleUsage = moduleCatalog.PinFlowModules(pipeline, effectiveConfig);
+        if (!await runtimeConfigurationStore.TryCreateImportedFlowAsync(new(pipeline, snapshot.ConfigValues, configValues), cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException($"Flow '{pipeline.Id}' or the configuration changed during import. Analyze and try again.");
+        return pipeline;
+    }
+
     public async Task<PipelineDefinition> UpdateAsync(string flowId, PipelineDefinition pipeline, CancellationToken cancellationToken)
     {
         if (!string.Equals(flowId, pipeline.Id, StringComparison.OrdinalIgnoreCase))
@@ -73,9 +86,13 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         if (update.ExpectedFlow.Migration is null || pipeline.Migration is null)
             throw new InvalidOperationException($"Flow '{pipeline.Id}' was not created by an import, so it has no import to replace.");
         pipeline = FlowMappings.CopyPipeline(pipeline, pipeline.Id, false, pipeline.Category, pipeline.Migration);
-        ValidatePipeline(pipeline, allowExisting: true);
-        using var moduleUsage = moduleCatalog.PinFlowModules(pipeline);
-        if (!await runtimeConfigurationStore.TryApplyImportedFlowUpdateAsync(update with { ReplacementFlow = pipeline }, cancellationToken).ConfigureAwait(false))
+        var snapshot = runtimeConfigurationStore.GetState().ConfigValues;
+        var effectiveConfig = new Dictionary<string, string>(snapshot, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in update.ConfigValues)
+            if (item.Replacement is not null) effectiveConfig[item.Name] = item.Replacement;
+        ValidatePipeline(pipeline, allowExisting: true, effectiveConfig);
+        using var moduleUsage = moduleCatalog.PinFlowModules(pipeline, effectiveConfig);
+        if (!await runtimeConfigurationStore.TryApplyImportedFlowUpdateAsync(update with { ReplacementFlow = pipeline, ExpectedConfigSnapshot = snapshot }, cancellationToken).ConfigureAwait(false))
             throw new InvalidOperationException($"Flow '{pipeline.Id}' or its import configuration changed during the update. Request a fresh update plan.");
         return pipeline;
     }
@@ -99,7 +116,7 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         await runtimeConfigurationStore.DeleteFlowAsync(flowId, cancellationToken).ConfigureAwait(false);
     }
 
-    private void ValidatePipeline(PipelineDefinition pipeline, bool allowExisting)
+    private void ValidatePipeline(PipelineDefinition pipeline, bool allowExisting, IReadOnlyDictionary<string, string>? configValues = null)
     {
         if (string.IsNullOrWhiteSpace(pipeline.Id))
         {
@@ -133,7 +150,7 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         DurableBatchSafety.Validate(pipeline);
         if (pipeline.Enabled && pipeline.Augments.Any(step => step.Module.Equals("durable-batch-augment", StringComparison.OrdinalIgnoreCase)))
             DurableBatchSafety.ValidateResolvedSchedule(new ConfigValueResolver(runtimeConfigurationStore).Resolve(pipeline));
-        FlowModuleDependencies.EnsureAvailable(pipeline, available, runtimeConfigurationStore.GetState().ConfigValues);
+        FlowModuleDependencies.EnsureAvailable(pipeline, available, configValues ?? runtimeConfigurationStore.GetState().ConfigValues);
         if (pipeline.Enabled && pipeline.Augments.Any(step => step.Module.Equals(Mulse.Modules.ControlFlow.NativeFlowDefinition.ModuleId, StringComparison.OrdinalIgnoreCase)))
             DurableBatchSafety.Validate(new ConfigValueResolver(runtimeConfigurationStore).Resolve(pipeline));
         if (existingFlow is not null)

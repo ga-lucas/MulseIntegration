@@ -10,6 +10,9 @@ public interface IFlowDefinitionService
 
     Task<PipelineDefinition> CreateAsync(PipelineDefinition pipeline, CancellationToken cancellationToken);
 
+    Task<PipelineDefinition> CreateImportedAtomicallyAsync(PipelineDefinition pipeline, IReadOnlyDictionary<string, string> configValues, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Atomic imported flow creation is not supported.");
+
     Task<PipelineDefinition> UpdateAsync(string flowId, PipelineDefinition pipeline, CancellationToken cancellationToken);
 
     Task<PipelineDefinition> DuplicateAsync(string flowId, string newFlowId, CancellationToken cancellationToken);

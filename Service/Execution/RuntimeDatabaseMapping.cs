@@ -20,7 +20,7 @@ internal static class RuntimeDatabaseMapping
             OriginalId = flow.Id, Name = flow.Name, Category = flow.Category, Enabled = flow.Enabled
         }));
         documents.AddRange(state.ConfigValues.Select(pair => new WorkspaceDocument(WorkspaceDocumentKind.Configuration,
-            WorkspaceDocument.Identity(pair.Key), Serialize(pair))));
+            WorkspaceDocument.Identity(pair.Key), Serialize(new ConfigurationDocument(pair.Key, pair.Value, state.ConfigRevisions.GetValueOrDefault(pair.Key))))));
         documents.AddRange(state.ManagedPackages.Select(package => new WorkspaceDocument(WorkspaceDocumentKind.ModulePackage,
             WorkspaceDocument.Identity(package.Id), Serialize(package))));
         documents.AddRange(state.OrchestrationCheckpoints.Select(checkpoint => new WorkspaceDocument(WorkspaceDocumentKind.Checkpoint,
@@ -46,8 +46,9 @@ internal static class RuntimeDatabaseMapping
             {
                 case WorkspaceDocumentKind.Flow: state.Pipelines.Add(Read<PipelineDefinition>(document.Payload)); break;
                 case WorkspaceDocumentKind.Configuration:
-                    var pair = Read<KeyValuePair<string, string>>(document.Payload);
+                    var pair = Read<ConfigurationDocument>(document.Payload);
                     state.ConfigValues.Add(pair.Key, pair.Value);
+                    if (pair.Revision != Guid.Empty) state.ConfigRevisions.Add(pair.Key, pair.Revision);
                     break;
                 case WorkspaceDocumentKind.ModulePackage: state.ManagedPackages.Add(Read<ManagedModulePackageDefinition>(document.Payload)); break;
                 case WorkspaceDocumentKind.Checkpoint: state.OrchestrationCheckpoints.Add(Read<FlowOrchestrationCheckpoint>(document.Payload)); break;
@@ -61,6 +62,8 @@ internal static class RuntimeDatabaseMapping
             throw new InvalidOperationException("Database record identities or indexed metadata disagree with their payloads. State was not loaded or reseeded.");
         return state;
     }
+
+    private sealed record ConfigurationDocument(string Key, string Value, Guid Revision);
 
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);
     private static T Read<T>(string payload) => JsonSerializer.Deserialize<T>(payload, Json)

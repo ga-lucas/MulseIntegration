@@ -322,6 +322,7 @@
         public required string Reference { get; init; }
         public required string Module { get; init; }
         public required string Expected { get; set; }
+        public required Guid ExpectedRevision { get; set; }
         public required Dictionary<string, string> Settings { get; init; }
         public MappingWorkspaceSession Workspace { get; } = new();
         public PendingMappingInputs Inputs { get; } = new();
@@ -332,6 +333,7 @@
         public bool ConfirmClose { get; set; }
         public bool HasConflict { get; set; }
         public string? ConflictValue { get; set; }
+        public Guid ConflictRevision { get; set; }
         public string? ConflictDraft { get; set; }
         public long ConflictInputRevision { get; set; }
         public long ConflictMapRevision { get; set; }
@@ -341,8 +343,9 @@
     private void OpenMap(ConfigValueViewModel value, string module)
     {
         if (_mapDraft is not null) return;
+        if (value.Revision == Guid.Empty) { _errorMessage = "The stored map has no revision. Refresh the configuration page before editing."; return; }
         var key = module == "xslt-render" ? "xsltText" : "mappingJson";
-        _mapDraft = new() { Reference = value.Reference, Module = module, Expected = value.Value, Settings = new() { [key] = value.Value } };
+        _mapDraft = new() { Reference = value.Reference, Module = module, Expected = value.Value, ExpectedRevision = value.Revision, Settings = new() { [key] = value.Value } };
         _mapDraft.Workspace.BeginDraft("stored-map");
         _errorMessage = _statusMessage = null;
     }
@@ -389,10 +392,12 @@
             var values = await ApiClient.GetConfigValuesAsync(CancellationToken.None);
             var current = values.FirstOrDefault(value => string.Equals(value.Reference, draft.Reference, StringComparison.OrdinalIgnoreCase));
             if (current is null) { _errorMessage = "The stored map was deleted. Your draft is retained; restore the reference separately before comparing."; return; }
+            if (current.Revision == Guid.Empty) { _errorMessage = "The current stored map has no revision; your draft is retained."; return; }
             if (current.Value.Length > 1_000_000) { _errorMessage = "The current stored map exceeds the runtime limit of 1,000,000 characters; your draft is retained."; return; }
             if (draft.Inputs.HasEntries) { _errorMessage = "Apply or discard all unapplied mapping input before comparing the conflict."; return; }
             if (draft.Settings[draft.Key].Length > 1_000_000) { _errorMessage = "The map draft exceeds the runtime limit of 1,000,000 characters; your draft is retained."; return; }
             draft.ConflictValue = current.Value;
+            draft.ConflictRevision = current.Revision;
             draft.ConflictDraft = draft.Settings[draft.Key];
             draft.ConflictInputRevision = draft.Inputs.Revision;
             draft.ConflictMapRevision = draft.MapRevision;
@@ -414,6 +419,7 @@
             return;
         }
         draft.Expected = current;
+        draft.ExpectedRevision = draft.ConflictRevision;
         draft.HasConflict = false;
         _errorMessage = null;
         _statusMessage = "Comparison base updated; your draft was not saved or merged. Review the shared map save again.";
@@ -432,7 +438,8 @@
         _errorMessage = _statusMessage = null;
         try
         {
-            if (!await ApiClient.TrySetConfigValueAsync(draft.Reference, draft.Expected, reviewed, CancellationToken.None))
+            var revision = await ApiClient.TrySetConfigValueAtRevisionAsync(draft.Reference, draft.ExpectedRevision, reviewed, CancellationToken.None);
+            if (revision is null)
             {
                 draft.HasConflict = true;
                 draft.ConflictValue = null;
@@ -441,6 +448,7 @@
             }
             var hasSeparateRawDraft = _pendingValues.TryGetValue(draft.Reference, out var rawValue) && rawValue != draft.Expected;
             draft.Expected = reviewed;
+            draft.ExpectedRevision = revision.Value;
             if (!hasSeparateRawDraft) _pendingValues[draft.Reference] = reviewed;
             _statusMessage = $"Saved shared map '{draft.Reference}'. All flows using this reference now use the new value.";
             if (hasSeparateRawDraft) _statusMessage += " The separate unsaved raw value was retained; saving it will replace the shared map.";

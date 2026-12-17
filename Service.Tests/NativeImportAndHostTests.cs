@@ -243,6 +243,10 @@ public sealed class NativeImportAndHostTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.SetConfigValueAsync("map", "changed", TestContext.Current.CancellationToken));
         Assert.False(await disk.TrySetConfigValueAsync("map", "stale", "changed", TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TrySetConfigValueAsync("map", "original", "changed", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TrySetConfigValueAtRevisionAsync("map", disk.GetState().ConfigRevisions["map"], "changed", TestContext.Current.CancellationToken));
+        var creation = new ImportedFlowCreation(new() { Id = "new-import" }, disk.GetState().ConfigValues, new Dictionary<string, string> { ["missing-map"] = "created" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TryCreateImportedFlowAsync(creation, TestContext.Current.CancellationToken));
+        Assert.DoesNotContain(disk.GetState().Pipelines, item => item.Id == "new-import");
         Assert.False(await disk.TryAddConfigValueAsync("map", "changed", TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => disk.TryAddConfigValueAsync("missing-map", "created", TestContext.Current.CancellationToken));
         Assert.Null(disk.TryGetConfigValue("missing-map"));

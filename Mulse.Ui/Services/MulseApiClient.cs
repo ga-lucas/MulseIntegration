@@ -479,6 +479,17 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return true;
     }
 
+    public async Task<Guid?> TrySetConfigValueAtRevisionAsync(string reference, Guid expectedRevision, string value, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"/api/config-values/{Uri.EscapeDataString(reference)}/if-revision", new { expectedRevision, value }, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict) return null;
+        var result = await ReadRequiredAsync<ConfigRevisionResponse>(response, cancellationToken, "config revision response").ConfigureAwait(false);
+        if (result.Revision == Guid.Empty) throw new InvalidOperationException("The API returned an invalid configuration revision.");
+        return result.Revision;
+    }
+
+    private sealed record ConfigRevisionResponse(Guid Revision);
+
     public async Task DeleteConfigValueAsync(string reference, CancellationToken cancellationToken)
     {
         using var response = await httpClient.DeleteAsync($"/api/config-values/{Uri.EscapeDataString(reference)}", cancellationToken).ConfigureAwait(false);
