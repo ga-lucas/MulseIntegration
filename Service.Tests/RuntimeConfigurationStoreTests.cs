@@ -366,6 +366,13 @@ public sealed class RuntimeConfigurationStoreTests : IDisposable
         Assert.False(await store.TryApplyImportedFlowUpdateAsync(update, token));
         Assert.Equal("original", Assert.Single(CreateStore().GetState().Pipelines).Name);
         Assert.Equal("original", store.TryGetConfigValue("map"));
+        var validated = store.GetState();
+        await store.SetConfigValueAsync("unrelated", "changed after validation", token);
+        var staleValidation = new ImportedFlowUpdate(Assert.Single(validated.Pipelines), new() { Id = "flow-a", Name = "updated" },
+            [new("map", "original", "updated", validated.ConfigRevisions["map"])], validated.ConfigValues);
+        Assert.False(await store.TryApplyImportedFlowUpdateAsync(staleValidation, token));
+        Assert.Equal("original", Assert.Single(store.GetState().Pipelines).Name);
+        Assert.Equal("original", store.TryGetConfigValue("map"));
     }
 
     [Fact]

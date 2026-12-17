@@ -43,6 +43,31 @@ public sealed class ModulePackageLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task ProspectiveConfigPin_ProtectsReferencedPluginBeforeConfigIsSaved()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var pluginDirectory = Path.Combine(_directory, "plugins");
+        Directory.CreateDirectory(pluginDirectory);
+        var assemblyPath = Path.Combine(pluginDirectory, "Mulse.SamplePlugin.dll");
+        File.Copy(typeof(Mulse.SamplePlugin.RegexReplaceTransformModule).Assembly.Location, assemblyPath);
+        var store = Store();
+        var catalog = Catalog(store);
+        await catalog.UpsertManagedPackageAsync(new() { Id = "Mulse.SamplePlugin", AssemblyPath = assemblyPath, Enabled = true }, token);
+        var flow = new PipelineDefinition { Id = "draft", Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = "{{config:prospective}}" } }] };
+        const string mapping = "{\"fields\":[{\"kind\":\"Transform\",\"targetPath\":\"/code\",\"transformModule\":\"regex-replace-transform\",\"transformInputs\":[{\"sourcePath\":\"/id\"}]}]}";
+        var config = new Dictionary<string, string> { ["prospective"] = mapping };
+        Assert.Null(store.TryGetConfigValue("prospective"));
+        using (catalog.PinFlowModules(flow, config))
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.UpsertManagedPackageAsync(
+                new() { Id = "Mulse.SamplePlugin", AssemblyPath = assemblyPath, Enabled = false }, token));
+            Assert.Contains("active module executions", error.Message);
+        }
+        await catalog.UpsertManagedPackageAsync(new() { Id = "Mulse.SamplePlugin", AssemblyPath = assemblyPath, Enabled = false }, token);
+        Assert.Throws<InvalidOperationException>(() => catalog.PinFlowModules(flow, config));
+    }
+
+    [Fact]
     public async Task DisabledPackage_StaysRegisteredAcrossSynchronizationAndRestart()
     {
         var store = Store();
