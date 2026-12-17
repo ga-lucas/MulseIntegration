@@ -1456,7 +1456,7 @@
                         }
                         else if (IsNativeAugment(mapNode))
                         {
-                            <NativeFlowEditor Value='@(mapNode.Settings.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}"))' ValueChanged='value => mapNode.Settings["flowJson"] = value'
+                            <NativeFlowEditor Owner="mapNode.Settings" Value='@(mapNode.Settings.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}"))' ValueChanged='value => mapNode.Settings["flowJson"] = value'
                                               Modules="_modules" References="_configReferences" MappingOnly="true" OpenStepRequested="id => OpenNativeMappingStep(mapNode, id)" />
                         }
                         else if (mapNode.ModuleId == "odx-program-augment")

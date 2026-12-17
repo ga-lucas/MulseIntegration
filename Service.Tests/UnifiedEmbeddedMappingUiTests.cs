@@ -141,6 +141,81 @@ public sealed class UnifiedEmbeddedMappingUiTests
     }
 
     [Fact]
+    public async Task NativeMapOwner_IdenticalOwnersAndStaleStatementCallbacksRemainIsolated()
+    {
+        var model = new NativeFlowEditorModel { Nodes = [new() { Id = "first", Kind = "Render", Module = "render-pipeline", Settings = new() { ["stagesJson"] = "[]" } }, new() { Id = "second", Kind = "Render", Module = "xslt-render", Settings = new() { ["xsltText"] = XsltVisualProposalTests.Billing } }] };
+        var source = JsonSerializer.Serialize(model, JsonSerializerOptions.Web);
+        var first = new Dictionary<string, string> { ["flowJson"] = source, ["other"] = "first" };
+        var second = new Dictionary<string, string> { ["flowJson"] = source, ["other"] = "second" };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("native owner");
+        var editor = new NativeFlowEditor();
+        Set(editor, "Owner", first); Set(editor, "Value", source); Set(editor, "Workspace", workspace);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => first["flowJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var firstScope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        var firstModel = Assert.IsType<NativeFlowEditorModel>(Field(editor, "_model").GetValue(editor));
+        var old = firstModel.Nodes[0];
+        var statementScope = Assert.IsType<MappingOwnerScope>(Invoke(editor, "GetStatementScope", old));
+        workspace.SetCapabilities(statementScope.Identity, [new("Preview", MappingCapabilityStatus.Editable, "")]);
+        var ticket = workspace.BeginOperation(statementScope.Identity, "Preview", "snapshot");
+        await (Task)Invoke(editor, "SetMapSetting", old, "stagesJson", "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.False(workspace.IsCurrent(ticket, "snapshot"));
+        var saved = JsonSerializer.Deserialize<NativeFlowEditorModel>(first["flowJson"], JsonSerializerOptions.Web)!;
+        Assert.Equal(XsltVisualProposalTests.Billing, saved.Nodes[1].Settings["xsltText"]);
+        Assert.Equal("first", first["other"]);
+        Set(editor, "Owner", second); Set(editor, "Value", source);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => second["flowJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var secondScope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.NotEqual(firstScope.Identity, secondScope.Identity);
+        await (Task)Invoke(editor, "SetMapSetting", old, "stagesJson", "corrupt")!;
+        Assert.Equal(source, second["flowJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+    }
+
+    [Fact]
+    public async Task NativeMapOwner_AncestorRevisionInvalidatesOldStatementsAndChoicesAfterRefresh()
+    {
+        var model = new NativeFlowEditorModel { RenderChoicesJson = "[]", Nodes = [new() { Id = "first", Kind = "Render", Module = "render-pipeline", Settings = new() { ["stagesJson"] = "[]" } }] };
+        var source = JsonSerializer.Serialize(model, JsonSerializerOptions.Web);
+        var owner = new Dictionary<string, string> { ["flowJson"] = source };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("native revision");
+        var editor = new NativeFlowEditor();
+        Set(editor, "Owner", owner); Set(editor, "Value", source); Set(editor, "Workspace", workspace);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => owner["flowJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var statement = Assert.IsType<NativeFlowEditorModel>(Field(editor, "_model").GetValue(editor)).Nodes[0];
+        var choices = Assert.IsType<Dictionary<string, string>>(Field(editor, "_sharedChoices").GetValue(editor));
+        workspace.RecordMutation(workspace.Root.Identity);
+        workspace.RecordMutation(workspace.Root.Identity);
+        await (Task)Invoke(editor, "SetMapSetting", statement, "stagesJson", "stale")!;
+        Assert.Equal(source, owner["flowJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(statement, Assert.IsType<NativeFlowEditorModel>(Field(editor, "_model").GetValue(editor)).Nodes[0]);
+        await (Task)Invoke(editor, "SetMapSetting", statement, "stagesJson", "stale")!;
+        choices["casesJson"] = "stale";
+        await (Task)Invoke(editor, "SharedChoicesChanged", choices)!;
+        Assert.Equal(source, owner["flowJson"]);
+        Assert.Contains("owner or source changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+    }
+
+    [Theory]
+    [InlineData("{\"version\":1,\"Version\":1,\"nodes\":[]}")]
+    [InlineData("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"Id\":\"b\"}]}")]
+    public void NativeMapOwner_AmbiguousSourceIsReadOnlyAndPreserved(string source)
+    {
+        var owner = new Dictionary<string, string> { ["flowJson"] = source };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("native ambiguity");
+        var editor = new NativeFlowEditor();
+        Set(editor, "Owner", owner); Set(editor, "Value", source); Set(editor, "Workspace", workspace);
+        Invoke(editor, "OnParametersSet");
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "EditMaps").Status);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(source, owner["flowJson"]);
+    }
+
+    [Fact]
     public void NativeStatementNavigation_FocusesRequestedGraphNodeWithoutRewritingJson()
     {
         var model = new NativeFlowEditorModel { Nodes = [new() { Id = "a" }, new() { Id = "b" }] };

@@ -1,17 +1,33 @@
 @page "/"
+@page "/designer/{FlowId}"
+@inject NavigationManager Navigation
 
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
     <title>Mulse browser test host</title>
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/css/shared.css" />
     <link rel="stylesheet" href="/harness-ui.styles.css" />
 </head>
 <body>
-    <BrowserTestEditor />
+    @if (DesignerFlowId is null)
+    {
+        <BrowserTestEditor />
+    }
+    else
+    {
+        <Mulse.Ui.Components.Pages.Designer FlowId="@DesignerFlowId" @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    }
     <script src="@Assets["_framework/blazor.web.js"]"></script>
 </body>
 </html>
+
+@code {
+    [Parameter] public string? FlowId { get; set; }
+    private string? DesignerFlowId => new Uri(Navigation.Uri).AbsolutePath.StartsWith("/designer/", StringComparison.OrdinalIgnoreCase)
+        ? Uri.UnescapeDataString(new Uri(Navigation.Uri).AbsolutePath["/designer/".Length..]) : null;
+}

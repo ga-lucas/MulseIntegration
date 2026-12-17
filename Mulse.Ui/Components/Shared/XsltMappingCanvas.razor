@@ -13,7 +13,7 @@
         @if (Editable)
         {
             <h5>Source to target <HelpTooltip Label="XSLT tree paths">Paths use expanded namespace names ({namespace}name); ~1 and ~0 escape slashes and tildes inside a name, not XPath syntax. Relative sources resolve against their template and repeat context. Repeated outputs and alternative branches may share a target path; their cards retain distinct field identities and enclosing scopes. Conditions and repeats are control cards, not source-value lines.</HelpTooltip></h5>
-            <p class="field-hint">Select a connection, source path or target path to inspect existing values in Node properties. A path with multiple values requires an explicit choice; selecting a path never creates a connection. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Use Structural XSLT edits below for supported schema connections and static output changes; other structural edits remain unavailable.</p>
+            <p class="field-hint">Select a connection, source path or target path to inspect existing values in Node properties. A path with multiple values requires an explicit choice; selecting a path never creates a connection. Empty literal outputs can also be explicitly connected to a simple XPath without schemas. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Use Structural XSLT edits below for supported schema connections and static output changes; other structural edits remain unavailable.</p>
             @if (_tree.Connections.Any(connection => connection.Kind == "Field" && connection.SourcePaths.Count == 0))
             {
                 <p role="status">Some draft source paths or repeat contexts cannot be resolved. Their source lines are not drawn; use the connection properties to repair the draft, or undo the field edit. The saved XSLT is unchanged.</p>
@@ -194,7 +194,7 @@
                     @if (field.CanConnect && Editable)
                     {
                         <label class="field-label">Connect empty output to source XPath
-                            <input class="mapping-input" spellcheck="false" maxlength="65536" aria-label="@($"Source XPath for empty output {field.Id}")" disabled="@Disabled" value="@ConnectionDrafts.GetValueOrDefault(field.Id, "")" @oninput="e => ConnectionDraftChanged.InvokeAsync(new(field.Id, e.Value?.ToString() ?? string.Empty))" />
+                            <input class="mapping-input" spellcheck="false" maxlength="2048" aria-label="@($"Source XPath for empty output {field.Id}")" disabled="@Disabled" value="@ConnectionDrafts.GetValueOrDefault(field.Id, "")" @oninput="e => ConnectionDraftChanged.InvokeAsync(new(field.Id, e.Value?.ToString() ?? string.Empty))" />
                         </label>
                         <p class="field-hint">Use a simple XPath in this output's existing context; prefixes must already be declared. No XSD is required or checked.</p>
                         <button type="button" class="secondary-button" disabled="@(Disabled || string.IsNullOrWhiteSpace(ConnectionDrafts.GetValueOrDefault(field.Id)))" @onclick="() => ConnectionRequested.InvokeAsync(field.Id)">Review manual connection</button>

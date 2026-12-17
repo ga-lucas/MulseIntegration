@@ -1050,6 +1050,60 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task ManualConnection_WorkspaceReviewAppliesAndUndoes()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+        Settings(editor)["xsltText"] = source;
+        Invoke(editor, "OnParametersSet");
+        AttachWorkspace(editor);
+        await Call(editor, "AnalyzeAsync");
+        var field = Assert.Single(Analysis(editor).Fields, item => item.CanConnect);
+        Invoke(editor, "SetManualConnectionDraft", new XsltVisualEditViewModel(field.Id, "/Input/Value"));
+        await (Task)Invoke(editor, "BuildManualConnectionAsync", field.Id)!;
+        Assert.NotNull(Field(editor, "_proposed").GetValue(editor));
+        Assert.Equal(source, Settings(editor)["xsltText"]);
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<Input><Value>mapped</Value></Input>" });
+        await Call(editor, "CompareAsync");
+        Assert.Equal("mapped", XDocument.Parse((string)Field(editor, "_after").GetValue(editor)!).Root!.Element("Value")!.Value);
+        Field(editor, "_approved").SetValue(editor, true);
+        await Call(editor, "ApplyAsync");
+        Assert.Contains("/Input/Value", Settings(editor)["xsltText"]);
+        await Call(editor, "UndoAsync");
+        Assert.Equal(source, Settings(editor)["xsltText"]);
+    }
+
+    [Fact]
+    public async Task ManualConnection_MountedWorkspaceApplyClearsOnlyItsPendingInput()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("manual connection");
+            const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            await renderer.MountWorkspaceAsync(settings, workspace);
+            await Call(renderer.Editor, "AnalyzeAsync");
+            var field = Assert.Single(Analysis(renderer.Editor).Fields, item => item.CanConnect);
+            Invoke(renderer.Editor, "SetManualConnectionDraft", new XsltVisualEditViewModel(field.Id, "/Input/Value"));
+            var inputs = (PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!;
+            Assert.True(inputs.HasEntries);
+            await (Task)Invoke(renderer.Editor, "BuildManualConnectionAsync", field.Id)!;
+            Invoke(renderer.Editor, "SetSample", new ChangeEventArgs { Value = "<Input><Value>mapped</Value></Input>" });
+            await Call(renderer.Editor, "CompareAsync");
+            Field(renderer.Editor, "_approved").SetValue(renderer.Editor, true);
+            await Call(renderer.Editor, "ApplyAsync");
+            Assert.Contains("/Input/Value", settings["xsltText"]);
+            Assert.False(inputs.HasEntries);
+            await Call(renderer.Editor, "UndoAsync");
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
     public async Task ManualConnection_OwnerChangeRejectsDelayedProposalAndRetainsPendingInput()
     {
         var handler = new ProposalHandler();
@@ -1592,6 +1646,65 @@ public sealed class XsltVisualProposalUiTests
             var reopened = activator.Target(pipeline);
             Assert.Equal(changed["xsltText"], Settings(reopened)["xsltText"]);
             Assert.Null(Field(reopened, "_undo").GetValue(reopened));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeStatement_XsltApplyAndUndoStayOnExactOwner(bool pipeline)
+    {
+        var map = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["custom"] = "keep" };
+        var stages = JsonSerializer.Serialize(new[] { new { module = "xslt-render", settings = map } });
+        var native = new NativeFlowEditorModel { Nodes = [new() { Id = "first", Kind = "Render", Module = pipeline ? "render-pipeline" : "xslt-render", Settings = pipeline ? new() { ["stagesJson"] = stages } : map }, new() { Id = "second", Kind = "Render", Module = "unavailable", Settings = new() { ["opaque"] = "sibling" } }] };
+        var source = JsonSerializer.Serialize(native, JsonSerializerOptions.Web);
+        var owner = new Dictionary<string, string> { ["flowJson"] = source, ["other"] = "keep" };
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            ModuleViewModel[] modules = [new("xslt-render", "XSLT", "Render", "Custom stylesheet", [], [], [], []), new("render-pipeline", "Pipeline", "Render", "Ordered maps", [], [], [], [])];
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("native nested");
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<NativeFlowEditor>(0);
+                builder.AddAttribute(1, "Owner", owner);
+                builder.AddAttribute(2, "Value", owner["flowJson"]);
+                builder.AddAttribute(3, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => owner["flowJson"] = value));
+                builder.AddAttribute(4, "Modules", modules);
+                builder.AddAttribute(5, "MappingOnly", true);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<MappingWorkspaceSession>>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Value"] = workspace, ["ChildContent"] = child }));
+            var editor = Assert.Single(activator.Editors);
+            Assert.Equal(pipeline ? "renderer-pipeline" : "native-map-statement", editor.ParentOwnerScope?.Kind);
+            await Call(editor, "AnalyzeAsync");
+            await Call(editor, "AnalyzeStructureAsync");
+            var analysis = Assert.IsType<XsltStructuralAnalysisResponseViewModel>(Field(editor, "_structuralAnalysis").GetValue(editor));
+            Invoke(editor, "SetStructuralParent", new ChangeEventArgs { Value = Assert.Single(analysis.Parents, item => item.Name == "Result").Handle });
+            Invoke(editor, "SetStructuralName", new ChangeEventArgs { Value = "Last" });
+            await Call(editor, "BuildStructuralProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<Input><Value>A</Value></Input>");
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+            await Call(editor, "ApplyAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            var applied = JsonSerializer.Deserialize<NativeFlowEditorModel>(owner["flowJson"], JsonSerializerOptions.Web)!;
+            var appliedSettings = pipeline ? RenderPipelineDefinition.Read(applied.Nodes[0].Settings["stagesJson"])[0].Settings : applied.Nodes[0].Settings;
+            Assert.Contains("<Last", appliedSettings["xsltText"]);
+            Assert.Equal("keep", owner["other"]);
+            Assert.Equal("sibling", applied.Nodes[1].Settings["opaque"]);
+            Assert.True((bool)Invoke(editor, "UndoCurrent")!);
+            await Call(editor, "UndoAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            var restored = JsonSerializer.Deserialize<NativeFlowEditorModel>(owner["flowJson"], JsonSerializerOptions.Web)!;
+            var settings = pipeline ? RenderPipelineDefinition.Read(restored.Nodes[0].Settings["stagesJson"])[0].Settings : restored.Nodes[0].Settings;
+            Assert.Equal(StructuralSource, settings["xsltText"]);
+            Assert.Equal("sibling", restored.Nodes[1].Settings["opaque"]);
         });
     }
 

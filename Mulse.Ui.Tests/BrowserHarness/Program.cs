@@ -1,18 +1,22 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Mulse.Ui.BrowserHarness;
 using Mulse.Ui.Services;
+using Service;
 using Service.Endpoints;
 using Service.Flows;
+using System.Text.Json.Serialization;
 
 await using var app = await BrowserHarnessHost.StartAsync(args);
 await app.WaitForShutdownAsync();
 
 public static class BrowserHarnessHost
 {
-    public static async Task<WebApplication> StartAsync(string[] args, string? environment = null, CancellationToken cancellationToken = default)
+    public static async Task<WebApplication> StartAsync(string[] args, string? environment = null, CancellationToken cancellationToken = default,
+        string? databasePath = null, string? keyEnvironmentVariable = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -22,7 +26,24 @@ public static class BrowserHarnessHost
             EnvironmentName = environment
         });
         builder.Services.AddRazorComponents().AddInteractiveServerComponents();
-        builder.Services.AddSingleton<IFlowDesignService, BrowserHarnessFlowDesignService>();
+        if (databasePath is null)
+            builder.Services.AddSingleton<IFlowDesignService, BrowserHarnessFlowDesignService>();
+        else
+        {
+            if (!Path.IsPathFullyQualified(databasePath) || string.IsNullOrWhiteSpace(keyEnvironmentVariable))
+                throw new ArgumentException("Persistent browser tests require an absolute database path and a dedicated encryption-key environment variable.");
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Persistence:Provider"] = "Sqlite",
+                ["Persistence:ApplyMigrations"] = "true",
+                ["ConnectionStrings:Mulse"] = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = false }.ToString(),
+                ["Mulse:RuntimeStatePath"] = Path.Combine(Path.GetDirectoryName(databasePath)!, "unused-legacy-state.json"),
+                ["Mulse:Encryption:KeyEnvironmentVariable"] = keyEnvironmentVariable
+            });
+            builder.Services.AddMulsePlatform(builder.Configuration, builder.Environment.ContentRootPath);
+            builder.Services.RemoveAll<IHostedService>();
+            builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+        }
         builder.Services.AddSingleton<IDataProtectionProvider>(_ => new EphemeralDataProtectionProvider());
         builder.Services.AddScoped<IMulseApiClient>(services =>
         {
@@ -47,6 +68,12 @@ public static class BrowserHarnessHost
         });
         app.UseAntiforgery();
         app.MapDesignerEndpoints();
+        if (databasePath is not null)
+        {
+            app.MapModuleEndpoints();
+            app.MapFlowEndpoints();
+            app.MapConfigValueEndpoints();
+        }
         app.MapGet("/harness-ui.styles.css", () => Results.File(scopedStyles, "text/css"));
         app.MapStaticAssets();
         app.MapRazorComponents<BrowserApp>().AddInteractiveServerRenderMode();

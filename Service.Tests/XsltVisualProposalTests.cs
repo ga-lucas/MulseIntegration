@@ -1,4 +1,6 @@
 using System.Xml.Linq;
+using Mulse.CompatibilityPack;
+using Mulse.Modules.Abstractions;
 using Service.Mapping;
 using Service.Models;
 
@@ -77,6 +79,20 @@ public sealed class XsltVisualProposalTests
         Assert.Equal("unchanged", output.Root.Element("Other")!.Value);
         Assert.Equal("", XDocument.Parse(Preview(proposal, "<Input xmlns='urn:input'/>" )).Root!.Elements("Value").Last().Value);
         Assert.Equal("FullySupported", Analyze(proposal).Classification);
+    }
+
+    [Fact]
+    public async Task ManualConnection_InRepeatAndConditionUsesProductionRendererContext()
+    {
+        var source = Wrap("<Result><xsl:for-each select='/Input/Item'><xsl:if test='@enabled'><Value/></xsl:if></xsl:for-each><Other>keep</Other></Result>");
+        var field = Assert.Single(Analyze(source).Fields, item => item.CanConnect);
+        var proposal = XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "Name")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Item enabled='yes'><Name>A</Name><Name>B</Name></Item><Item/><Item enabled='yes'/></Input>"), "application/xml", new Dictionary<string, string>())]);
+        var output = await new XsltRenderModule().RenderAsync(new("test", "manual-connection", DateTimeOffset.UtcNow), batch,
+            new() { Module = "xslt-render", Settings = new() { ["xsltText"] = proposal } }, TestContext.Current.CancellationToken);
+        var xml = XDocument.Parse(Assert.Single(output.Payloads).GetText());
+        Assert.Equal(new[] { "A", "" }, xml.Root!.Elements("Value").Select(element => element.Value));
+        Assert.Equal("keep", xml.Root.Element("Other")!.Value);
     }
 
     [Theory]

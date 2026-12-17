@@ -1,6 +1,7 @@
 @using System.Text.Json
 @using System.Text.Json.Serialization
 
+<CascadingValue @key="_workspaceScope?.Identity" Value="_workspaceScope" IsFixed="true">
 <fieldset class="@(ShowGraph ? "native-visual-editor" : null)">
     <legend>@(MappingOnly ? "Embedded native maps" : "Native control flow")</legend>
     @if (!MappingOnly)
@@ -15,15 +16,17 @@
             <p class="field-hint">These are the saved native statements, including nested branches. Edit their maps here; change message bindings, selection expressions and control flow in Augment. Only Save flow persists edits. Preview is synthetic single-payload content transformation, not named-input composition or execution approval.</p>
             @if (_model.RenderChoicesJson is not null)
             {
+                var sharedChoices = _sharedChoices;
                 <h4>Shared native map choices</h4>
                 <p>Selection statements with no local settings use this table. Identity is exact and case-sensitive.</p>
-                <RenderDispatchEditor Settings="_sharedChoices" Modules="Modules" References="References" NativeSelectionMode="true" Changed="SharedChoicesChanged" />
+                <RenderDispatchEditor Settings="sharedChoices" Modules="Modules" References="References" NativeSelectionMode="true" Changed="() => SharedChoicesChanged(sharedChoices)" />
             }
             @if (MappingStatements.Count == 0) { <p>No embedded renderer or scalar-transform statements in this native definition.</p> }
             @foreach (var statement in MappingStatements)
             {
                 var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && module.Id.Equals(statement.Module, StringComparison.OrdinalIgnoreCase));
-                <fieldset @key="statement.Id">
+                <CascadingValue @key="statement" Value="GetStatementScope(statement)" IsFixed="true">
+                <fieldset @key="statement">
                     <legend>@(string.IsNullOrWhiteSpace(statement.Name) ? statement.Kind : statement.Name) (@statement.Id)</legend>
                     <p>Module: @statement.Module. Ordered named inputs: @(statement.InputMessages is null ? "working batch" : string.Join(", ", statement.InputMessages)). Output message: @(string.IsNullOrEmpty(statement.MessageName) ? "working batch" : statement.MessageName).</p>
                     @if (OpenStepRequested.HasDelegate)
@@ -40,7 +43,7 @@
                     }
                     else if (statement.Module is "render-dispatch" or "map-dispatch-augment")
                     {
-                        <RenderDispatchEditor Settings="statement.Settings" Modules="Modules" References="References" NativeSelectionMode="@(statement.SelectionExpression is not null)" SettingsModule="@statement.Module" Changed="Persist" />
+                        <RenderDispatchEditor Settings="statement.Settings" Modules="Modules" References="References" NativeSelectionMode="@(statement.SelectionExpression is not null)" SettingsModule="@statement.Module" Changed="() => PersistStatement(statement)" />
                     }
                     else if (statement.Module == "render-pipeline")
                     {
@@ -49,9 +52,10 @@
                     else
                     {
                         @if (descriptor is null) { <p role="alert">This renderer is not loaded. Its settings are preserved; return to Augment to configure it.</p> }
-                        <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" References="References" Changed="Persist" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
+                        <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" References="References" Changed="() => PersistStatement(statement)" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
                     }
                 </fieldset>
+                </CascadingValue>
             }
         }
         else
@@ -68,10 +72,11 @@
         <label class="field-label">Output named message (blank uses working batch) <input class="mapping-input" @bind="_model.OutputMessage" @bind:after="Persist" /></label>
         @if (_model.RenderChoicesJson is not null)
         {
+            var sharedChoices = _sharedChoices;
             <fieldset>
                 <legend>Shared renderer choices</legend>
                 <p class="field-hint">Every dynamic-transform step without choices of its own selects its renderer from this one table, so a change here applies to all of them. The table covers every policy map name found at import, not only the ones a given step can receive; a name that is not listed fails closed. A choice that holds a <code>{{config:...}}</code> reference loads its map or stylesheet from that config value when it is selected; that value is shared by every flow that uses it.</p>
-                <RenderDispatchEditor Settings="_sharedChoices" Modules="Modules" References="References" NativeSelectionMode="true" Changed="SharedChoicesChanged" />
+                <RenderDispatchEditor Settings="sharedChoices" Modules="Modules" References="References" NativeSelectionMode="true" Changed="() => SharedChoicesChanged(sharedChoices)" />
             </fieldset>
         }
         </details>
@@ -141,6 +146,7 @@
         <textarea class="mapping-input" aria-label="Native control-flow JSON" value="@Value" @onchange="ReplaceJson"></textarea>
     </details>
 </fieldset>
+</CascadingValue>
 
 @code {
     [Parameter] public string Value { get; set; } = "{\"version\":1,\"nodes\":[]}";
@@ -151,9 +157,33 @@
     [Parameter] public bool MappingOnly { get; set; }
     [Parameter] public string? FocusedNodeId { get; set; }
     [Parameter] public EventCallback<string> OpenStepRequested { get; set; }
+    [Parameter] public Dictionary<string, string>? Owner { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    private MappingOwnerScope? _workspaceScope;
+    private Dictionary<string, string>? _loadedOwner;
     private string? _focusedNodeId;
     private List<NativeFlowNodeViewModel> MappingStatements => AllNodes(_model.Nodes).Where(node => node.Kind is "Render" or "InvokeTransform" || node.Kind == "Augment" && node.Module == "map-dispatch-augment").ToList();
-    private async Task SetMapSetting(NativeFlowNodeViewModel node, string key, string value) { node.Settings[key] = value; await Persist(); }
+    private MappingOwnerScope? GetStatementScope(NativeFlowNodeViewModel node)
+        => Workspace is not null && _workspaceScope is not null ? Workspace.GetOwner(_workspaceScope, node.Settings, "native-map-statement") : null;
+    private bool WorkspaceRevisionCurrent() => Workspace is null || _workspaceScope is not null && _workspaceScope.Identity.DraftId == Workspace.DraftId
+        && Workspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision;
+    private bool OwnerCurrent() => !_loadFailed && ReferenceEquals(_loadedOwner, Owner) && Value == _loaded
+        && (Owner is null || Owner.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}") == _loaded)
+        && WorkspaceRevisionCurrent();
+    private bool StatementCurrent(NativeFlowNodeViewModel node)
+    {
+        if (OwnerCurrent() && AllNodes(_model.Nodes).Any(candidate => ReferenceEquals(candidate, node))) return true;
+        _error = "The native map owner or source changed; reopen the statement before editing.";
+        return false;
+    }
+    private Task PersistStatement(NativeFlowNodeViewModel node) => StatementCurrent(node) ? PersistCore(node.Settings) : Task.CompletedTask;
+    private async Task SetMapSetting(NativeFlowNodeViewModel node, string key, string value)
+    {
+        if (!StatementCurrent(node)) return;
+        node.Settings[key] = value;
+        await PersistCore(node.Settings);
+    }
     private string? _selectedNodeId;
     private string? _removeNodeId;
     private NodeLocation? SelectedLocation => FindNodeLocation(_model.Nodes, _selectedNodeId);
@@ -241,11 +271,14 @@
             _focusedNodeId = FocusedNodeId;
             if (FocusedNodeId is not null) SelectGraphNode(FocusedNodeId);
         }
-        if (_loaded == Value) return;
+        if (ReferenceEquals(_loadedOwner, Owner) && _loaded == Value && WorkspaceRevisionCurrent()) { RefreshWorkspace(); return; }
+        _loadedOwner = Owner;
         _loaded = Value; _error = null; _loadFailed = false;
         try
         {
             if (Value.Length > 1_000_000) throw new JsonException("Definition exceeds 1,000,000 characters.");
+            using var document = JsonDocument.Parse(Value, new JsonDocumentOptions { MaxDepth = 128 });
+            MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Native flow definition");
             var model = JsonSerializer.Deserialize<NativeFlowEditorModel>(Value, Options) ?? throw new JsonException("Expected a definition, not null.");
             if (model.Version != 1 || model.Nodes is null || model.CorrelationMetadataKey is null || model.MessageIdMetadataKey is null || model.OutputMessage is null)
                 throw new JsonException("Expected version 1, a nodes array and non-null metadata keys.");
@@ -276,6 +309,15 @@
             _removeNodeId = null;
         }
         catch (JsonException exception) { _loadFailed = true; _error = "Unable to edit native flow: " + exception.Message + " Original JSON is preserved; repair it below."; }
+        RefreshWorkspace();
+    }
+    private void RefreshWorkspace()
+    {
+        if (Workspace is null) { _workspaceScope = null; return; }
+        _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Owner ?? (object)this, "native-flow", Value);
+        Workspace.SetCapabilities(_workspaceScope.Identity,
+            [new("EditMaps", _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable,
+                _loadFailed ? "Repair the authoritative native flow JSON before editing embedded maps." : "")]);
     }
     private static void CheckExpression(NativeExpressionViewModel expression)
     {
@@ -398,10 +440,20 @@
             ? "Some nodes are incomplete or incompatible. Choose loaded modules, valid conditions and loop limits; remove inactive branches/children before execution." : null;
     }
     private Dictionary<string, string> _sharedChoices = new() { ["casesJson"] = "[]" };
-    private async Task SharedChoicesChanged() { _model.RenderChoicesJson = _sharedChoices["casesJson"]; await Persist(); }
-    private async Task Persist()
+    private async Task SharedChoicesChanged(Dictionary<string, string> choices)
+    {
+        if (!ReferenceEquals(choices, _sharedChoices) || !OwnerCurrent())
+        { _error = "The native map owner or source changed; reopen the shared choices before editing."; return; }
+        _model.RenderChoicesJson = choices["casesJson"];
+        await PersistCore(choices);
+    }
+    private Task Persist() => PersistCore(null);
+    private async Task PersistCore(object? childReference)
     {
         Value = _loaded = JsonSerializer.Serialize(_model, Options); ValidateDraft();
+        if (Workspace is not null && _workspaceScope is not null)
+            _workspaceScope = childReference is null ? Workspace.RecordMutation(_workspaceScope.Identity, Value)
+                : Workspace.RecordChildMutation(_workspaceScope.Identity, childReference, Value);
         await ValueChanged.InvokeAsync(Value);
     }
     private async Task ReplaceJson(ChangeEventArgs args)
