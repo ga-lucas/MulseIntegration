@@ -107,6 +107,8 @@
     private readonly List<string> _undo = [];
     private readonly List<string> _redo = [];
     private object? _loadedOwner;
+    private MappingWorkspaceSession? _loadedWorkspace;
+    private MappingOwnerIdentity? _loadedParentIdentity;
     private bool _initialized, _restoring;
     private Stage? _pendingRemoval;
     private string? _removalSnapshot;
@@ -117,17 +119,21 @@
     private bool _loadFailed;
     protected override void OnParametersSet()
     {
-        var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner);
+        MappingOwnerIdentity? parentIdentity = Workspace is null ? null : (ParentOwnerScope ?? Workspace.Root).Identity;
+        var ownerChanged = !_initialized || !ReferenceEquals(_loadedOwner, Owner) || !ReferenceEquals(_loadedWorkspace, Workspace)
+            || _loadedParentIdentity != parentIdentity || !WorkspaceRevisionCurrent();
         if (ownerChanged || _loaded != Value)
         {
             if (!_restoring) { _undo.Clear(); _redo.Clear(); }
-            _initialized = true; _loadedOwner = Owner;
+            _initialized = true; _loadedOwner = Owner; _loadedWorkspace = Workspace; _loadedParentIdentity = parentIdentity;
             _loaded = Value; _error = null; _loadFailed = false;
             CancelModuleChange();
             CancelRemoval();
             try
             {
                 if (Value.Length > 262144) throw new JsonException("Stages exceed 262144 characters.");
+                using var document = JsonDocument.Parse(Value);
+                MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Renderer stages");
                 _stages = JsonSerializer.Deserialize<List<Stage>>(Value, Options) ?? throw new JsonException("Expected an array, not null.");
                 if (_stages.Count > 32 || _stages.Any(stage => stage is null || stage.Module is null || stage.Settings is null || stage.Settings.Any(pair => pair.Value is null)))
                     throw new JsonException("Expected at most 32 non-null stages with non-null settings.");
@@ -136,6 +142,25 @@
         }
         if (!_loadFailed) Validate();
         RefreshWorkspace();
+    }
+    private bool WorkspaceRevisionCurrent() => Workspace is null || _workspaceScope is not null
+        && _workspaceScope.Identity.DraftId == Workspace.DraftId && Workspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision;
+    private bool IsCurrentSource()
+    {
+        if (_initialized && ReferenceEquals(_loadedOwner, Owner) && ReferenceEquals(_loadedWorkspace, Workspace)
+            && (Workspace is null || _loadedParentIdentity == (ParentOwnerScope ?? Workspace.Root).Identity)
+            && _loaded == Value && (Owner is not IReadOnlyDictionary<string, string> settings || settings.GetValueOrDefault("stagesJson", "[]") == _loaded)
+            && WorkspaceRevisionCurrent()) return true;
+        _error = "The renderer pipeline owner or source changed; reopen the stage before editing.";
+        return false;
+    }
+    private bool IsCurrent(Stage? stage = null)
+    {
+        if (!IsCurrentSource()) return false;
+        if (!_loadFailed && (stage is null || _stages.Contains(stage))) return true;
+        _error = _loadFailed ? "Repair the authoritative stages JSON before graphical edits."
+            : "The renderer stage changed; reopen the stage before editing.";
+        return false;
     }
     private static bool Excluded(string module) => module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase) || module.Equals("render-dispatch", StringComparison.OrdinalIgnoreCase);
     private void Validate()
@@ -146,15 +171,11 @@
             ? "Each stage needs a loaded renderer and valid settings. Unsupported or unavailable stages cannot execute." : null;
     }
     private static void Push(List<string> history, string value) { if (history.Count == 32) history.RemoveAt(0); history.Add(value); }
-    private Task PersistChild(Stage stage)
-    {
-        if (_stages.Contains(stage)) return PersistCore(stage.Settings);
-        _error = "The renderer stage changed; reopen the stage before editing.";
-        return Task.CompletedTask;
-    }
+    private Task PersistChild(Stage stage) => IsCurrent(stage) ? PersistCore(stage.Settings) : Task.CompletedTask;
     private Task Persist() => PersistCore(null);
     private async Task PersistCore(object? childReference)
     {
+        if (!IsCurrent()) return;
         var value = JsonSerializer.Serialize(_stages, Options);
         if (_loaded != value) { Push(_undo, _loaded ?? "[]"); _redo.Clear(); }
         CancelRemoval();
@@ -173,41 +194,44 @@
     }
     private async Task UndoAsync()
     {
-        if (_undo.Count == 0) return;
+        if (_undo.Count == 0 || !IsCurrentSource()) return;
         var value = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); Push(_redo, _loaded ?? "[]");
         await RestoreAsync(value);
     }
     private async Task RedoAsync()
     {
-        if (_redo.Count == 0) return;
+        if (_redo.Count == 0 || !IsCurrentSource()) return;
         var value = _redo[^1]; _redo.RemoveAt(_redo.Count - 1); Push(_undo, _loaded ?? "[]");
         await RestoreAsync(value);
     }
-    private void RequestRemove(Stage stage) { _pendingRemoval = stage; _removalSnapshot = JsonSerializer.Serialize(_stages, Options); }
+    private void RequestRemove(Stage stage) { if (IsCurrent(stage)) { _pendingRemoval = stage; _removalSnapshot = JsonSerializer.Serialize(_stages, Options); } }
     private void CancelRemoval() { _pendingRemoval = null; _removalSnapshot = null; }
     private async Task ConfirmRemovalAsync()
     {
         var stage = _pendingRemoval;
-        var valid = stage is not null && _stages.Contains(stage) && _removalSnapshot == JsonSerializer.Serialize(_stages, Options);
+        var valid = stage is not null && IsCurrent(stage) && _removalSnapshot == JsonSerializer.Serialize(_stages, Options);
         CancelRemoval();
         if (!valid) { _error = "Stages changed; review the removal again."; return; }
         await Remove(stage!);
     }
-    private async Task Add() { if (_stages.Count >= 32) return; _stages.Add(new()); await Persist(); }
+    private async Task Add() { if (!IsCurrent() || _stages.Count >= 32) return; _stages.Add(new()); await Persist(); }
     private async Task Remove(Stage stage)
     {
+        if (!IsCurrent(stage)) return;
         _stages.Remove(stage);
         if (_pendingStage == stage) CancelModuleChange();
         await Persist();
     }
     private async Task Move(Stage stage, int offset)
     {
+        if (!IsCurrent(stage)) return;
         var index = _stages.IndexOf(stage); var target = index + offset;
         if (index < 0 || target < 0 || target >= _stages.Count) return;
         _stages.RemoveAt(index); _stages.Insert(target, stage); await Persist();
     }
     private async Task ChangeModule(Stage stage, string module)
     {
+        if (!IsCurrent(stage)) return;
         CancelModuleChange();
         if (stage.Module.Equals(module, StringComparison.OrdinalIgnoreCase)) return;
         if (stage.Settings.Count > 0) { _pendingStage = stage; _pendingModule = module; _pendingModuleSnapshot = JsonSerializer.Serialize(stage, Options); return; }
@@ -216,7 +240,7 @@
     private async Task ConfirmModuleChange()
     {
         if (_pendingStage is not { } stage || _pendingModule is not { } module) return;
-        var valid = _stages.Contains(stage) && _pendingModuleSnapshot == JsonSerializer.Serialize(stage, Options);
+        var valid = IsCurrent(stage) && _pendingModuleSnapshot == JsonSerializer.Serialize(stage, Options);
         CancelModuleChange();
         if (!valid) { _error = "Stage changed; review renderer replacement again."; return; }
         await ReplaceModule(stage, module);
@@ -230,6 +254,7 @@
     }
     private async Task ReplaceJson(ChangeEventArgs args)
     {
+        if (!IsCurrentSource()) return;
         var value = args.Value?.ToString() ?? "";
         if (value == _loaded) return;
         Push(_undo, _loaded ?? "[]"); _redo.Clear();

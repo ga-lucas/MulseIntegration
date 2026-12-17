@@ -518,6 +518,34 @@ public sealed class UnifiedEmbeddedMappingUiTests
     }
 
     [Fact]
+    public async Task OdxSendPipeline_AncestorRevisionAndWorkspaceSwitchRejectOldCallbacks()
+    {
+        var source = Source();
+        const string sends = "[{\"nodeId\":1,\"module\":\"sink\",\"settings\":{\"destination\":\"keep\"},\"pipeline\":[]}]";
+        var settings = new Dictionary<string, string> { ["programJson"] = source, ["sendsJson"] = sends };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("odx ancestor");
+        var editor = new OdxSendEditor();
+        Set(editor, "Workspace", workspace); Set(editor, "Settings", settings); Set(editor, "Modules", Modules);
+        Invoke(editor, "OnParametersSet");
+        var old = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        workspace.RecordMutation(workspace.Root.Identity);
+        workspace.RecordMutation(workspace.Root.Identity);
+        await (Task)Invoke(editor, "ChangePipeline", old, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Equal(sends, settings["sendsJson"]);
+        Invoke(editor, "OnParametersSet");
+        var current = ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]!;
+        Assert.NotSame(old, current);
+        await (Task)Invoke(editor, "ChangePipeline", old, "[]")!;
+        var replacement = new MappingWorkspaceSession(); replacement.BeginDraft("odx replacement");
+        Set(editor, "Workspace", replacement);
+        await (Task)Invoke(editor, "ChangePipeline", current, "[{\"module\":\"xslt-render\",\"settings\":{}}]")!;
+        Assert.Equal(sends, settings["sendsJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(current, ((System.Collections.IList)Field(editor, "_sends").GetValue(editor)!)[0]);
+        Assert.Equal(source, settings["programJson"]);
+    }
+
+    [Fact]
     public async Task OdxSendPipeline_IdenticalOwnersAndStaleCallbacksCannotCrossDrafts()
     {
         var source = Source();

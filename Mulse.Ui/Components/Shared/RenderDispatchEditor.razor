@@ -23,11 +23,12 @@
     }
     else
     {
+        var settingsOwner = Settings;
         <p>A preceding decision or metadata promotion sets the selection value. Each payload uses exactly one configured choice. Selection values are case-sensitive; unknown values fail.</p>
         <label>Selection metadata key</label>
-        <ReferenceInput Label="Renderer selection metadata key" Value="@Settings.GetValueOrDefault("metadataKey", "")" ValueChanged='value => SetTopSetting("metadataKey", value)' References="References" />
+        <ReferenceInput Label="Renderer selection metadata key" Value="@Settings.GetValueOrDefault("metadataKey", "")" ValueChanged='value => SetTopSetting(settingsOwner, "metadataKey", value)' References="References" />
         <label>Renderer input grouping</label>
-        <ReferenceInput Label="Renderer input grouping" InputKind="Select" Options="BatchModes" Value="@Settings.GetValueOrDefault("batchMode", "PerPayload")" ValueChanged='value => SetTopSetting("batchMode", value)' References="References" />
+        <ReferenceInput Label="Renderer input grouping" InputKind="Select" Options="BatchModes" Value="@Settings.GetValueOrDefault("batchMode", "PerPayload")" ValueChanged='value => SetTopSetting(settingsOwner, "batchMode", value)' References="References" />
         <p>Default: process each payload separately in order. Grouping sends all current inputs with the same selection to one renderer call, in first-seen group order; it can reorder nonadjacent messages. The renderer decides whether to combine outputs. This does not collect messages across runs or wait for batch boundaries. Use distinct selection values for client groups that must remain separate, even when they use the same renderer.</p>
     }
     <div role="group" aria-label="Renderer choice history">
@@ -125,7 +126,7 @@
     private string WorkspaceSnapshot => JsonSerializer.Serialize(Settings, Options);
     private void RefreshWorkspace()
     {
-        if (Workspace is null) return;
+        if (Workspace is null) { _workspaceScope = null; return; }
         _workspaceScope = Workspace.GetOwner(ParentOwnerScope ?? Workspace.Root, Settings, "renderer-dispatch", WorkspaceSnapshot);
         var choices = _loadFailed ? MappingCapabilityStatus.SourceOnly : MappingCapabilityStatus.Editable;
         Workspace.SetCapabilities(_workspaceScope.Identity,
@@ -151,6 +152,9 @@
     private readonly List<ChoiceSnapshot> _redo = [];
     private ChoiceSnapshot _currentSnapshot;
     private Dictionary<string, string>? _loadedOwner;
+    private MappingWorkspaceSession? _loadedWorkspace;
+    private MappingOwnerIdentity? _loadedParentIdentity;
+    private string? _loadedSettingsSnapshot;
     private bool _restoring;
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     private static readonly IReadOnlyList<ModuleSettingOptionViewModel> BatchModes = [new("PerPayload", "Each payload separately"), new("PerSelection", "Group current batch by selection")];
@@ -159,12 +163,19 @@
     private bool _loadFailed;
     protected override void OnParametersSet()
     {
+        MappingOwnerIdentity? parentIdentity = Workspace is null ? null : (ParentOwnerScope ?? Workspace.Root).Identity;
+        var scopeChanged = !ReferenceEquals(_loadedWorkspace, Workspace) || _loadedParentIdentity != parentIdentity || !WorkspaceRevisionCurrent();
+        var previousScope = _workspaceScope;
         RefreshWorkspace();
+        scopeChanged |= previousScope is not null && _workspaceScope is not null && previousScope.Identity == _workspaceScope.Identity
+            && previousScope.Revision != _workspaceScope.Revision;
         var snapshot = Snapshot();
         var ownerChanged = !ReferenceEquals(_loadedOwner, Settings);
-        if (!ownerChanged && snapshot == _currentSnapshot && _loaded is not null) return;
+        var settingsSnapshot = WorkspaceSnapshot;
+        if (!ownerChanged && !scopeChanged && snapshot == _currentSnapshot && _loadedSettingsSnapshot == settingsSnapshot && _loaded is not null) return;
         if (!_restoring) { _undo.Clear(); _redo.Clear(); }
-        _loadedOwner = Settings; _currentSnapshot = snapshot;
+        _loadedOwner = Settings; _loadedWorkspace = Workspace; _loadedParentIdentity = parentIdentity;
+        _currentSnapshot = snapshot; _loadedSettingsSnapshot = settingsSnapshot;
         var json = snapshot.Value ?? "[]";
         _loaded = json;
         _error = null;
@@ -185,9 +196,13 @@
         RefreshWorkspace();
     }
     private ChoiceSnapshot Snapshot() => Settings.TryGetValue("casesJson", out var json) ? new(true, json) : new(false, null);
+    private bool WorkspaceRevisionCurrent() => Workspace is null || _workspaceScope is not null
+        && _workspaceScope.Identity.DraftId == Workspace.DraftId && Workspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision;
     private bool IsCurrentSource()
     {
-        if (ReferenceEquals(_loadedOwner, Settings) && Snapshot() == _currentSnapshot) return true;
+        if (ReferenceEquals(_loadedOwner, Settings) && ReferenceEquals(_loadedWorkspace, Workspace)
+            && (Workspace is null || _loadedParentIdentity == (ParentOwnerScope ?? Workspace.Root).Identity)
+            && Snapshot() == _currentSnapshot && WorkspaceSnapshot == _loadedSettingsSnapshot && WorkspaceRevisionCurrent()) return true;
         _error = "The renderer choice owner or source changed; reopen the choice before editing.";
         return false;
     }
@@ -231,9 +246,10 @@
         CancelRemoval();
         _loaded = json; _currentSnapshot = snapshot;
         Settings["casesJson"] = _loaded;
+        _loadedSettingsSnapshot = WorkspaceSnapshot;
         if (Workspace is not null && _workspaceScope is not null)
-            _workspaceScope = childReference is null ? Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot)
-                : Workspace.RecordChildMutation(_workspaceScope.Identity, childReference, WorkspaceSnapshot);
+            _workspaceScope = childReference is null ? Workspace.RecordMutation(_workspaceScope.Identity, _loadedSettingsSnapshot)
+                : Workspace.RecordChildMutation(_workspaceScope.Identity, childReference, _loadedSettingsSnapshot);
         var values = new HashSet<string>(StringComparer.Ordinal);
         _error = _loaded.Length > 262144 ? "Choices JSON exceeds 262144 characters." :
             (!OdxMode && !NativeSelectionMode && _choices.Count == 0) || _choices.Any(choice => string.IsNullOrWhiteSpace(choice.Value) || choice.Value.Length > 2048 || !values.Add(choice.Value)
@@ -276,11 +292,14 @@
         await Persist();
     }
     private async Task SetSetting(RendererChoice choice, string key, string value) { if (!IsCurrent(choice)) return; choice.Settings[key] = value; await PersistCore(choice.Settings); }
-    private async Task SetTopSetting(string key, string value)
+    private async Task SetTopSetting(Dictionary<string, string> owner, string key, string value)
     {
+        if (!ReferenceEquals(owner, Settings) || !IsCurrentSource())
+        { _error = "The renderer choice owner or source changed; reopen the choice before editing."; return; }
         Settings[key] = value;
+        _loadedSettingsSnapshot = WorkspaceSnapshot;
         if (Workspace is not null && _workspaceScope is not null)
-            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
+            _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, _loadedSettingsSnapshot);
         await Changed.InvokeAsync();
     }
     private async Task ChangeModule(RendererChoice choice, ChangeEventArgs args)

@@ -364,6 +364,7 @@
             new("StructuralEdit", canStructure ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.SourceOnly, canStructure ? "" : "Analyze the current supported stylesheet and clear visual field drafts before proposing a bounded append, removal, adjacent reorder, or explicitly schema-backed field connection."),
             new("Preview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT can be previewed."),
             new("RetainReview", inline ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, inline ? "" : "Only inline XSLT reviews can be retained."),
+            new("PropagateUndo", MappingCapabilityStatus.Editable, ""),
             new("Apply", canApply ? MappingCapabilityStatus.Editable : MappingCapabilityStatus.Unavailable, canApply ? "" : "Build, compare and review a changed proposal before applying.")
         ]);
     }
@@ -1138,7 +1139,12 @@
         RefreshWorkspace();
         _autoPending = true;
         _status = "Restored the original stylesheet in this draft; save the flow to persist.";
-        await Changed.InvokeAsync();
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+        {
+            var ticket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "PropagateUndo", Snapshot());
+            await MappingWorkspace.PropagateMutationAsync(ticket, () => Changed.InvokeAsync());
+        }
+        else await Changed.InvokeAsync();
     }
     public void Dispose()
     {

@@ -1708,6 +1708,71 @@ public sealed class XsltVisualProposalUiTests
         });
     }
 
+    [Fact]
+    public async Task OdxSendPipeline_XsltApplyUndoKeepsMountedOwnerAndSiblingSettings()
+    {
+        var source = UnifiedEmbeddedMappingUiTests.Source();
+        using var sourceDocument = JsonDocument.Parse(source);
+        var sendId = sourceDocument.RootElement.GetProperty("roots")[0].GetProperty("children")[0].GetProperty("children")[1].GetProperty("id").GetInt32();
+        var map = new Dictionary<string, string> { ["xsltText"] = StructuralSource, ["custom"] = "keep" };
+        var owner = new Dictionary<string, string>
+        {
+            ["programJson"] = source,
+            ["sendsJson"] = JsonSerializer.Serialize(new[] { new { nodeId = sendId, module = "sink", settings = new Dictionary<string, string> { ["destination"] = "keep" }, pipeline = new[] { new { module = "xslt-render", settings = map } } } })
+        };
+        using var http = Client(new ProposalHandler());
+        var activator = new ProposalActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            ModuleViewModel[] modules = [new("xslt-render", "XSLT", "Render", "Custom stylesheet", [], [], [], []), new("sink", "Sink", "Deliver", "Delivery", [], [], [], [])];
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("odx send nested");
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<OdxSendEditor>(0);
+                builder.AddAttribute(1, "Settings", owner);
+                builder.AddAttribute(2, "Modules", modules);
+                builder.AddAttribute(3, "MappingOnly", true);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<MappingWorkspaceSession>>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Value"] = workspace, ["ChildContent"] = child }));
+            var editor = Assert.Single(activator.Editors);
+            var pipelineEditor = Assert.IsType<RenderPipelineEditor>(Field(activator, "_pipeline").GetValue(activator));
+            var pipelineScope = Assert.IsType<MappingOwnerScope>(Field(pipelineEditor, "_workspaceScope").GetValue(pipelineEditor));
+            var sendScope = Assert.IsType<MappingOwnerScope>(pipelineEditor.ParentOwnerScope);
+            var sibling = workspace.GetOwner(pipelineScope, new object(), "sibling", "unchanged");
+            workspace.SetCapabilities(sibling.Identity, [new("Preview", MappingCapabilityStatus.Editable, "")]);
+            var siblingTicket = workspace.BeginOperation(sibling.Identity, "Preview", "unchanged");
+            await Call(editor, "AnalyzeAsync");
+            await Call(editor, "AnalyzeStructureAsync");
+            var analysis = Assert.IsType<XsltStructuralAnalysisResponseViewModel>(Field(editor, "_structuralAnalysis").GetValue(editor));
+            Invoke(editor, "SetStructuralParent", new ChangeEventArgs { Value = Assert.Single(analysis.Parents, item => item.Name == "Result").Handle });
+            Invoke(editor, "SetStructuralName", new ChangeEventArgs { Value = "Last" });
+            await Call(editor, "BuildStructuralProposalAsync");
+            Field(editor, "_sample").SetValue(editor, "<Input><Value>A</Value></Input>");
+            await Call(editor, "CompareAsync");
+            Field(editor, "_approved").SetValue(editor, true);
+            await Call(editor, "ApplyAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            var ticket = Assert.IsType<MappingOperationTicket>(Field(editor, "_undoTicket").GetValue(editor));
+            var currentPipeline = Assert.IsType<MappingOwnerScope>(Field(pipelineEditor, "_workspaceScope").GetValue(pipelineEditor));
+            Assert.True((bool)Invoke(editor, "UndoCurrent")!, $"ticket={ticket.Revision}, current={workspace.Get(ticket.Owner).Revision}, editors={activator.Editors.Count}, pipeline={pipelineScope.Revision}/{currentPipeline.Revision}/{workspace.Get(pipelineScope.Identity).Revision}, send={sendScope.Revision}/{workspace.Get(sendScope.Identity).Revision}");
+            Assert.False(workspace.IsCurrent(siblingTicket, "unchanged"));
+            Assert.Same(editor, Assert.Single(activator.Editors));
+            var binding = Assert.Single(Mulse.Modules.Orchestration.OdxSendBindings.Read(owner["sendsJson"]));
+            Assert.Contains("<Last", binding.Pipeline[0].Settings["xsltText"]);
+            Assert.Equal("keep", binding.Settings["destination"]);
+            await Call(editor, "UndoAsync");
+            Assert.Null(Field(editor, "_error").GetValue(editor));
+            binding = Assert.Single(Mulse.Modules.Orchestration.OdxSendBindings.Read(owner["sendsJson"]));
+            Assert.Equal(StructuralSource, binding.Pipeline[0].Settings["xsltText"]);
+            Assert.Equal(source, owner["programJson"]);
+            Assert.Equal("keep", binding.Settings["destination"]);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

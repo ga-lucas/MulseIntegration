@@ -206,8 +206,9 @@ public sealed class NativeFlowVisualEditorTests
             await designer.SetParametersAsync(ParameterView.Empty);
             Invoke(designer, "OpenAugmentDesigner", nodes[0]);
             await designer.SetParametersAsync(ParameterView.Empty);
-            Assert.Same(first, activator.Created.OfType<NativeFlowEditor>().First());
-            Assert.Equal(2, activator.Created.OfType<NativeFlowEditor>().Count());
+            var graphEditors = activator.Created.OfType<NativeFlowEditor>().Where(editor => editor.ShowGraph).ToArray();
+            Assert.Equal(2, graphEditors.Length);
+            Assert.Same(first, graphEditors[0]);
             Assert.Equal("second", Field(first, "_selectedNodeId"));
             Assert.Equal(edited, first.Value);
             await (Task)Invoke(designer, "SaveAsync")!;

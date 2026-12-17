@@ -156,6 +156,44 @@ public sealed class RenderPipelineUiTests
     }
 
     [Fact]
+    public async Task DispatchRejectsStaleChoicesAndTopSettingsAcrossOwnerAndAncestorChanges()
+    {
+        const string casesJson = "[{\"value\":\"North\",\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
+        var first = new Dictionary<string, string> { ["casesJson"] = casesJson, ["metadataKey"] = "route" };
+        var second = new Dictionary<string, string>(first);
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("dispatch revision");
+        var editor = new RenderDispatchEditor();
+        Set(editor, "Settings", first); Set(editor, "Modules", Modules); Set(editor, "Workspace", workspace);
+        Invoke(editor, "OnParametersSet");
+        var old = Items(editor, "_choices").Single();
+        first["metadataKey"] = "external";
+        await (Task)Invoke(editor, "SetSetting", old, "option", "stale")!;
+        await (Task)Invoke(editor, "SetTopSetting", first, "metadataKey", "stale")!;
+        Assert.Equal(casesJson, first["casesJson"]);
+        Assert.Equal("external", first["metadataKey"]);
+        Invoke(editor, "OnParametersSet");
+        var current = Items(editor, "_choices").Single();
+        Assert.NotSame(old, current);
+        workspace.RecordMutation(workspace.Root.Identity);
+        workspace.RecordMutation(workspace.Root.Identity);
+        await (Task)Invoke(editor, "SetSetting", current, "option", "stale")!;
+        Assert.Equal(casesJson, first["casesJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(current, Items(editor, "_choices").Single());
+        Set(editor, "Settings", second); Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "SetTopSetting", first, "metadataKey", "stale")!;
+        Assert.Equal("route", second["metadataKey"]);
+        Assert.Equal("external", first["metadataKey"]);
+        var replacement = new MappingWorkspaceSession(); replacement.BeginDraft("replacement");
+        current = Items(editor, "_choices").Single();
+        Set(editor, "Workspace", replacement);
+        await (Task)Invoke(editor, "SetSetting", current, "option", "stale")!;
+        Assert.Equal(casesJson, second["casesJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(current, Items(editor, "_choices").Single());
+    }
+
+    [Fact]
     public async Task PipelineOwnerSwitchWithIdenticalStages_ClearsHistoryAndStaleReviews()
     {
         const string stages = "[{\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
@@ -184,6 +222,80 @@ public sealed class RenderPipelineUiTests
         await (Task)Invoke(editor, "ConfirmRemovalAsync")!;
         Assert.Equal(identicalStages, editor.Value);
         Assert.Equal(identicalStages, savedFirstOwner);
+    }
+
+    [Fact]
+    public async Task PipelineRejectsStaleStageCallbacksAndReviewsWhenAuthoritativeSourceChanges()
+    {
+        const string original = "[{\"module\":\"first\",\"settings\":{\"option\":\"original\"}}]";
+        const string replacement = "[{\"module\":\"second\",\"settings\":{}}]";
+        var owner = new Dictionary<string, string> { ["stagesJson"] = original, ["other"] = "keep" };
+        var editor = new RenderPipelineEditor();
+        Set(editor, "Owner", owner); Set(editor, "Value", original); Set(editor, "Modules", Modules);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => owner["stagesJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var stage = Items(editor, "_stages").Single();
+        Invoke(editor, "RequestRemove", stage);
+        await (Task)Invoke(editor, "ChangeModule", stage, "second")!;
+        owner["stagesJson"] = replacement;
+        await (Task)Invoke(editor, "PersistChild", stage)!;
+        await (Task)Invoke(editor, "ConfirmModuleChange")!;
+        await (Task)Invoke(editor, "ConfirmRemovalAsync")!;
+        await (Task)Invoke(editor, "Add")!;
+        Assert.Equal(replacement, owner["stagesJson"]);
+        Assert.Equal("keep", owner["other"]);
+        Set(editor, "Value", replacement); Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "PersistChild", stage)!;
+        Assert.Equal(replacement, owner["stagesJson"]);
+        Assert.Contains("stage changed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+    }
+
+    [Fact]
+    public async Task PipelineAncestorRevisionAndWorkspaceReplacementInvalidateOldStages()
+    {
+        const string stages = "[{\"module\":\"first\",\"settings\":{}}]";
+        var owner = new Dictionary<string, string> { ["stagesJson"] = stages };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("pipeline revision");
+        var editor = new RenderPipelineEditor();
+        Set(editor, "Owner", owner); Set(editor, "Value", stages); Set(editor, "Modules", Modules); Set(editor, "Workspace", workspace);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => owner["stagesJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var oldStage = Items(editor, "_stages").Single();
+        workspace.RecordMutation(workspace.Root.Identity);
+        workspace.RecordMutation(workspace.Root.Identity);
+        await (Task)Invoke(editor, "PersistChild", oldStage)!;
+        Assert.Equal(stages, owner["stagesJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(oldStage, Items(editor, "_stages").Single());
+        await (Task)Invoke(editor, "PersistChild", oldStage)!;
+        Assert.Equal(stages, owner["stagesJson"]);
+        var currentStage = Items(editor, "_stages").Single();
+        var replacement = new MappingWorkspaceSession(); replacement.BeginDraft("replacement");
+        Set(editor, "Workspace", replacement);
+        await (Task)Invoke(editor, "PersistChild", currentStage)!;
+        Assert.Equal(stages, owner["stagesJson"]);
+        Invoke(editor, "OnParametersSet");
+        Assert.NotSame(currentStage, Items(editor, "_stages").Single());
+    }
+
+    [Theory]
+    [InlineData("[{\"module\":\"first\",\"Module\":\"second\",\"settings\":{}}]")]
+    [InlineData("[{\"module\":\"first\",\"settings\":{\"option\":\"a\",\"Option\":\"b\"}}]")]
+    public async Task PipelineDuplicatePropertiesRemainSourceOnlyAndUnchanged(string source)
+    {
+        var owner = new Dictionary<string, string> { ["stagesJson"] = source };
+        var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("pipeline ambiguity");
+        var editor = new RenderPipelineEditor();
+        Set(editor, "Owner", owner); Set(editor, "Value", source); Set(editor, "Modules", Modules); Set(editor, "Workspace", workspace);
+        Set(editor, "ValueChanged", EventCallback.Factory.Create<string>(new object(), value => owner["stagesJson"] = value));
+        Invoke(editor, "OnParametersSet");
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        Assert.Equal(MappingCapabilityStatus.SourceOnly, workspace.GetCapability(scope.Identity, "EditStages").Status);
+        Assert.Contains("duplicate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.OrdinalIgnoreCase);
+        await (Task)Invoke(editor, "Add")!;
+        Assert.Equal(source, owner["stagesJson"]);
+        await (Task)Invoke(editor, "ReplaceJson", new ChangeEventArgs { Value = "[]" })!;
+        Assert.Equal("[]", owner["stagesJson"]);
     }
 
     [Fact]
