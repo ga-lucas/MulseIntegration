@@ -164,6 +164,6 @@ public sealed class XmlMapPipelinePreviewTests
         const string doubleMap = """{"version":1,"targetRoot":"Result","fields":[{"sourcePath":"/Input","targetPath":"First"},{"sourcePath":"/Input","targetPath":"Second"}]}""";
         var error = Assert.Throws<ArgumentException>(() => Preview(Pipeline(new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = doubleMap })), input));
         Assert.Contains("Pipeline stage 1", error.Message);
-        Assert.Contains("stage output exceeds 1,000,000", error.Message);
+        Assert.Contains("output exceeds 1,000,000", error.Message);
     }
 }

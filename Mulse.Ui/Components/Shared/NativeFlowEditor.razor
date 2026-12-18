@@ -13,7 +13,7 @@
     {
         @if (MappingOnly)
         {
-            <p class="field-hint">These are the saved native statements, including nested branches. Edit their maps here; change message bindings, selection expressions and control flow in Augment. Only Save flow persists edits. Preview is synthetic single-payload content transformation, not named-input composition or execution approval.</p>
+            <p class="field-hint">These are the saved native statements, including nested branches. Edit their maps here; change message bindings, selection expressions and control flow in Augment. Only Save flow persists edits. Named-message preview requires one explicitly supplied synthetic payload per ordered message and runs only the static renderer; it does not execute preceding flow or deliveries and is not execution approval.</p>
             @if (_model.RenderChoicesJson is not null)
             {
                 var sharedChoices = _sharedChoices;
@@ -53,6 +53,10 @@
                     {
                         @if (descriptor is null) { <p role="alert">This renderer is not loaded. Its settings are preserved; return to Augment to configure it.</p> }
                         <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" References="References" Changed="() => PersistStatement(statement)" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
+                    }
+                    @if (statement.Kind == "Render" && statement.InputMessages is { Count: > 0 })
+                    {
+                        <NativeNamedRenderPreview @key="statement.Id" FlowJson="@Value" NodeId="@statement.Id" InputMessages="statement.InputMessages" Owner="Owner" />
                     }
                 </fieldset>
                 </CascadingValue>

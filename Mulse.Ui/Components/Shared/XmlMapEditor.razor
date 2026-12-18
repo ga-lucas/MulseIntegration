@@ -20,7 +20,7 @@
             @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
         </div>
         <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" ExternalView="true" View="_view" ProtocolSample="() => _testPreview?.SampleFixture" ProtocolExpected="() => _testPreview?.ExpectedFixture" />
-        <div hidden="@(_view != XmlMapView.Source)" aria-label="XSLT source view">
+        <div hidden="@(_view != XmlMapView.Protocol)" aria-label="Generated XSLT setup">
             <details>
             <summary>Generated XSLT (read-only)</summary>
             <p class="field-hint">Generated XSLT is read-only, may require Mulse extension functions, and is not guaranteed to run in another host. Mapping JSON above is authoritative.</p>
@@ -69,7 +69,7 @@
     }
     private async Task ShowXsltAsync()
     {
-        _view = XmlMapView.Source;
+        _view = XmlMapView.Protocol;
         _revision++;
         _busy = true;
         _xslt = _error = null;

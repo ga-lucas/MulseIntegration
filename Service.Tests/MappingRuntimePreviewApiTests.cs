@@ -39,7 +39,8 @@ public sealed class MappingRuntimePreviewApiTests
         var join = Assert.Single(capabilities.Backends, backend => backend.Backend == MultiSourceJoinMapAugmentModule.ModuleId);
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(join.Modules, module => module.Module == "configured-transform").Capability);
         var pipeline = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderPipelineDefinition.ModuleId);
-        Assert.Contains("exactly two ordered stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Contains("1-32 ordered inline XML map or XSLT stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Equal("PreviewableBuiltIn", Assert.Single(pipeline.Modules, module => module.Module == "xslt-render").Capability);
         Assert.Contains("16,000,000 bytes", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Contains("no hard timeout", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
@@ -209,7 +210,30 @@ public sealed class MappingRuntimePreviewApiTests
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Empty(invoker.Modules);
-        Assert.DoesNotContain("outputs", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("other stages are not invoked", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("xsltPath", "private-path.xsl", "does not read XSLT files")]
+    [InlineData("xsltText", "{{secret:private-value}}", "never resolves config/secret references")]
+    [InlineData("parametersJson", "{", "requires valid inline parametersJson JSON")]
+    public async Task PipelinePreflight_ReturnsSafeSpecificDiagnosticsWithoutInvokingStages(string key, string value, string diagnostic)
+    {
+        var invoker = new ActualXmlPipelineInvoker();
+        await using var server = await StartAsync(renderInvoker: invoker);
+        var settings = new Dictionary<string, string> { ["xsltText"] = XmlMapWorkspaceTests.Stylesheet, [key] = value };
+        var stages = new[] { new RenderPipelineStage("xslt-render", settings) };
+        var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
+            new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
+            [new("sample.xml", "<Input />", "application/xml")]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains(diagnostic, body, StringComparison.Ordinal);
+        if (value.Length > 1) Assert.DoesNotContain(value, body, StringComparison.Ordinal);
+        Assert.Empty(invoker.Modules);
     }
 
     [Fact]
@@ -223,7 +247,7 @@ public sealed class MappingRuntimePreviewApiTests
             {
                 ["rootName"] = "Root", ["partNames"] = "first,second", ["outputName"] = "parts.xml"
             }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string>())
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{\"version\":3}" })
         };
         var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
             new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
@@ -288,7 +312,7 @@ public sealed class MappingRuntimePreviewApiTests
         const string expectedXml = "<?xml version=\"1.0\"?><q:Result b=\"2\" xmlns:q=\"urn:result\" a=\"1\">\n  <q:Value>42</q:Value>\n</q:Result>";
         var invoker = new FixedOutputRenderInvoker(actualXml, "application/xml");
         await using var server = await StartAsync(renderInvoker: invoker);
-        var stages = new[] { new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>()), new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string>()) };
+        var stages = new[] { new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>()), new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{}" }) };
         var settings = new Dictionary<string, string>
         {
             ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
@@ -753,6 +777,26 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("argument", HttpStatusCode.BadRequest)]
+    [InlineData("unexpected", HttpStatusCode.InternalServerError)]
+    public async Task NativeNamedRendererFailure_DoesNotDiscloseExceptionContent(string kind, HttpStatusCode status)
+    {
+        const string secret = "private-renderer-content";
+        var logs = new CaptureLogProvider();
+        var invoker = new FailingRenderInvoker(kind, secret + new string('x', 100_000));
+        await using var server = await StartAsync(renderInvoker: invoker, logProvider: logs);
+        const string flow = "{\"version\":1,\"durable\":true,\"nodes\":[{\"id\":\"map\",\"kind\":\"Render\",\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"inline\"},\"inputMessages\":[\"in\"],\"messageName\":\"out\"}]}";
+        var request = new NativeNamedRenderPreviewRequest(flow, "map", [new("in", "sample.xml", "<a/>", "application/xml", new())]);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/native/named-render-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(status, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(secret, body, StringComparison.Ordinal);
+        Assert.True(body.Length < 2_000);
+        Assert.Contains(logs.Messages, message => message.Contains("Synthetic named-message preview failed", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TrustedTransformFailure_DoesNotDiscloseExceptionContentInResponseOrLogs()
     {
@@ -860,6 +904,7 @@ public sealed class MappingRuntimePreviewApiTests
         var app = builder.Build();
         app.UseExceptionHandler();
         app.MapDesignerEndpoints();
+        app.MapNativeNamedRenderPreviewEndpoints();
         await app.StartAsync(TestContext.Current.CancellationToken);
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         return new TestServer(app, new HttpClient { BaseAddress = new Uri(address) });

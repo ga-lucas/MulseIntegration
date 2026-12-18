@@ -84,6 +84,7 @@ public sealed class ImportedMapWorkflowTests
                 await page.GotoAsync("/config-values");
                 await page.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
                 var editor = page.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await editor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
                 var root = editor.GetByLabel("XML target root");
                 await Expect(root).ToHaveValueAsync("tn1:Result");
@@ -147,6 +148,7 @@ public sealed class ImportedMapWorkflowTests
             await reopenedPage.GotoAsync("/config-values");
             await reopenedPage.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
             var reopenedEditor = reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await reopenedEditor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
             await Expect(reopenedEditor.GetByLabel("XML target root")).ToHaveValueAsync("tn1:Invoice");
             var sourcePath = Path.Combine(directory, "Order.xsd");

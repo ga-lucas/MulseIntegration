@@ -26,7 +26,7 @@
                 <dt>Paths and types</dt><dd>Source values use XPath in the stylesheet's namespace and template/repeat context. Tree paths display expanded names, not editable XPath or an inferred schema; no field types are inferred.</dd>
                 <dt>Missing and order</dt><dd>The original XSLT runtime determines missing-value and ordering behavior. Repeat and condition cards describe control flow, not direct value assignments.</dd>
                 <dt>Structure and scope</dt><dd>Repeat cardinality is determined by the stylesheet, not the tree view. Alternative branches or repetitions may share a target path; distinct cards preserve their field identity and enclosing scope.</dd>
-                <dt>Editing boundary</dt><dd>Only existing fields in fully supported inline XSLT are editable as proposals. Creating or restructuring connections is not supported. Other stylesheets are read-only; compare and review before applying.</dd>
+                <dt>Editing boundary</dt><dd>Supported inline XSLT permits bounded connection and structural edit proposals as well as edits to existing fields. Other stylesheets are read-only; compare and review proposals before applying.</dd>
             </dl>
             break;
         default:

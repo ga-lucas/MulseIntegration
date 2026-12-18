@@ -69,10 +69,11 @@ public static class MappingRuntimePreview
             new("other-renderers", "SourceOnlyNotPreviewable", "Plugin and other renderer modules are not invoked by synthetic dispatch preview.")
         ]),
         new(RenderPipelineDefinition.ModuleId, "PreviewableBuiltIn",
-            "Only exactly two ordered stages are supported: xml-parts-render followed by xml-mapping-render. Other stages and nested pipelines are rejected.",
+            "Supports 1-32 ordered inline XML map or XSLT stages, optionally preceded by xml-parts-render; xml-parts-render may also run alone. Other stages and nested pipelines are rejected before invocation.",
         [
-            new("xml-parts-render", "PreviewableBuiltIn", "Allowed only as the first stage of the supported two-stage pipeline."),
-            new("xml-mapping-render", "PreviewableBuiltIn", "Allowed only as the second stage of the supported two-stage pipeline.")
+            new("xml-parts-render", "PreviewableBuiltIn", "Allowed only as the first stage, including a one-stage pipeline."),
+            new("xml-mapping-render", "PreviewableBuiltIn", "Uses the production renderer with an inline map."),
+            new("xslt-render", "PreviewableBuiltIn", "Uses the production renderer with an inline stylesheet.")
         ])
     ], "The encoded HTTP request body is limited to 16,000,000 bytes, independently of decoded content limits. Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input or expected fixture and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload, 4,000,000 aggregate bytes or characters and 65,536 aggregate metadata bytes or characters; dispatch totals are checked after each renderer call, pipeline outputs at each stage, and join records as they are materialized. Backends can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
 
@@ -152,13 +153,7 @@ public static class MappingRuntimePreview
         else if (request.Backend == RenderPipelineDefinition.ModuleId)
         {
             var stages = RenderPipelineDefinition.Read(request.Settings.GetValueOrDefault("stagesJson", ""));
-            if (stages.Count != 2 || stages[0].Module != "xml-parts-render" || stages[1].Module != "xml-mapping-render")
-                throw new ArgumentException("Synthetic multi-input XML map preview requires exactly the ordered xml-parts-render then xml-mapping-render stages; other pipeline stages are not invoked.");
-            if (stages.SelectMany(stage => stage.Settings.Values).Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
-                throw new ArgumentException("Synthetic multi-input XML map preview never resolves config/secret references; use inline settings.");
-            if (stages.Where(stage => stage.Module == "xslt-render")
-                .Any(stage => !string.IsNullOrWhiteSpace(stage.Settings.GetValueOrDefault("xsltPath"))))
-                throw new ArgumentException("Synthetic multi-input XML map preview does not read XSLT files; use an inline stylesheet.");
+            ValidatePipelineStages(stages);
             var invoker = services.GetRequiredService<IRenderModuleInvoker>();
             var tracing = new TracingRenderInvoker(invoker, "", replaceFormatsOnEachCall: true, captureFormats: request.ExpectedOutputs is not null, budget);
             var pipeline = new RenderPipelineModule(tracing);
@@ -176,7 +171,7 @@ public static class MappingRuntimePreview
         }
         else
         {
-            throw new ArgumentException("Synthetic runtime preview supports only the multi-source join, renderer dispatch, and ordered XML parts-to-map pipeline backends.");
+            throw new ArgumentException("Synthetic runtime preview supports only the multi-source join, renderer dispatch, and ordered renderer pipeline backends.");
         }
 
         budget.CheckBatch(output, "output");
@@ -197,6 +192,56 @@ public static class MappingRuntimePreview
             diagnostics with { OutputCount = outputs.Length, Calls = budget.Calls.Count == 0 ? diagnostics.Calls : budget.Calls.ToArray() },
             matches, warning, comparison);
     }
+
+    private static void ValidatePipelineStages(IReadOnlyList<RenderPipelineStage> stages)
+    {
+        for (var index = 0; index < stages.Count; index++)
+        {
+            var stage = stages[index];
+            var settings = new Dictionary<string, string>(stage.Settings, StringComparer.OrdinalIgnoreCase);
+            if (stage.Module != "xml-mapping-render" && stage.Module != "xslt-render"
+                && !(index == 0 && stage.Module == "xml-parts-render"))
+                throw new ArgumentException("Synthetic pipeline preview allows only inline xml-mapping-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked.");
+            if (settings.Values.Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
+                throw new ArgumentException("Synthetic pipeline preview never resolves config/secret references; use inline settings.");
+            if (stage.Module == "xslt-render")
+            {
+                if (!string.IsNullOrWhiteSpace(settings.GetValueOrDefault("xsltPath")))
+                    throw new ArgumentException("Synthetic pipeline preview does not read XSLT files; use an inline stylesheet.");
+                if (string.IsNullOrWhiteSpace(settings.GetValueOrDefault("xsltText")))
+                    throw new ArgumentException("Synthetic pipeline preview requires an inline XSLT stylesheet.");
+            }
+            if (stage.Module == "xml-mapping-render" && string.IsNullOrWhiteSpace(settings.GetValueOrDefault("mappingJson")))
+                throw new ArgumentException("Synthetic pipeline preview requires an inline XML mapping.");
+            ValidateInlineJsonReferences(settings);
+        }
+    }
+
+    internal static void ValidateInlineJsonReferences(IReadOnlyDictionary<string, string> settings)
+    {
+        foreach (var key in new[] { "mappingJson", "parametersJson" })
+        {
+            if (!settings.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)) continue;
+            try
+            {
+                using var document = JsonDocument.Parse(value);
+                if (ContainsReference(document.RootElement))
+                    throw new ArgumentException("Synthetic pipeline preview never resolves config/secret references; use inline settings.");
+            }
+            catch (JsonException exception)
+            {
+                throw new ArgumentException($"Synthetic pipeline preview requires valid inline {key} JSON.", exception);
+            }
+        }
+    }
+
+    private static bool ContainsReference(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => ConfigValueResolver.TokenPattern().IsMatch(element.GetString()!),
+        JsonValueKind.Array => element.EnumerateArray().Any(ContainsReference),
+        JsonValueKind.Object => element.EnumerateObject().Any(property => ContainsReference(property.Value)),
+        _ => false
+    };
 
     private static void Validate(MappingRuntimePreviewRequest request)
     {
@@ -312,7 +357,8 @@ public static class MappingRuntimePreview
             var rendererFormat = captureFormats ? moduleId switch
             {
                 "xml-mapping-render" => "XML",
-                "xslt-render" => XmlMapWorkspacePreview.InspectXsltOutputFormat(settings.GetValueOrDefault("xsltText", "")),
+                "xslt-render" => XmlMapWorkspacePreview.InspectXsltOutputFormat(
+                    settings.FirstOrDefault(pair => string.Equals(pair.Key, "xsltText", StringComparison.OrdinalIgnoreCase)).Value ?? ""),
                 _ => null
             } : null;
             IntegrationBatch rendered;

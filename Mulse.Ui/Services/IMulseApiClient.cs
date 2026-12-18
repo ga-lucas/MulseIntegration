@@ -89,6 +89,9 @@ public interface IMulseApiClient
     Task<NativeFlowTestResponseViewModel> TestNativeFlowAsync(NativeFlowTestRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support isolated native testing.");
 
+    Task<NativeNamedRenderPreviewResponseViewModel> PreviewNativeNamedRenderAsync(NativeNamedRenderPreviewRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support native named-message renderer preview.");
+
     Task<NativeFlowCompareResponseViewModel> CompareNativeFlowAsync(NativeFlowCompareRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support comparing with real output.");
 

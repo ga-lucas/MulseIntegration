@@ -123,9 +123,11 @@ public sealed class PersistentMappingWorkflowTests
                     var ownerView = odxSend ? page.GetByRole(AriaRole.Group, new() { Name = "ODX send-adapter map stages" }) : page.Locator("body");
                     var stageView = pipeline ? ownerView.GetByRole(AriaRole.Group, new() { Name = "Stage 1", Exact = true }) : ownerView;
                     var editor = stageView.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                     await editor.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
                     await editor.GetByLabel(sampleDrag ? "XSLT source sample for tree hints" : "XSLT source XSD").FillAsync(sampleDrag ? input : schema);
                     await editor.GetByRole(AriaRole.Button, new() { Name = sampleDrag ? "Inspect source XML sample" : "Inspect source XSD", Exact = true }).ClickAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
                 }
                 if (drag)
                     await page.GetByRole(AriaRole.Button, new() { Name = "Select source " + sourcePath, Exact = true })
@@ -440,7 +442,7 @@ public sealed class PersistentMappingWorkflowTests
                 var stageView = pipeline ? ownerView.GetByRole(AriaRole.Group, new() { Name = "Stage 1", Exact = true }) : ownerView;
                 var editor = stageView.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
                 await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
-                await editor.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
+                await editor.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
                 ILocator Button(string name) => editor.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
                 async Task ReviewAndApplyAsync()
                 {
@@ -451,6 +453,10 @@ public sealed class PersistentMappingWorkflowTests
                     await Button("Apply proposed XSLT to this map").ClickAsync();
                     await Expect(editor.GetByRole(AriaRole.Status).Filter(new() { HasText = "Applied to this editor draft only" })).ToBeVisibleAsync();
                     await Button("Design").Last.ClickAsync();
+                    var structuralEdits = editor.GetByText("Structural XSLT edits", new() { Exact = true });
+                    await Expect(structuralEdits).ToBeVisibleAsync();
+                    if (await structuralEdits.Locator("..").GetAttributeAsync("open") is null)
+                        await structuralEdits.ClickAsync();
                 }
                 await Button("Find insertion parents").ClickAsync();
                 await editor.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Label = $"Line 1: {parentPath}" });
@@ -471,6 +477,10 @@ public sealed class PersistentMappingWorkflowTests
                 await RemoveFirstAsync();
                 await Button("Undo last visual XSLT apply").ClickAsync();
                 await Expect(editor.GetByRole(AriaRole.Status).Filter(new() { HasText = "Restored the original stylesheet in this draft" })).ToBeVisibleAsync();
+                var structuralEditsAfterUndo = editor.GetByText("Structural XSLT edits", new() { Exact = true });
+                await Expect(structuralEditsAfterUndo).ToBeVisibleAsync();
+                if (await structuralEditsAfterUndo.Locator("..").GetAttributeAsync("open") is null)
+                    await structuralEditsAfterUndo.ClickAsync();
                 await RemoveFirstAsync();
                 Assert.Equal(original, MapSettings(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id), native, pipeline, dispatch, odx, odxSend)["xsltText"]);
                 await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
@@ -619,6 +629,7 @@ public sealed class PersistentMappingWorkflowTests
                 await row.GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually", Exact = true }).ClickAsync();
                 var editor = page.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
                 await Expect(editor.GetByText("changes every flow", new() { Exact = false })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await editor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
                 var root = editor.GetByLabel("XML target root");
                 await root.FillAsync("Invoice");
@@ -667,6 +678,7 @@ public sealed class PersistentMappingWorkflowTests
             await reopenedPage.GotoAsync("/config-values");
             await reopenedPage.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
             var reopenedEditor = reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await reopenedEditor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
             var reopenedRoot = reopenedEditor.GetByLabel("XML target root");
             await Expect(reopenedRoot).ToHaveValueAsync("Invoice");
@@ -719,6 +731,7 @@ public sealed class PersistentMappingWorkflowTests
             await finalPage.GotoAsync("/config-values");
             await finalPage.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
             var finalEditor = finalPage.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
+            await finalEditor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await finalEditor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
             var finalRoot = finalEditor.GetByLabel("XML target root");
             await finalRoot.FillAsync("RetainedAfterDelete");
@@ -931,6 +944,15 @@ public sealed class PersistentMappingWorkflowTests
                     var editor = page.GetByRole(AriaRole.Region, new() { Name = "Parsed-data mapping editor" });
                     await editor.GetByLabel("New target path").FillAsync("/invoice");
                     await editor.GetByRole(AriaRole.Button, new() { Name = "Add target path", Exact = true }).ClickAsync();
+                    var finder = editor.GetByLabel("Find paths and connections", new() { Exact = true });
+                    var sourceSearch = finder.GetByLabel("Find source paths", new() { Exact = true });
+                    await Expect(sourceSearch).ToBeHiddenAsync();
+                    await finder.Locator("summary").PressAsync("Enter");
+                    await sourceSearch.FillAsync("customer");
+                    await Expect(editor.GetByText("Search filters are active.", new() { Exact = false })).ToBeVisibleAsync();
+                    await finder.Locator("summary").PressAsync("Enter");
+                    await Expect(sourceSearch).ToBeHiddenAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Clear search and show all paths", Exact = true }).ClickAsync();
                     var source = editor.GetByRole(AriaRole.Button, new() { Name = "Select source /id", Exact = true });
                     var target = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /invoice", Exact = true });
                     var connect = editor.GetByRole(AriaRole.Button, new() { Name = "Connect selected fields", Exact = true });
@@ -958,6 +980,7 @@ public sealed class PersistentMappingWorkflowTests
                 else
                 {
                     var editor = page.GetByRole(AriaRole.Region, new() { Name = "XML mapping editor" });
+                    await page.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor" }).GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                     await editor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
                     await editor.GetByLabel("XML target root").FillAsync("Invoice");
                     await editor.GetByLabel("XML target root").BlurAsync();
@@ -1055,6 +1078,7 @@ public sealed class PersistentMappingWorkflowTests
             else
             {
                 var editor = reopenedPage.GetByRole(AriaRole.Region, new() { Name = "XML mapping editor" });
+                await reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor" }).GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await editor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
                 await Expect(editor.GetByLabel("XML target root")).ToHaveValueAsync("Invoice");
             }
@@ -1140,12 +1164,14 @@ public sealed class PersistentMappingWorkflowTests
                 await page.GotoAsync("/designer/browser-xslt-first-field");
                 await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
                 await Expect(page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await page.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
                 var sourceInput = page.GetByLabel(sample ? "XSLT source sample for tree hints" : "XSLT source XSD");
                 var sourceText = sample ? input : schema;
                 var inspect = page.GetByRole(AriaRole.Button, new() { Name = sample ? "Inspect source XML sample" : "Inspect source XSD", Exact = true });
                 await sourceInput.FillAsync(sourceText);
                 await inspect.ClickAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
                 var source = page.GetByRole(AriaRole.Button, new() { Name = "Select source " + sourceLabel, Exact = true });
                 await Expect(source).ToBeVisibleAsync();
                 await source.DragToAsync(page.GetByRole(AriaRole.Button, new() { Name = "Select target " + targetLabel, Exact = true }));
@@ -1159,9 +1185,10 @@ public sealed class PersistentMappingWorkflowTests
                 var graphical = page.GetByLabel("Graphical mapping view");
                 await graphical.GetByRole(AriaRole.Button, new() { Name = "Undo last visual XSLT apply", Exact = true }).ClickAsync();
                 await Expect(graphical.GetByText("Restored the original stylesheet in this draft", new() { Exact = false })).ToBeVisibleAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await sourceInput.FillAsync(sourceText + " ");
-                await Expect(source).ToHaveCountAsync(0);
                 await inspect.ClickAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
                 await Expect(source).ToBeVisibleAsync();
                 await source.FocusAsync();
                 await page.Keyboard.PressAsync("Enter");
@@ -1204,6 +1231,7 @@ public sealed class PersistentMappingWorkflowTests
             await reopenedPage.GotoAsync("/designer/browser-xslt-first-field");
             await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
             await Expect(reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select source " + sourceLabel, Exact = true })).ToBeVisibleAsync();
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await reopenedPage.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
             await Expect(reopenedPage.GetByLabel("XSLT source sample for tree hints")).ToHaveValueAsync("");
         }
@@ -1450,6 +1478,12 @@ public sealed class PersistentMappingWorkflowTests
             await Expect(editor.GetByText("Target sample hints are available in Design", new() { Exact = false })).ToBeVisibleAsync();
             await editor.GetByRole(AriaRole.Button, new() { Name = "Source", Exact = true }).ClickAsync();
             await Expect(editor.GetByLabel("XML mapping definition JSON")).ToHaveValueAsync(original);
+            await Expect(editor.GetByText("Format: JSON", new() { Exact = true })).ToBeVisibleAsync();
+            var download = await page.RunAndWaitForDownloadAsync(() => editor.GetByRole(AriaRole.Button, new() { Name = "Download JSON", Exact = true }).ClickAsync());
+            Assert.Equal("mapping.json", download.SuggestedFilename);
+            await using (var stream = await download.CreateReadStreamAsync())
+            using (var reader = new StreamReader(stream!))
+                Assert.Equal(original, await reader.ReadToEndAsync(token));
             Assert.Equal(original, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings["mappingJson"]);
             await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await editor.GetByLabel("Protocol XML test input").FillAsync("<broken");
@@ -1713,12 +1747,16 @@ public sealed class PersistentMappingWorkflowTests
                 await Expect(page.GetByRole(AriaRole.Textbox, new() { Name = "Flow ID", Exact = true })).ToHaveValueAsync(flow.Id);
                 await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
                 await page.GetByRole(AriaRole.Button, new() { Name = "Edit field mappings for", Exact = false }).ClickAsync();
+                var views = page.GetByRole(AriaRole.Group, new() { Name = "Join mapping views" });
+                await views.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                var setup = page.GetByLabel("Join input setup");
+                await Expect(setup.GetByLabel("Left source", new() { Exact = true })).ToHaveValueAsync("left");
+                await Expect(setup.GetByLabel("Right source *", new() { Exact = true })).ToHaveValueAsync("right");
+                await Expect(setup.GetByLabel("Result cardinality", new() { Exact = true })).ToHaveValueAsync("FanOut");
+                await setup.GetByText("Join kind", new() { Exact = true }).ClickAsync();
+                await Expect(setup.GetByLabel("Join kind", new() { Exact = true })).ToBeFocusedAsync();
+                await views.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
                 var graphical = page.GetByLabel("Graphical join mapping view");
-                await Expect(graphical.GetByLabel("Left source", new() { Exact = true })).ToHaveValueAsync("left");
-                await Expect(graphical.GetByLabel("Right source *", new() { Exact = true })).ToHaveValueAsync("right");
-                await Expect(graphical.GetByLabel("Result cardinality", new() { Exact = true })).ToHaveValueAsync("FanOut");
-                await graphical.GetByText("Join kind", new() { Exact = true }).ClickAsync();
-                await Expect(graphical.GetByLabel("Join kind", new() { Exact = true })).ToBeFocusedAsync();
                 await Expect(graphical.GetByLabel("Mapping source kind").First).ToHaveValueAsync("Left");
                 await Expect(graphical.GetByLabel("Mapping condition").First).ToHaveValueAsync("Always");
                 await Expect(graphical.GetByRole(AriaRole.Button, new() { Name = "Remove join key" })).ToHaveCountAsync(2);
@@ -1731,13 +1769,13 @@ public sealed class PersistentMappingWorkflowTests
                 await Expect(target).ToHaveValueAsync("oldLeft");
                 await page.GetByRole(AriaRole.Button, new() { Name = "Redo", Exact = true }).ClickAsync();
                 await Expect(target).ToHaveValueAsync("leftLabel");
-                var views = page.GetByRole(AriaRole.Group, new() { Name = "Join mapping views" });
                 await target.FocusAsync();
                 await target.PressAsync("End");
                 await target.PressSequentiallyAsync("XYZ");
                 await views.GetByRole(AriaRole.Button, new() { Name = "Source", Exact = true }).ClickAsync();
-                await Expect(page.GetByLabel("Join mapping source", new() { Exact = true })).ToContainTextAsync("leftLabelXYZ");
+                await Expect(page.GetByLabel("Join field mappings JSON", new() { Exact = true })).ToHaveValueAsync(new System.Text.RegularExpressions.Regex("leftLabelXYZ"));
                 await views.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                await Expect(graphical).ToBeVisibleAsync();
                 await Expect(target).ToHaveValueAsync("leftLabelXYZ");
                 var sourcePath = graphical.GetByLabel("Mapping source path").First;
                 await sourcePath.FocusAsync();

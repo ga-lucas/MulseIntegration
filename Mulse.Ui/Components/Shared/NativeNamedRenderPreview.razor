@@ -1,0 +1,248 @@
+@using System.Text.Json
+@using Mulse.Ui.Models
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<details>
+    <summary>Preview this native named-message renderer with synthetic inputs</summary>
+    <p class="field-hint">Enter exactly one synthetic payload for each distinct named message in first-use order. Repeated renderer arguments reuse the same native message payload. This runs only the configured static renderer, not preceding control flow, deliveries, or persistent state. Config/secret references, dynamic dispatch and unsupported renderer bindings are rejected. Real renderer code runs in-process; this is not sandboxed and has no hard timeout.</p>
+    @for (var index = 0; index < _inputs.Count; index++)
+    {
+        var input = _inputs[index];
+        <fieldset @key="input">
+            <legend>Native message <code>@input.MessageName</code> (renderer argument(s) @ArgumentPositions(input.MessageName))</legend>
+            <label class="field-label">Synthetic payload name
+                <input class="mapping-input" aria-label="Named input payload name @(index + 1)" value="@input.Name" @oninput="e => Set(input, nameof(input.Name), e.Value?.ToString())" />
+            </label>
+            <label class="field-label">Content type
+                <input class="mapping-input" aria-label="Named input content type @(index + 1)" value="@input.ContentType" @oninput="e => Set(input, nameof(input.ContentType), e.Value?.ToString())" />
+            </label>
+            <label class="field-label">Synthetic content
+                <textarea class="mapping-input" aria-label="Named input content @(index + 1)" value="@input.Content" @oninput="e => Set(input, nameof(input.Content), e.Value?.ToString())"></textarea>
+            </label>
+            <label class="field-label">Metadata JSON object
+                <textarea class="mapping-input" aria-label="Named input metadata @(index + 1)" value="@input.MetadataJson" @oninput="e => Set(input, nameof(input.MetadataJson), e.Value?.ToString())"></textarea>
+            </label>
+        </fieldset>
+    }
+    <button type="button" class="secondary-button" disabled="@_running" @onclick="PreviewAsync">@(_running ? "Previewing..." : "Preview named-message mapping")</button>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_result is { } result)
+    {
+        <div role="status" aria-label="Native named-message preview result">
+            <p>Renderer: @RendererModule. Ordered inputs: @string.Join(", ", result.InputMessageNames). Named output: @result.OutputMessageName.</p>
+            <p>@result.ExecutionWarning</p>
+            <h4>Output payload: @result.Output.Name (@result.Output.ContentType)</h4>
+            <pre>@result.Output.Content</pre>
+            <p>Metadata: @JsonSerializer.Serialize(result.Output.Metadata)</p>
+        </div>
+    }
+</details>
+
+@code {
+    private sealed class Fixture
+    {
+        public string MessageName { get; set; } = "";
+        public string Name { get; set; } = "sample.xml";
+        public string ContentType { get; set; } = "application/xml";
+        public string Content { get; set; } = "";
+        public string MetadataJson { get; set; } = "{}";
+    }
+
+    [Parameter, EditorRequired] public string FlowJson { get; set; } = "";
+    [Parameter, EditorRequired] public string NodeId { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<string> InputMessages { get; set; } = [];
+    [Parameter] public Dictionary<string, string>? Owner { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+
+    private readonly List<Fixture> _inputs = [];
+    private string? _loadedFlow, _loadedNodeId, _error;
+    private Dictionary<string, string>? _loadedOwner;
+    private string[] _loadedInputNames = [];
+    private long _workspaceRevision;
+    private int _revision;
+    private bool _running, _disposed;
+    private long _operationSequence;
+    private CancellationTokenSource? _previewCancellation;
+    private NativeNamedRenderPreviewResponseViewModel? _result;
+    private static readonly JsonSerializerOptions MetadataJson = new(JsonSerializerDefaults.Web) { MaxDepth = 8 };
+    private string RendererModule
+    {
+        get
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(FlowJson);
+                return FindNode(document.RootElement, NodeId)?.GetProperty("module").GetString() ?? "unknown";
+            }
+            catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
+            {
+                return "unknown";
+            }
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        var workspaceRevision = CurrentWorkspaceRevision();
+        if (_loadedFlow == FlowJson && _loadedNodeId == NodeId && ReferenceEquals(_loadedOwner, Owner)
+            && _loadedInputNames.SequenceEqual(InputMessages, StringComparer.Ordinal) && _workspaceRevision == workspaceRevision) return;
+        CancelPreview();
+        _loadedFlow = FlowJson; _loadedNodeId = NodeId; _loadedOwner = Owner;
+        _loadedInputNames = InputMessages.ToArray();
+        _workspaceRevision = workspaceRevision;
+        _inputs.Clear();
+        var uniqueNames = InputMessages.Distinct(StringComparer.Ordinal).ToArray();
+        for (var index = 0; index < uniqueNames.Length; index++)
+            _inputs.Add(new() { MessageName = uniqueNames[index], Name = $"input-{index + 1}.xml" });
+        Invalidate();
+    }
+
+    private static JsonElement? FindNode(JsonElement root, string id)
+    {
+        if (!root.TryGetProperty("nodes", out var nodes) || nodes.ValueKind != JsonValueKind.Array) return null;
+        foreach (var node in nodes.EnumerateArray())
+        {
+            if (node.TryGetProperty("id", out var nodeId) && nodeId.GetString() == id) return node;
+            foreach (var key in new[] { "children", "otherwise" })
+                if (node.TryGetProperty(key, out var children) && FindNested(children, id) is { } found) return found;
+        }
+        return null;
+    }
+
+    private static JsonElement? FindNested(JsonElement nodes, string id)
+    {
+        if (nodes.ValueKind != JsonValueKind.Array) return null;
+        foreach (var node in nodes.EnumerateArray())
+        {
+            if (node.TryGetProperty("id", out var nodeId) && nodeId.GetString() == id) return node;
+            foreach (var key in new[] { "children", "otherwise" })
+                if (node.TryGetProperty(key, out var children) && FindNested(children, id) is { } found) return found;
+        }
+        return null;
+    }
+
+    private long CurrentWorkspaceRevision()
+    {
+        if (Workspace is null || ParentOwnerScope is null) return -1;
+        try { return Workspace.Get(ParentOwnerScope.Identity).Revision; }
+        catch (InvalidOperationException) { return -2; }
+    }
+
+    private string ArgumentPositions(string messageName)
+        => string.Join(", ", _loadedInputNames.Select((name, index) => (name, index)).Where(item => item.name == messageName).Select(item => item.index + 1));
+
+    private bool OwnerCurrent(string flowSnapshot, string nodeSnapshot, int revision)
+        => revision == _revision && FlowJson == flowSnapshot && NodeId == nodeSnapshot
+            && ReferenceEquals(Owner, _loadedOwner)
+            && (Owner is null || Owner.GetValueOrDefault("flowJson", "{\"version\":1,\"nodes\":[]}") == flowSnapshot)
+            && _loadedInputNames.SequenceEqual(InputMessages, StringComparer.Ordinal)
+            && CurrentWorkspaceRevision() == _workspaceRevision;
+
+    private void Set(Fixture fixture, string property, string? value)
+    {
+        if (!OwnerCurrent(_loadedFlow ?? "", _loadedNodeId ?? "", _revision))
+        {
+            CancelPreview();
+            _revision++;
+            _result = null;
+            _error = "The native map owner or source changed; reopen the preview before running it.";
+            return;
+        }
+        value ??= "";
+        if (property == nameof(fixture.Name)) fixture.Name = value;
+        else if (property == nameof(fixture.ContentType)) fixture.ContentType = value;
+        else if (property == nameof(fixture.Content)) fixture.Content = value;
+        else if (property == nameof(fixture.MetadataJson)) fixture.MetadataJson = value;
+        Invalidate();
+    }
+
+    private void Invalidate()
+    {
+        CancelPreview();
+        _revision++; _result = null; _error = null;
+    }
+
+    private void CancelPreview()
+    {
+        _operationSequence++;
+        var cancellation = _previewCancellation;
+        _previewCancellation = null;
+        _running = false;
+        if (cancellation is null) return;
+        cancellation.Cancel();
+        cancellation.Dispose();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        CancelPreview();
+    }
+
+    private async Task PreviewAsync()
+    {
+        _result = null; _error = null;
+        if (_inputs.Count != InputMessages.Distinct(StringComparer.Ordinal).Count() || InputMessages.Count is < 1 or > 32)
+        { _error = "The native input contract changed. Reopen this preview and enter one fixture per distinct message name."; return; }
+        if (_disposed) return;
+        if (!OwnerCurrent(_loadedFlow ?? "", _loadedNodeId ?? "", _revision))
+        {
+            CancelPreview();
+            _revision++;
+            _result = null;
+            _error = "The native map owner or source changed; reopen the preview before running it.";
+            return;
+        }
+
+        var flow = FlowJson; var nodeId = NodeId; var revision = _revision;
+        var workspaceRevision = _workspaceRevision;
+        CancelPreview();
+        var operation = new CancellationTokenSource();
+        var operationId = ++_operationSequence;
+        _previewCancellation = operation;
+        _running = true;
+        try
+        {
+            var inputs = _inputs.Select(fixture => new NativeNamedRenderPreviewPayloadViewModel(
+                fixture.MessageName, fixture.Name, fixture.Content, fixture.ContentType, ReadMetadata(fixture.MetadataJson))).ToArray();
+            var result = await ApiClient.PreviewNativeNamedRenderAsync(new(flow, nodeId, inputs), operation.Token);
+            if (operation.IsCancellationRequested || !IsCurrentOperation(operation, operationId)
+                || !OwnerCurrent(flow, nodeId, revision) || workspaceRevision != CurrentWorkspaceRevision()) return;
+            _result = result;
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested || _disposed) { }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or JsonException or HttpRequestException)
+        {
+            if (IsCurrentOperation(operation, operationId) && OwnerCurrent(flow, nodeId, revision)) _error = exception.Message;
+        }
+        finally
+        {
+            if (IsCurrentOperation(operation, operationId))
+            {
+                _previewCancellation = null;
+                _running = false;
+            }
+            operation.Dispose();
+        }
+    }
+
+    private bool IsCurrentOperation(CancellationTokenSource operation, long operationId)
+        => !_disposed && operationId == _operationSequence && ReferenceEquals(_previewCancellation, operation);
+
+    private static Dictionary<string, string> ReadMetadata(string json)
+    {
+        if (json.Length > 65_536) throw new ArgumentException("Input metadata JSON exceeds 65,536 characters.");
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Input metadata must be a JSON object of string values.");
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (property.Value.ValueKind != JsonValueKind.String || !metadata.TryAdd(property.Name, property.Value.GetString()!))
+                throw new ArgumentException("Input metadata keys must be unique and all values must be strings.");
+        }
+        return metadata;
+    }
+}

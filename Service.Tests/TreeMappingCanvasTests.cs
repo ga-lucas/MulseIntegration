@@ -125,6 +125,36 @@ public sealed class TreeMappingCanvasTests
     }
 
     [Fact]
+    public async Task Canvas_SearchIsOptionalAndActiveFiltersRemainVisibleAndResettable()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var field = new ParsedDataFieldViewModel { SourcePath = "/source/id", TargetPath = "/target/id" };
+            var original = JsonSerializer.Serialize(field);
+            var root = await renderer.MountAsync(new Dictionary<string, object?>
+            {
+                ["InputPaths"] = new[] { "/source/id", "/source/name" },
+                ["OutputPaths"] = new[] { "/target/id" }, ["Fields"] = new[] { field }
+            });
+            Assert.DoesNotContain("Clear search and show all paths", renderer.Text(root));
+            Assert.DoesNotContain("matching connections", renderer.Text(root));
+            await renderer.InputAsync(root, "Find source paths", "name");
+            await renderer.InputAsync(root, "Find connections", "not-found");
+            Assert.Contains("Search filters are active", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /source/name"));
+            Assert.False(renderer.HasElement(root, "Select source /source/id"));
+            Assert.False(renderer.HasElement(root, "Select connection to /target/id"));
+            await renderer.ClickButtonAsync(root, "Clear search and show all paths");
+            Assert.DoesNotContain("Clear search and show all paths", renderer.Text(root));
+            Assert.True(renderer.HasElement(root, "Select source /source/id"));
+            Assert.True(renderer.HasElement(root, "Select connection to /target/id"));
+            Assert.Equal(original, JsonSerializer.Serialize(field));
+        });
+    }
+
+    [Fact]
     public async Task Canvas_ShowsScopeAndBoundedTreesWithoutConcealingLimitations()
     {
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();

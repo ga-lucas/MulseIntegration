@@ -214,6 +214,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<NativeFlowTestResponseViewModel>(response, cancellationToken, "native test result").ConfigureAwait(false);
     }
 
+    public async Task<NativeNamedRenderPreviewResponseViewModel> PreviewNativeNamedRenderAsync(NativeNamedRenderPreviewRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/native/named-render-preview", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<NativeNamedRenderPreviewResponseViewModel>(response, cancellationToken, "native named-message renderer preview").ConfigureAwait(false);
+    }
+
     public async Task<NativeFlowCompareResponseViewModel> CompareNativeFlowAsync(NativeFlowCompareRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/native/compare", request, cancellationToken).ConfigureAwait(false);

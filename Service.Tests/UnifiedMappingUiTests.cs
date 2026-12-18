@@ -373,7 +373,7 @@ public sealed class UnifiedMappingUiTests
             { ["Module"] = "xslt-render", ["Settings"] = XmlMapWorkspaceTests.XsltSettings() }));
             var html = rendered.ToHtmlString();
             Assert.Contains("Unified XML map editor", html);
-            Assert.Contains("Inline XSLT stays authoritative and is never converted to native mapping JSON", html);
+            Assert.Contains("Inline XSLT remains authoritative and is not converted to native mapping JSON", html);
             Assert.Contains("XML map expected output", html);
             Assert.Contains("Load XML map synthetic input file", html);
             Assert.Contains("Load XML map expected output file", html);

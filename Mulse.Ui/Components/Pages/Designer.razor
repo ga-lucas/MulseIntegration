@@ -930,8 +930,7 @@
                         <button type="button" aria-pressed="@(_joinView == JoinMappingView.Source ? "true" : "false")" @onclick="() => _joinView = JoinMappingView.Source">Source</button>
                         <button type="button" aria-pressed="@(_joinView == JoinMappingView.Test ? "true" : "false")" @onclick="() => _joinView = JoinMappingView.Test">Test</button>
                     </div>
-                    <div hidden="@(_joinView != JoinMappingView.Graphical)" aria-label="Graphical join mapping view">
-
+                    <div hidden="@(_joinView != JoinMappingView.Protocol)" aria-label="Join input setup">
                     <h3>Join inputs</h3>
                     <label class="field-label" for="@($"join-left-{node.Id}")">Left source</label>
                     <select id="@($"join-left-{node.Id}")" class="selector" value="@leftValue" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, LeftSourceKey, args.Value?.ToString()))">
@@ -985,6 +984,8 @@
                         <HelpTooltip Label="Nested target">Where the array of mapped right rows is written on each left row, e.g. <code>order.lineItems</code>. Required for nested cardinality.</HelpTooltip>
                     }
 
+                    </div>
+                    <div hidden="@(_joinView != JoinMappingView.Graphical)" aria-label="Graphical join mapping view">
                     @if (joinEditor.Error is not null)
                     {
                         <p class="status-banner error" role="alert">@joinEditor.Error</p>
@@ -1136,16 +1137,11 @@
                     </fieldset>
                     </div>
                     <div hidden="@(_joinView != JoinMappingView.Source)" aria-label="Join mapping source view">
-                        <details open>
-                            <summary>Join mapping settings JSON</summary>
-                            <p class="field-hint">Join keys and field mappings are authoritative JSON arrays. Changes update the flow draft; save the flow to persist them. Invalid JSON is preserved for repair and disables graphical editing.</p>
-                            <label class="field-label">Join keys JSON<textarea class="mapping-input" aria-label="Join keys JSON" value="@node.Settings.GetValueOrDefault(JoinKeysKey, "[]")" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, JoinKeysKey, args.Value?.ToString()))"></textarea></label>
-                            <label class="field-label">Field mappings JSON<textarea class="mapping-input" aria-label="Join field mappings JSON" value="@node.Settings.GetValueOrDefault(MappingsKey, "[]")" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, MappingsKey, args.Value?.ToString()))"></textarea></label>
-                            @if (joinEditor.Error is not null) { <p class="status-banner error" role="alert">@joinEditor.Error</p> }
-                            @if (joinEditor.Notice is not null) { <p class="status-banner error" role="alert">@joinEditor.Notice</p> }
-                            <p class="field-hint">The current source settings, including source IDs and join mode:</p>
-                            <pre aria-label="Join mapping source">@JoinSourceJson(node)</pre>
-                        </details>
+                        <p class="field-label">Format: JSON (two separately stored arrays)</p>
+                        <label class="field-label">Join keys<textarea class="mapping-input" aria-label="Join keys JSON" value="@node.Settings.GetValueOrDefault(JoinKeysKey, "[]")" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, JoinKeysKey, args.Value?.ToString()))"></textarea></label>
+                        <label class="field-label">Field mappings<textarea class="mapping-input" aria-label="Join field mappings JSON" value="@node.Settings.GetValueOrDefault(MappingsKey, "[]")" @onchange="@(args => SetJoinSettingFromView(node, joinEditor, joinScope, joinSnapshot, MappingsKey, args.Value?.ToString()))"></textarea></label>
+                        @if (joinEditor.Error is not null) { <p class="status-banner error" role="alert">@joinEditor.Error</p> }
+                        @if (joinEditor.Notice is not null) { <p class="status-banner error" role="alert">@joinEditor.Notice</p> }
                     </div>
                     <div hidden="@(_joinView != JoinMappingView.Test && _joinView != JoinMappingView.Protocol)" aria-label="Join mapping fixtures and test">
                         <CascadingValue Value="_mappingWorkspace" IsFixed="true">

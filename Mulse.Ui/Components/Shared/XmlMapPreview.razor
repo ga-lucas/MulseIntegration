@@ -21,26 +21,37 @@
         <label class="field-label"><input type="checkbox" checked="@_useMultiInput" @onchange="SetMultiInput" /> Preview multiple XML inputs through ordered xml-parts-render → xml-mapping-render</label>
         <p class="field-hint">This uses only the configured input order and explicitly entered part names, root name and namespace. Input metadata is not merged: xml-parts-render emits a fresh aggregate payload, then the actual XML map receives that payload. It does not infer named-message order. Runtime execution is not process-isolated or subject to a hard timeout.</p>
     }
-    @if (_useMultiInput)
+    else if (Module == "render-pipeline")
     {
-        <label class="field-label">Aggregate root local name
-            <input class="mapping-input" aria-label="XML parts root name" value="@_partsRootName" @oninput="e => SetInput(ref _partsRootName, e)" />
-        </label>
-        <label class="field-label">Aggregate root namespace (optional)
-            <input class="mapping-input" aria-label="XML parts root namespace" value="@_partsRootNamespace" @oninput="e => SetInput(ref _partsRootNamespace, e)" />
-        </label>
-        <label class="field-label">Aggregate payload name
-            <input class="mapping-input" aria-label="XML parts output name" value="@_partsOutputName" @oninput="e => SetInput(ref _partsOutputName, e)" />
-        </label>
+        <label class="field-label"><input type="checkbox" checked="@_useMultiInput" @onchange="SetMultiInput" /> Use multiple ordered XML inputs for production preview</label>
+        <p class="field-hint">The current pipeline receives these inputs in the displayed order with generated payload names and empty metadata. An XML parts stage uses its own configured part names; no named-message bindings or upstream flow are inferred.</p>
+    }
+    @if (_useMultiInput && Module is "xml-mapping-render" or "render-pipeline")
+    {
+        @if (Module == "xml-mapping-render")
+        {
+            <label class="field-label">Aggregate root local name
+                <input class="mapping-input" aria-label="XML parts root name" value="@_partsRootName" @oninput="e => SetInput(ref _partsRootName, e)" />
+            </label>
+            <label class="field-label">Aggregate root namespace (optional)
+                <input class="mapping-input" aria-label="XML parts root namespace" value="@_partsRootNamespace" @oninput="e => SetInput(ref _partsRootNamespace, e)" />
+            </label>
+            <label class="field-label">Aggregate payload name
+                <input class="mapping-input" aria-label="XML parts output name" value="@_partsOutputName" @oninput="e => SetInput(ref _partsOutputName, e)" />
+            </label>
+        }
         <h4>Ordered XML input parts</h4>
         @for (var index = 0; index < _parts.Count; index++)
         {
             var part = _parts[index];
             <details open @key="part">
                 <summary>Input @(index + 1)</summary>
-                <label class="field-label">Configured part local name
-                    <input class="mapping-input" aria-label="XML input part name @(index + 1)" value="@part.PartName" @oninput="e => SetPartName(part, e)" />
-                </label>
+                @if (Module == "xml-mapping-render")
+                {
+                    <label class="field-label">Configured part local name
+                        <input class="mapping-input" aria-label="XML input part name @(index + 1)" value="@part.PartName" @oninput="e => SetPartName(part, e)" />
+                    </label>
+                }
                 <label class="field-label">Input XML (not saved)
                     <textarea class="sample-textarea" aria-label="XML input part @(index + 1)" value="@part.Content" @oninput="e => SetPartContent(part, e)"></textarea>
                 </label>
@@ -48,7 +59,7 @@
         }
         <button type="button" class="secondary-button" disabled="@(_busy || _parts.Count >= 32)" @onclick="AddPart">Add ordered XML input</button>
         <button type="button" class="secondary-button" disabled="@(_busy || _parts.Count <= 2)" @onclick="RemovePart">Remove last input</button>
-        <p class="field-hint">The visible input order is the pipeline order; every configured part local name corresponds to the input at the same position. Up to 32 inputs.</p>
+        <p class="field-hint">Inputs are sent in the displayed order, up to 32. @(Module == "render-pipeline" ? "The pipeline's own settings determine how each stage handles them." : "Each configured part local name corresponds to the input at the same position.")</p>
     }
     else
     {
@@ -63,6 +74,7 @@
     <label class="field-label">Expected output fixture (XML, HTML or text; optional, not saved)
         <textarea class="sample-textarea" aria-label="XML map expected output" value="@_expected" @oninput="SetExpectedInput"></textarea>
     </label>
+    @if (Module == "render-pipeline" && _useMultiInput) { <p class="field-hint">This fixture compares one output payload. Leave it empty for pipelines producing multiple outputs.</p> }
     <label class="field-label">Load expected output fixture file (up to 1,000,000 characters, not saved)
         <InputFile aria-label="Load XML map expected output file" accept=".xml,.txt" OnChange="e => ReadTextFileAsync(e, true)" disabled="@_busy" />
     </label>
@@ -77,13 +89,22 @@
             <textarea class="sample-textarea" aria-label="Preview-only XSLT copy" value="@_copy" @oninput="e => SetInput(ref _copy, e)"></textarea>
         </details>
     }
-    <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
+    <button type="button" class="secondary-button" disabled="@(_busy || Module == "render-pipeline" && _useMultiInput)" @onclick="PreviewAsync">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
+    @if (Module == "render-pipeline")
+    {
+        <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewRuntimePipelineAsync">@(_useMultiInput ? "Preview production pipeline with ordered inputs" : "Preview production pipeline with one input")</button>
+        <p class="warning-panel">Runs the actual allowed renderers in the service process with synthetic XML and empty input metadata. This is not sandboxed and has no hard timeout; use trusted mappings and non-sensitive data. Unsupported stages, paths and references are rejected.</p>
+    }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (_runtimePreview is { } runtimePreview)
     {
         <div role="status">
             <p>Execution mode: @runtimePreview.ExecutionMode (synthetic) / backend: @runtimePreview.Backend</p>
             <p>Input payloads: @runtimePreview.Diagnostics.InputCount / outputs: @runtimePreview.Diagnostics.OutputCount</p>
+            @if (runtimePreview.Diagnostics.Calls is { Count: > 0 } calls)
+            {
+                <ol aria-label="Production renderer calls">@foreach (var call in calls) { <li>@call.Module: @call.InputCount input payload(s)</li> }</ol>
+            }
             @if (runtimePreview.MatchesExpected is { } matches) { <p>@(matches ? "Expected output matches using the backend-aware comparison." : "Expected output does not match or has an invalid format.")</p> }
             @if (runtimePreview.ComparisonDiagnostics is { } comparison)
             {
@@ -272,7 +293,8 @@
     private void PublishArtifacts(MappingOwnerIdentity? identity, string? module = null)
     {
         if (MappingWorkspace is null || identity is null) return;
-        var retained = MappingWorkspace.GetArtifacts(identity.Value).Where(item => !item.Id.StartsWith("preview-", StringComparison.Ordinal)).ToList();
+        var retained = MappingWorkspace.GetArtifacts(identity.Value).Where(item => !item.Id.StartsWith("preview-", StringComparison.Ordinal)
+            || (!_useMultiInput && item.Id.StartsWith("preview-part-", StringComparison.Ordinal))).ToList();
         var mediaType = (module ?? Module).Contains("xml", StringComparison.OrdinalIgnoreCase) || (module ?? Module).Contains("xslt", StringComparison.OrdinalIgnoreCase)
             ? "application/xml" : "application/json";
         if (_sample.Length > 0) retained.Add(new("preview-input", MappingArtifactKind.InputFixture, MappingArtifactEnd.Source,
@@ -319,7 +341,7 @@
             _error = $"Each synthetic fixture cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters.";
             return false;
         }
-        var existingLength = _sample.Length + _expected.Length + (_useMultiInput ? _parts.Sum(part => part.Content.Length) : 0);
+        var existingLength = _sample.Length + _expected.Length + _parts.Sum(part => part.Content.Length);
         var replacedLength = expected ? _expected.Length : _sample.Length;
         if (existingLength - replacedLength + value.Length > MappingWorkspaceSession.MaxArtifactCharactersPerOwner)
         {
@@ -380,7 +402,9 @@
         _preview = null; _runtimePreview = null; _error = null; _busy = false; _revision++;
         PersistWorkspaceDraft();
     }
-    private async Task PreviewAsync()
+    private Task PreviewAsync() => PreviewCoreAsync(false);
+    private Task PreviewRuntimePipelineAsync() => PreviewCoreAsync(true);
+    private async Task PreviewCoreAsync(bool runtimePipeline)
     {
         Invalidate();
         var revision = _revision;
@@ -393,7 +417,19 @@
         try
         {
             var settings = new Dictionary<string, string>(Settings, StringComparer.OrdinalIgnoreCase);
-            if (_useMultiInput && Module == "xml-mapping-render")
+            if (runtimePipeline)
+            {
+                if (Module != "render-pipeline") throw new InvalidOperationException("Production pipeline preview requires a renderer pipeline.");
+                var inputs = _useMultiInput
+                    ? _parts.Select((part, index) => new MappingRuntimePreviewPayloadViewModel($"input-{index + 1}.xml", part.Content, "application/xml", new(StringComparer.OrdinalIgnoreCase))).ToArray()
+                    : [new MappingRuntimePreviewPayloadViewModel("sample.xml", _sample, "application/xml", new(StringComparer.OrdinalIgnoreCase))];
+                var expected = string.IsNullOrWhiteSpace(_expected) ? null : new[] { _expected };
+                var result = await ApiClient.PreviewMappingRuntimeAsync(
+                    new(1, "render-pipeline", "Synthetic", settings, inputs, expected), _lifetime.Token);
+                if (IsCurrent(revision, owner, module, ticket, snapshot) && snapshot == WorkspaceSnapshot)
+                { _runtimePreview = result; PersistWorkspaceDraft(recordMutation: false); }
+            }
+            else if (_useMultiInput && Module == "xml-mapping-render")
             {
                 var partsSettings = new Dictionary<string, string>
                 {

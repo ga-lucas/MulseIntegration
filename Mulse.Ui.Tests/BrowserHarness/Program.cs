@@ -68,6 +68,7 @@ public static class BrowserHarnessHost
         });
         app.UseAntiforgery();
         app.MapDesignerEndpoints();
+        app.MapNativeNamedRenderPreviewEndpoints();
         if (databasePath is not null)
         {
             app.MapModuleEndpoints();

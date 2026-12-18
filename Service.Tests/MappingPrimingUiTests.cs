@@ -245,6 +245,39 @@ public sealed class MappingPrimingUiTests
     }
 
     [Fact]
+    public void PipelineMultiInputWorkspace_RestoresOrderedFixturesForTheirOwner()
+    {
+        var session = new MappingWorkspaceSession();
+        session.BeginDraft("pipeline fixtures");
+        using var preview = new XmlMapPreview();
+        Property(preview, "MappingWorkspace").SetValue(preview, session);
+        Property(preview, "ParentOwnerScope").SetValue(preview, session.Root);
+        Property(preview, "Module").SetValue(preview, "render-pipeline");
+        var first = new Dictionary<string, string> { ["stagesJson"] = "[]" };
+        var second = new Dictionary<string, string> { ["stagesJson"] = "[]" };
+        Property(preview, "Settings").SetValue(preview, first);
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = true });
+        var parts = (System.Collections.IList)Field(preview, "_parts").GetValue(preview)!;
+        Invoke(preview, "SetPartContent", parts[0]!, new ChangeEventArgs { Value = "<First/>" });
+        Invoke(preview, "SetPartContent", parts[1]!, new ChangeEventArgs { Value = "<Second/>" });
+        var firstScope = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        Assert.Equal(new[] { "<First/>", "<Second/>" }, session.GetArtifacts(firstScope.Identity).Select(item => item.Text));
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = false });
+        Property(preview, "Settings").SetValue(preview, second);
+        Invoke(preview, "OnParametersSet");
+        Assert.False((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        var secondScope = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
+        Assert.Empty(session.GetArtifacts(secondScope.Identity));
+        Property(preview, "Settings").SetValue(preview, first);
+        Invoke(preview, "OnParametersSet");
+        Assert.False((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = true });
+        Assert.Equal("<First/>", Property(parts[0]!, "Content").GetValue(parts[0]));
+        Assert.Equal("<Second/>", Property(parts[1]!, "Content").GetValue(parts[1]));
+    }
+
+    [Fact]
     public async Task JoinPreviewUsesConfiguredRuntimeAndTransientLeftRightFixtures()
     {
         var handler = new PrimingHandler();
@@ -413,6 +446,110 @@ public sealed class MappingPrimingUiTests
         Assert.Equal("{\"version\":1}", stages[1].GetProperty("settings").GetProperty("mappingJson").GetString());
         Assert.NotNull(Field(preview, "_runtimePreview").GetValue(preview));
         Assert.Null(Field(preview, "_error").GetValue(preview));
+    }
+
+    [Fact]
+    public async Task PipelineRuntimePreview_UsesExactSettingsAndTransientFixture()
+    {
+        var handler = new PrimingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new XmlMapPreview();
+        var settings = new Dictionary<string, string> { ["stagesJson"] = "[{\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"original\"}}]", ["sibling"] = "keep" };
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        Property(preview, "Module").SetValue(preview, "render-pipeline");
+        Property(preview, "Settings").SetValue(preview, settings);
+        Field(preview, "_sample").SetValue(preview, "<Input/>");
+        Field(preview, "_expected").SetValue(preview, "<Output/>");
+
+        await ((Task)Invoke(preview, "PreviewRuntimePipelineAsync")!).WaitAsync(TestContext.Current.CancellationToken);
+
+        var request = Assert.IsType<MappingRuntimePreviewRequestViewModel>(handler.RuntimeRequest);
+        Assert.Equal("render-pipeline", request.Backend);
+        Assert.Equal(settings, request.Settings);
+        var input = Assert.Single(request.Inputs);
+        Assert.Equal("sample.xml", input.Name);
+        Assert.Equal("application/xml", input.ContentType);
+        Assert.Equal("<Input/>", input.Content);
+        Assert.Empty(input.Metadata);
+        Assert.Equal("<Output/>", Assert.Single(request.ExpectedOutputs!));
+        Assert.NotNull(Field(preview, "_runtimePreview").GetValue(preview));
+        Assert.Equal("keep", settings["sibling"]);
+    }
+
+    [Fact]
+    public async Task PipelineRuntimePreview_SubmitsOrderedInputsWithoutRewritingStageSettings()
+    {
+        var handler = new PrimingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new XmlMapPreview();
+        var settings = new Dictionary<string, string> { ["stagesJson"] = "[{\"module\":\"xml-parts-render\",\"settings\":{\"partNames\":\"First,Second\"}}]", ["sibling"] = "keep" };
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        Property(preview, "Module").SetValue(preview, "render-pipeline");
+        Property(preview, "Settings").SetValue(preview, settings);
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = true });
+        var parts = (System.Collections.IList)Field(preview, "_parts").GetValue(preview)!;
+        Invoke(preview, "SetPartContent", parts[0]!, new ChangeEventArgs { Value = "<First/>" });
+        Invoke(preview, "SetPartContent", parts[1]!, new ChangeEventArgs { Value = "<Second/>" });
+        await ((Task)Invoke(preview, "PreviewRuntimePipelineAsync")!).WaitAsync(TestContext.Current.CancellationToken);
+        var request = Assert.IsType<MappingRuntimePreviewRequestViewModel>(handler.RuntimeRequest);
+        Assert.Equal(settings, request.Settings);
+        Assert.Equal(new[] { "input-1.xml", "input-2.xml" }, request.Inputs.Select(input => input.Name));
+        Assert.Equal(new[] { "<First/>", "<Second/>" }, request.Inputs.Select(input => input.Content));
+        Assert.All(request.Inputs, input => { Assert.Empty(input.Metadata); Assert.Equal("application/xml", input.ContentType); });
+        Assert.NotNull(Field(preview, "_runtimePreview").GetValue(preview));
+        Invoke(preview, "SetPartContent", parts[0]!, new ChangeEventArgs { Value = "<Changed/>" });
+        Assert.Null(Field(preview, "_runtimePreview").GetValue(preview));
+        Assert.Equal("keep", settings["sibling"]);
+        Property(preview, "Settings").SetValue(preview, new Dictionary<string, string>(settings));
+        Invoke(preview, "OnParametersSet");
+        Assert.False((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        Property(preview, "Settings").SetValue(preview, settings);
+        Invoke(preview, "OnParametersSet");
+        Assert.True((bool)Field(preview, "_useMultiInput").GetValue(preview)!);
+        Assert.Equal("<Changed/>", Property(parts[0]!, "Content").GetValue(parts[0]));
+        Assert.Equal("<Second/>", Property(parts[1]!, "Content").GetValue(parts[1]));
+    }
+
+    [Fact]
+    public async Task PipelineRuntimePreview_DiscardsResponseAfterInputEdit()
+    {
+        var handler = new PrimingHandler { PauseRuntime = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new XmlMapPreview();
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        Property(preview, "Module").SetValue(preview, "render-pipeline");
+        Property(preview, "Settings").SetValue(preview, new Dictionary<string, string> { ["stagesJson"] = "[]" });
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = true });
+        var parts = (System.Collections.IList)Field(preview, "_parts").GetValue(preview)!;
+        var pending = (Task)Invoke(preview, "PreviewRuntimePipelineAsync")!;
+        await handler.RuntimeEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Invoke(preview, "SetPartContent", parts[0]!, new ChangeEventArgs { Value = "<Edited/>" });
+        handler.PauseRuntime.SetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(preview, "_runtimePreview").GetValue(preview));
+    }
+
+    [Fact]
+    public async Task PipelineRuntimePreview_DiscardsResponseAfterOwnerChange()
+    {
+        var handler = new PrimingHandler { PauseRuntime = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var preview = new XmlMapPreview();
+        Property(preview, "ApiClient").SetValue(preview, new MulseApiClient(http));
+        Property(preview, "Module").SetValue(preview, "render-pipeline");
+        Property(preview, "Settings").SetValue(preview, new Dictionary<string, string> { ["stagesJson"] = "[]" });
+        Invoke(preview, "OnParametersSet");
+        Field(preview, "_sample").SetValue(preview, "<First/>");
+        var pending = (Task)Invoke(preview, "PreviewRuntimePipelineAsync")!;
+        await handler.RuntimeEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Property(preview, "Settings").SetValue(preview, new Dictionary<string, string> { ["stagesJson"] = "[]" });
+        Invoke(preview, "OnParametersSet");
+        handler.PauseRuntime.SetResult();
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(preview, "_runtimePreview").GetValue(preview));
+        Assert.Equal("", Field(preview, "_sample").GetValue(preview));
     }
 
     [Fact]

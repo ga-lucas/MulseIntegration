@@ -75,6 +75,7 @@ app.MapModuleEndpoints();
 app.MapFlowEndpoints();
 app.MapWorkspaceEndpoints();
 app.MapDesignerEndpoints();
+app.MapNativeNamedRenderPreviewEndpoints();
 app.MapComparisonScenarioEndpoints();
 app.MapBizTalkMigrationEndpoints();
 app.MapConfigValueEndpoints();

@@ -142,6 +142,34 @@ public sealed class XmlMapWorkspaceTests
     }
 
     [Fact]
+    public void NativeXmlPreview_EnforcesOutputLimitDuringGenerationWithoutChangingProductionLimit()
+    {
+        const string map = """{"version":1,"targetRoot":"Result","fields":[{"sourcePath":"/Input","targetPath":"Value"}]}""";
+        var settings = new Dictionary<string, string> { ["mappingJson"] = map };
+        var engine = new XmlMappingEngine(map);
+        var overhead = engine.Transform("<Input>a</Input>", TestContext.Current.CancellationToken).Length - 1;
+        var exact = "<Input>" + new string('a', 1_000_000 - overhead) + "</Input>";
+        var tooLarge = "<Input>" + new string('a', 1_000_001 - overhead) + "</Input>";
+        var preview = XmlMapWorkspacePreview.Evaluate(new("xml-mapping-render", settings, exact), TestContext.Current.CancellationToken);
+        Assert.Equal(1_000_000, preview.OutputXml.Length);
+        Assert.Equal(engine.Transform(exact, TestContext.Current.CancellationToken), preview.OutputXml);
+        Assert.Equal(1_000_001, engine.Transform(tooLarge, TestContext.Current.CancellationToken).Length);
+        var error = Assert.Throws<ArgumentException>(() => XmlMapWorkspacePreview.Evaluate(new("xml-mapping-render", settings, tooLarge), TestContext.Current.CancellationToken));
+        Assert.Contains("output exceeds 1,000,000 characters", error.Message);
+        var stages = JsonSerializer.Serialize(new[] { new RenderPipelineStage("xml-mapping-render", settings) }, Options);
+        var pipeline = new Dictionary<string, string> { ["stagesJson"] = stages };
+        var choices = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "map", Module = "render-pipeline", Settings = pipeline } }, Options);
+        var dispatch = new Dictionary<string, string> { ["metadataKey"] = "map", ["casesJson"] = choices };
+        var nested = XmlMapWorkspacePreview.Evaluate(new("render-dispatch", dispatch, exact, SelectionValue: "map"), TestContext.Current.CancellationToken);
+        Assert.Equal(preview.OutputXml, nested.OutputXml);
+        var nestedError = Assert.Throws<ArgumentException>(() => XmlMapWorkspacePreview.Evaluate(new("render-dispatch", dispatch, tooLarge, SelectionValue: "map"), TestContext.Current.CancellationToken));
+        Assert.Contains("Pipeline stage 1", nestedError.Message);
+        Assert.Contains("output exceeds 1,000,000 characters", nestedError.Message);
+        Assert.Equal(map, settings["mappingJson"]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => engine.Transform("<Input/>", 0, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public void OutputAndInputAreBounded_AndCancellationIsObserved()
     {
         var text = Stylesheet.Replace("<xsl:value-of select=\"concat($prefix, /Input/Value)\"/>", "<xsl:value-of select='/Input/Value'/><xsl:value-of select='/Input/Value'/>", StringComparison.Ordinal);

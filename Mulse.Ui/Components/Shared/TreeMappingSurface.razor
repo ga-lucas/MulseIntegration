@@ -22,14 +22,26 @@
     var hiddenEndpoints = pageConnections.Any(item => item.connection.SourcePaths.Any(path => !sourceRows.ContainsKey(path)) || (item.connection.TargetPath.Length > 0 && !targetRows.ContainsKey(item.connection.TargetPath)));
     var activeConnection = _revealedConnection is { } activeIndex && activeIndex >= 0 && activeIndex < Connections.Count ? Connections[activeIndex] : null;
     var height = Math.Max(130, Math.Max(Math.Max(sources.Count, targets.Count) * RowHeight, pageConnections.Length * CardHeight) + 52);
+    var hasSearch = !string.IsNullOrWhiteSpace(_sourceSearch) || !string.IsNullOrWhiteSpace(_targetSearch) || !string.IsNullOrWhiteSpace(_connectionSearch);
 }
-<div class="tree-navigation" role="group" aria-label="Tree navigation">
-    <label>Find source paths <input type="search" class="mapping-input" aria-label="Find source paths" value="@_sourceSearch" @oninput="e => SetSearch(true, e.Value?.ToString() ?? string.Empty)" /></label>
-    <label>Find target paths <input type="search" class="mapping-input" aria-label="Find target paths" value="@_targetSearch" @oninput="e => SetSearch(false, e.Value?.ToString() ?? string.Empty)" /></label>
-    <label>Find connections <input type="search" class="mapping-input" aria-label="Find connections" value="@_connectionSearch" @oninput="SetConnectionSearch" /></label>
-    <button type="button" class="secondary-button" @onclick="ShowAllPaths">Show all paths</button>
-</div>
-<p role="status">Showing @pageConnections.Length of @matchingConnections.Length matching connections (@Connections.Count total); at most 128 cards per page.</p>
+<details aria-label="Find paths and connections">
+    <summary>Find paths and connections</summary>
+    <p class="field-hint">Search includes matching ancestors, even inside collapsed branches. Navigation does not edit the map.</p>
+    <div class="tree-navigation" role="group" aria-label="Tree navigation">
+        <label>Find source paths <input type="search" class="mapping-input" aria-label="Find source paths" value="@_sourceSearch" @oninput="e => SetSearch(true, e.Value?.ToString() ?? string.Empty)" /></label>
+        <label>Find target paths <input type="search" class="mapping-input" aria-label="Find target paths" value="@_targetSearch" @oninput="e => SetSearch(false, e.Value?.ToString() ?? string.Empty)" /></label>
+        <label>Find connections <input type="search" class="mapping-input" aria-label="Find connections" value="@_connectionSearch" @oninput="SetConnectionSearch" /></label>
+        <button type="button" class="secondary-button" @onclick="ShowAllPaths">Show all paths</button>
+    </div>
+</details>
+@if (hasSearch)
+{
+    <p role="status">Search filters are active. <button type="button" class="secondary-button" @onclick="ClearSearchAndShowAllPaths">Clear search and show all paths</button></p>
+}
+@if (connectionPageCount > 1 || hasSearch)
+{
+    <p role="status">Showing @pageConnections.Length of @matchingConnections.Length matching connections (@Connections.Count total); at most 128 cards per page.</p>
+}
 @if (connectionPageCount > 1)
 {
     <div class="tree-pages" role="group" aria-label="Connection pages">
@@ -55,7 +67,10 @@
         }
     </div>
 }
-<p class="field-hint" role="status">Showing @sources.Count of @visibleSources.Count visible source paths and @targets.Count of @visibleTargets.Count visible target paths. Search covers all paths and includes matching ancestors, even inside collapsed branches. Navigation does not edit the map.</p>
+@if (hasSearch || sourcePage.Count > 1 || targetPage.Count > 1)
+{
+    <p class="field-hint" role="status">Showing @sources.Count of @visibleSources.Count visible source paths and @targets.Count of @visibleTargets.Count visible target paths.</p>
+}
 @if (sourcePage.Count > 1 || targetPage.Count > 1)
 {
     <p role="status">The canvas shows at most 1,024 paths per tree per page. Ancestors and connection endpoints may appear on different pages; use the page controls or narrow the search.</p>
@@ -284,6 +299,12 @@
         _sourcePage = _targetPage = 0;
         _collapsedSource.Clear();
         _collapsedTarget.Clear();
+    }
+    private void ClearSearchAndShowAllPaths()
+    {
+        ShowAllPaths();
+        _connectionSearch = "";
+        _connectionPage = 0;
     }
     private Task RevealConnectionAsync(int index)
     {

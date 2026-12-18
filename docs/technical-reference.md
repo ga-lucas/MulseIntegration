@@ -479,6 +479,8 @@ or BizTalk golden-output equivalence. Helpers, response/transaction semantics an
 
 ### Durable native ODX programs
 
+This is an existing ODX-specific compatibility runtime, not the target representation for imported BizTalk flows. The intended importer translates supported ODX behavior into native control flow; untranslated behavior remains blocked. Existing ODX-based definitions and persisted instances still depend on this runtime, and no automatic conversion or checkpoint migration is provided.
+
 Add **Durable ODX program** (`odx-program-augment`) to a native flow for the supported persisted source subset.
 Configure private source-model JSON, initialized typed facts, stable source message IDs, instance/correlation
 metadata, incoming logical port, explicit timer bindings, visual allowlisted map choices, output message and
@@ -1304,7 +1306,13 @@ rather than truncating output. Raw binary sample uploads are limited to 10 MiB. 
 schemas rather than silently truncating them; use a smaller sample or manual paths. Preview and execution use
 the same mapping engine.
 API clients can POST `/api/flow-designer/parsed-mapping/inspect` and
-`/api/flow-designer/parsed-mapping/preview` without executing a flow.
+`/api/flow-designer/parsed-mapping/preview` without executing a flow. These endpoints limit aggregate request
+text and settings to 1,000,000 characters, independently of the 10 MiB binary sample limit. Parser and upstream
+stage outputs are limited to 128 payloads, 1,000,000 aggregate content bytes plus name/metadata characters,
+and 1,024 metadata entries per payload; normalized sample output has its own 1,000,000-character limit.
+Invalid expected JSON is rejected before transforms run, cancellation is checked after plugin calls, and plugin
+failures return a generic error without the plugin's message. Request deserialization and plugin allocations
+and side effects can occur before these checks. Plugins run as trusted code, not in a sandbox or hard timeout.
 
 ### Unified XML mapping and map selection
 
@@ -1388,6 +1396,25 @@ not a fresh budget per stage. Stage input/output is capped at 1,000,000 characte
 output/stylesheet evidence at 4,000,000 characters total. These preview-only limits do not alter runtime
 pipelines. Empty optional outbound chains are not previewed; add a map to test content transformation.
 
+The separate production pipeline preview invokes the allowed production renderers on one synthetic
+`sample.xml` payload, or an explicitly ordered batch of 2-32 XML fixtures with generated payload names
+and empty input metadata. The configured pipeline is unchanged: an XML-parts stage uses its own part
+names by position. The view shows ordered renderer calls, output names, content types and metadata;
+the optional expected fixture compares one output. This uses runtime-preview budgets rather than the
+workspace's instrumented XSLT; it runs in the service process and is neither a sandbox nor a hard timeout.
+Unsupported stages, paths and references are rejected before invocation. It does not execute the
+surrounding flow, fetch or delivery.
+
+A durable native named Render statement also offers an isolated synthetic preview. Supply one payload,
+content type and metadata object for each distinct named input in first-use order; repeated arguments
+reuse that payload. It uses the statement's static inline XML map, inline XSLT or allowed renderer
+pipeline, preserves input order and returns the single named output's actual name, content type and
+metadata. Dynamic bindings, config/secret references and unsupported renderers are rejected. The
+endpoint limits request, fixture and final output sizes and uses a 15-second cooperative deadline;
+it does not separately bound intermediate pipeline stages, and renderer allocation may occur before
+output checks. It is not sandboxed or hard-time-limited, and does not execute preceding flow statements,
+persistent state or destinations. It is not a whole-flow or production-equivalence test.
+
 The isolated custom-XSLT preview uses XSLT 1.0 with scripts/document resolution disabled and no
 resolver. It supports named and recursive templates, `apply-templates` with modes, template
 parameters/default bodies, identity transforms, built-in templates, sorting, keys/grouping, numbering
@@ -1401,9 +1428,10 @@ These are cooperative limits, not a process sandbox or hard timeout: an individu
 or compilation can run between checks. XML input/stylesheet/expected-output nesting is limited to
 128 elements to bound built-in template traversal. Includes/imports, `apply-imports`, scripts,
 `document()` and DTDs remain blocked. XSLT 2.0/3.0 and arbitrary XSLT-to-visual conversion are not
-supported by this preview. Custom-XSLT output
-and synthetic/expected XML are limited to 1,000,000 characters each. Visual maps retain their runtime
-engine limits (the common expected-XML comparison uses the 128-element nesting limit). Workspace
+supported by this preview. Custom-XSLT and visual-map output and synthetic/expected XML are limited to
+1,000,000 characters each. Visual-map output is bounded while it is written, whether tested directly or
+inside a choice or pipeline; the production engine retains its separate 4,000,000-character default.
+The common expected-XML comparison uses the 128-element nesting limit. Workspace
 comparison uses the shared backend-aware rules described below. Samples/results are not saved and are
 cleared after map/sample/selection edits;
 stale asynchronous responses cannot overwrite a newer map's results. Matching output is synthetic

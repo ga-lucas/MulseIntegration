@@ -246,7 +246,7 @@
         <label class="field-label" for="@_sourceInputId">Format: JSON</label>
         <p class="field-hint">Changes require review. Download contains the applied draft, not unapplied text.</p>
         <textarea id="@_sourceInputId" class="sample-textarea" aria-label="XML mapping definition JSON" value='@InputText(_rawInputOwner, "json", Value)' @oninput='e => UpdateInput(_rawInputOwner, "json", "XML mapping definition JSON", e.Value?.ToString())' @onchange='e => RequestRawChange(e.Value?.ToString() ?? string.Empty)'></textarea>
-        <MappingSourceDownload Source="Value" Owner="@(Owner ?? this)" Disabled='@(InputText(_rawInputOwner, "json", Value) != Value)' />
+        <MappingSourceDownload Source="@Value" Owner="@(Owner ?? this)" Disabled='@(InputText(_rawInputOwner, "json", Value) != Value)' />
     </div>
     @if (ShowPreview)
     {

@@ -48,15 +48,20 @@ public sealed partial class XmlMappingEngine
     }
 
     public string Transform(string xml, CancellationToken cancellationToken = default)
+        => Transform(xml, 4_000_000, cancellationToken);
+
+    public string Transform(string xml, int maxOutputCharacters, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (maxOutputCharacters is < 1 or > 4_000_000)
+            throw new ArgumentOutOfRangeException(nameof(maxOutputCharacters), "The output limit must be between 1 and 4,000,000 characters.");
         if (string.IsNullOrWhiteSpace(xml) || xml.Length > MaxSampleCharacters)
             throw new ArgumentException("XML input is required and must not exceed 1,000,000 characters.");
         try
         {
             if (_sourceSchemas is not null) XmlMappingSchemas.Validate(xml, _sourceSchemas, "Source", cancellationToken);
             using var reader = XmlReader.Create(new StringReader(xml), ReaderSettings());
-            using var output = new BoundedWriter(cancellationToken);
+            using var output = new BoundedWriter(maxOutputCharacters, cancellationToken);
             var arguments = new XsltArgumentList();
             arguments.AddExtensionObject(XmlMappingFunctions.Namespace, new XmlMappingFunctions(_timeProvider));
             using (var writer = XmlWriter.Create(output, _transform.OutputSettings))
@@ -597,13 +602,13 @@ public sealed partial class XmlMappingEngine
         public string? RecordConditionScope { get; set; }
     }
 
-    private sealed class BoundedWriter(CancellationToken cancellationToken) : StringWriter(CultureInfo.InvariantCulture)
+    private sealed class BoundedWriter(int limit, CancellationToken cancellationToken) : StringWriter(CultureInfo.InvariantCulture)
     {
         private void Check(int count)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (GetStringBuilder().Length + count > 4_000_000)
-                throw new ArgumentException("XML mapping output exceeds 4,000,000 characters.");
+            if (GetStringBuilder().Length + (long)count > limit)
+                throw new ArgumentException($"XML mapping output exceeds {limit.ToString("N0", CultureInfo.InvariantCulture)} characters.");
         }
         public override void Write(char value) { Check(1); base.Write(value); }
         public override void Write(string? value) { Check(value?.Length ?? 0); base.Write(value); }

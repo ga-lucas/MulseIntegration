@@ -9,6 +9,12 @@ BizTalk project -> analyzed artifacts -> canonical Mulse model
 				-> Flow Designer + Mapping Designer -> native Mulse workflow
 ```
 
+### ODX boundary and existing compatibility
+
+ODX is a BizTalk source artifact used by the importer to understand orchestration behavior. The intended imported result is editable native Mulse control flow and mappings; running that result must not require the ODX program model or ODX-specific interpreter. Unsupported or unproven constructs remain visible blockers until translated and verified, not silently omitted or routed through ODX execution to claim a complete import.
+
+The repository currently also contains the separate `odx-program-augment` interpreter and its editors, including persisted checkpoints. They are existing supported compatibility paths and can also be configured directly; their presence does not define the migration destination. Do not remove or rewrite existing definitions or pending checkpoints until an explicit, verified migration or reconciliation path exists. Existing import and readiness gates remain in force; this architectural direction does not make current translation complete or approve imported execution.
+
 Latest verification: 2,473 service tests (the 29 empty leftover files were removed; no tests lost)
 
 ### Guiding principles (general BizTalk compatibility)
@@ -785,6 +791,8 @@ if keys were used) and BizTalk FILE `CopyMode` (0 append -> unsupported, 1 creat
   runtime gaps are recorded in the Billing guide; no imported execution gate is relaxed.
 
 ## Persisted native ODX increment
+
+This historical increment describes the existing ODX-specific compatibility interpreter, not the intended output of native BizTalk translation. It remains relevant for flows and checkpoints that already use it; it does not mean a translated native flow requires ODX at runtime.
 
 - A single-host persisted interpreter retains nested program position, facts/messages/replies, source receipts,
   catches and exact correlated receive/listen choices. UTC deadlines are pinned once; idle continuation uses

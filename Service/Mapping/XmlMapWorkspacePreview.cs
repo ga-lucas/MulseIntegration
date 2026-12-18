@@ -125,7 +125,7 @@ public static class XmlMapWorkspacePreview
         if (string.Equals(module, "xml-mapping-render", StringComparison.OrdinalIgnoreCase))
         {
             var engine = new XmlMappingEngine(settings.GetValueOrDefault("mappingJson", ""));
-            var output = engine.Transform(sample, cancellationToken);
+            var output = engine.Transform(sample, Limit, cancellationToken);
             budget.ThrowIfStopped();
             return (output, engine.Xslt, "XML");
         }
