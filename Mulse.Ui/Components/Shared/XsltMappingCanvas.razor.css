@@ -5,7 +5,7 @@
 .canvas-toolbar input { box-sizing: border-box; max-width: 100%; }
 .canvas-toolbar p { flex-basis: 100%; margin: 0; font-size: .85rem; }
 .canvas-toolbar button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-soft-ink); }
-.canvas-workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); gap: .75rem; align-items: start; }
+.canvas-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: start; }
 .canvas-scroll { max-height: 65vh; min-height: 20rem; overflow: auto; border: 1px solid var(--border-subtle); border-radius: .5rem; background: var(--surface-preview); }
 .canvas-size { position: relative; }
 .xslt-canvas { position: absolute; transform-origin: top left; background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px); background-size: 16px 16px; }
@@ -26,7 +26,7 @@
 .value-node.selected, .output-node.selected { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
 .node-kind { font-size: .75rem; }
 .node-value { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: monospace; }
-.node-properties { position: sticky; top: .5rem; border: 1px solid var(--border-subtle); border-radius: .5rem; padding: .75rem; min-width: 0; max-height: 65vh; overflow: auto; overflow-wrap: anywhere; }
+.node-properties { border: 1px solid var(--border-subtle); border-radius: .5rem; padding: .75rem; min-width: 0; overflow-wrap: anywhere; }
 .node-properties h5 { margin-top: 0; font-size: 1rem; }
 .node-properties ul { padding-left: 1.25rem; }
 .node-properties li { margin: .35rem 0; }
@@ -35,5 +35,4 @@
 .node-properties .field-label { margin-top: .75rem; }
 .node-properties code { white-space: pre-wrap; }
 button:focus-visible, select:focus-visible, textarea:focus-visible, .canvas-scroll:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-@media (max-width: 1000px) { .canvas-workbench { grid-template-columns: minmax(0, 1fr); } .node-properties { position: static; max-height: none; } }
 @media (forced-colors: active) { .canvas-links path { stroke: CanvasText; } .canvas-links .connection-hit { stroke: transparent; } .value-node.selected, .output-node.selected { outline: 3px solid Highlight; } }

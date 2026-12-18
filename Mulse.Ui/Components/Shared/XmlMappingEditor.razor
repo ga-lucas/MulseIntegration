@@ -18,7 +18,8 @@
     @if (!ExternalView)
     {
         <div class="map-tabs" role="group" aria-label="XML map representation">
-            <button type="button" aria-pressed="@(_view == XmlMapView.Graphical ? "true" : "false")" @onclick="() => _view = XmlMapView.Graphical">Graphical</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Protocol ? "true" : "false")" @onclick="() => _view = XmlMapView.Protocol">Protocol</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Graphical ? "true" : "false")" @onclick="() => _view = XmlMapView.Graphical">Design</button>
             <button type="button" aria-pressed="@(_view == XmlMapView.Source ? "true" : "false")" @onclick="() => _view = XmlMapView.Source">Source</button>
             @if (ShowPreview) { <button type="button" aria-pressed="@(_view == XmlMapView.Test ? "true" : "false")" @onclick="() => _view = XmlMapView.Test">Test</button> }
         </div>
@@ -53,18 +54,40 @@
             <button type="button" class="secondary-button" @onclick="CancelChange">Cancel change</button>
         </div>
     }
+    <div hidden="@(CurrentView != XmlMapView.Protocol)" aria-label="XML mapping protocol">
+        <p>Set up schemas and examples for this map. Inspection alone does not attach validation or change the map. Upstream flow execution is not available here.</p>
+        @if (!ExternalView && ShowPreview)
+        {
+            <label class="field-label">Sample input for Test (not saved)<textarea class="sample-textarea" aria-label="Standalone XML Protocol test input" value="@_sample" @oninput="SetSampleInput"></textarea></label>
+            <label class="field-label">Expected output for Test (optional, not saved)<textarea class="sample-textarea" aria-label="Standalone XML Protocol expected output" value="@_expected" @oninput="SetExpectedInput"></textarea></label>
+        }
+        @if (CurrentView == XmlMapView.Protocol)
+        {
+            <button type="button" class="secondary-button" disabled="@(_map is null)" @onclick="() => DiscoverFixtureHints(true)">Discover source fields from Test input</button>
+            <button type="button" class="secondary-button" disabled="@(_map is null)" @onclick="() => DiscoverFixtureHints(false)">Discover target fields from expected XML</button>
+            <p class="field-hint">Samples are transient hints, not schemas or validation. Discovery replaces previous sample hints only on success; inspected or attached XSDs take precedence.</p>
+            @if (_fixtureHintNotice is not null) { <p role="status">@_fixtureHintNotice</p> }
+        }
+        <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
+    </div>
     <div hidden="@(CurrentView != XmlMapView.Graphical)" aria-label="XML graphical mapping view">
-    <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
     @if (string.IsNullOrWhiteSpace(Value))
     {
         <button class="secondary-button" @onclick="async () => { _map = new(); await WriteAsync(); }">Start new XML map</button>
     }
-    @if (_map is { } map)
+    @if (_map is not null)
     {
-        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" SelectedField="_selectedField" SelectedRepeat="_selectedRepeat" SelectedRecordCondition="_selectedRecordCondition" PolicySelectRevision="_policySelectRevision" ConditionRevision="_conditionRevision" VisualCondition="VisualCondition" UpdateVisualCondition="UpdateVisualCondition" CommitVisualCondition="CommitVisualConditionAsync" OperationSelectRevision="_operationSelectRevision" OperationKinds="OperationKinds" OperationArgument="VisualOperationArgument" WrapperFunctions="WrapperFunctions" WrapFunction="_wrapFunction" ChangeWrapFunction="SetWrapFunction" LiteralArgument="VisualLiteralArgument" UpdateLiteralArgument="UpdateVisualLiteralArgument" WrapFormula="RequestWrapFormula" AppendLiteral="RequestAppendLiteral" EditFormulaArgument="RequestFormulaArgumentChange" ChangeOperationKind="SetVisualOperationKindAsync" UpdateOperationArgument="UpdateVisualOperationArgument" CommitOperationArgument="CommitVisualOperationArgumentAsync" Selected="SelectField" ChangeMissingBehavior="SetVisualMissingBehaviorAsync" ChangeFirstOccurrence="SetVisualFirstOccurrenceAsync" Connected="AddSchemaFieldAsync" AddConstant="AddSchemaConstantAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" RemoveRepeat="RequestRemoveRepeat" RemoveRecordCondition="RequestRemoveRecordCondition" EditRepeats="ShowRepeats" EditRepeat="SelectRepeat" EditRecordConditions="ShowRecordConditions" EditRecordCondition="SelectRecordCondition" AddParentCondition="RequestParentCondition" />
-        <details>
-        <summary>Map settings - roots, namespaces and validation</summary>
-        <p>Runtime XSD validation: @map.SourceSchemas.Count source / @map.TargetSchemas.Count target schema(s).</p>
+        var map = _map;
+        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" MapRevision="_revision" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" InitialSourceHints="_restoredSourceHints" InitialTargetHints="_restoredTargetHints" SelectedField="_selectedField" SelectedRepeat="_selectedRepeat" SelectedRecordCondition="_selectedRecordCondition" PolicySelectRevision="_policySelectRevision" ConditionRevision="_conditionRevision" VisualCondition="VisualCondition" UpdateVisualCondition="UpdateVisualCondition" CommitVisualCondition="CommitVisualConditionAsync" OperationSelectRevision="_operationSelectRevision" OperationKinds="OperationKinds" OperationArgument="VisualOperationArgument" WrapperFunctions="WrapperFunctions" WrapFunction="_wrapFunction" ChangeWrapFunction="SetWrapFunction" LiteralArgument="VisualLiteralArgument" UpdateLiteralArgument="UpdateVisualLiteralArgument" WrapFormula="RequestWrapFormula" AppendLiteral="RequestAppendLiteral" EditFormulaArgument="RequestFormulaArgumentChange" ChangeOperationKind="SetVisualOperationKindAsync" UpdateOperationArgument="UpdateVisualOperationArgument" CommitOperationArgument="CommitVisualOperationArgumentAsync" Selected="SelectField" ChangeMissingBehavior="SetVisualMissingBehaviorAsync" ChangeFirstOccurrence="SetVisualFirstOccurrenceAsync" Connected="AddSchemaFieldAsync" AddConstant="AddSchemaConstantAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" RemoveRepeat="RequestRemoveRepeat" RemoveRecordCondition="RequestRemoveRecordCondition" EditRepeats="ShowRepeats" EditRepeat="SelectRepeat" EditRecordConditions="ShowRecordConditions" EditRecordCondition="SelectRecordCondition" AddParentCondition="RequestParentCondition" />
+        }
+        </div>
+        <div hidden="@(CurrentView != XmlMapView.Protocol)" aria-label="XML mapping setup settings">
+        @if (_map is not null)
+        {
+            var map = _map;
+            <details>
+            <summary>Map settings - roots, namespaces and validation</summary>
+            <p>Runtime XSD validation: @map.SourceSchemas.Count source / @map.TargetSchemas.Count target schema(s).</p>
         @if (map.SourceSchemas.Count > 0 || map.TargetSchemas.Count > 0)
         {
             <button class="secondary-button" @onclick='() => RequestChange("Remove all source and target validation schemas?", async () => { map.SourceSchemas.Clear(); map.TargetSchemas.Clear(); await WriteAsync(); })'>Remove runtime validation schemas from this mapping</button>
@@ -91,6 +114,12 @@
             <button class="secondary-button" @onclick="AddNamespaceAsync">Add namespace</button>
         </div>
         </details>
+    }
+    </div>
+    <div hidden="@(CurrentView != XmlMapView.Graphical)" aria-label="XML connection settings">
+    @if (_map is not null)
+    {
+        var map = _map;
         <details @key='(map, "fields", _fieldEditorRevision)' open="@_showFieldSettings">
         <summary>Field settings@(_selectedField is null ? "" : " - " + _selectedField.TargetPath)</summary>
         <HelpTooltip Label="Field paths">Source: absolute named path, e.g. /s:Order/s:Id or /s:Order/@@id. Target: relative to the target root, e.g. t:Header/t:Id or @@id. Sources are scalar; absence follows the explicit missing-value policy and repeated/complex values fail.</HelpTooltip>
@@ -214,20 +243,24 @@
     }
     </div>
     <div hidden="@(CurrentView != XmlMapView.Source)" aria-label="XML mapping JSON source view">
-        <p class="field-hint">This mapping JSON is authoritative. Replacing it requires review and can be undone; switching views keeps unapplied text.</p>
-        <label class="field-label" for="@_sourceInputId">Mapping definition JSON</label>
+        <label class="field-label" for="@_sourceInputId">Format: JSON</label>
+        <p class="field-hint">Changes require review. Download contains the applied draft, not unapplied text.</p>
         <textarea id="@_sourceInputId" class="sample-textarea" aria-label="XML mapping definition JSON" value='@InputText(_rawInputOwner, "json", Value)' @oninput='e => UpdateInput(_rawInputOwner, "json", "XML mapping definition JSON", e.Value?.ToString())' @onchange='e => RequestRawChange(e.Value?.ToString() ?? string.Empty)'></textarea>
+        <MappingSourceDownload Source="Value" Owner="@(Owner ?? this)" Disabled='@(InputText(_rawInputOwner, "json", Value) != Value)' />
     </div>
     @if (ShowPreview)
     {
     <div hidden="@(CurrentView != XmlMapView.Test)" aria-label="XML test mapping view">
     <h4>Test mapping</h4>
     <label class="field-label">Sample XML (not saved)</label>
-    <textarea class="sample-textarea" aria-label="XML mapping sample" value="@_sample" @onchange="e => { _sample = e.Value?.ToString() ?? string.Empty; _preview = null; _revision++; }"></textarea>
+    <textarea class="sample-textarea" aria-label="XML mapping sample" value="@_sample" @oninput="SetSampleInput"></textarea>
+    <label class="field-label">Expected XML output (optional, not saved)</label>
+    <textarea class="sample-textarea" aria-label="Standalone XML expected output" value="@_expected" @oninput="SetExpectedInput"></textarea>
     <button class="secondary-button" @onclick="PreviewAsync" disabled="@(_busy || _map is null)">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
     <HelpTooltip Label="Mapping preview">Preview uses the execution engine, without running a flow or delivering output. It does not approve an imported flow. Results are cleared after edits.</HelpTooltip>
     @if (_preview is { } preview)
     {
+        @if (_previewMatches is { } matches) { <p role="status">@(matches ? "Expected XML matches." : "Expected XML does not match or has an invalid format.")</p> }
         <h4>Sample output XML</h4>
         <pre>@preview.OutputXml</pre>
         <details><summary>Generated XSLT</summary><pre>@preview.Xslt</pre></details>
@@ -243,6 +276,8 @@
     [Parameter] public bool ShowPreview { get; set; } = true;
     [Parameter] public bool ExternalView { get; set; }
     [Parameter] public XmlMapView View { get; set; }
+    [Parameter] public Func<string?>? ProtocolSample { get; set; }
+    [Parameter] public Func<string?>? ProtocolExpected { get; set; }
     [Parameter] public object? Owner { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
@@ -352,7 +387,14 @@
         _subscribedInputs.Changed += InputsChanged;
     }
     private void InputsChanged() => _ = InvokeAsync(StateHasChanged);
-    public void Dispose() { if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
+    private readonly CancellationTokenSource _lifetime = new();
+    public void Dispose()
+    {
+        _revision++;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged;
+    }
     private const int HistoryLimit = 32;
     private readonly List<string> _undo = [];
     private readonly List<string> _redo = [];
@@ -372,9 +414,10 @@
     private XmlMappingViewModel? _map;
     private XmlMappingVisualDesigner? _visual;
     private string? _loadedValue;
-    private string? _error;
-    private string _sample = string.Empty;
+    private string? _error, _fixtureHintNotice;
+    private string _sample = string.Empty, _expected = string.Empty;
     private XmlMappingPreviewViewModel? _preview;
+    private bool? _previewMatches;
     private bool _busy;
     private int _revision, _kindSelectRevision, _conditionRevision, _policySelectRevision, _operationSelectRevision, _fieldEditorRevision, _repeatEditorRevision, _recordEditorRevision;
     private XmlFieldMappingViewModel? _selectedField;
@@ -407,6 +450,7 @@
     }
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
+    private XmlSchemaTreeViewModel? _restoredSourceHints, _restoredTargetHints;
     private static readonly string[] OperationKinds = ["NormalizeWhitespace", "UppercaseAscii", "LowercaseAscii", "Prefix", "Suffix"];
     private static readonly string[] WrapperFunctions = ["StringUpperCase", "StringLowerCase", "StringTrim", "StringTrimLeft", "StringTrimRight", "StringSize", "MathAbs", "MathInt", "LogicalNot"];
     private string _wrapFunction = "StringUpperCase";
@@ -429,6 +473,9 @@
         _loadedWorkspace = MappingWorkspace;
         _loadedParentIdentity = parentIdentity;
         CaptureOwnerSource();
+        _fixtureHintNotice = null;
+        if (ownerChanged) { _sample = _expected = string.Empty; _busy = false; }
+        if (ownerChanged || !_restoring) _restoredSourceHints = _restoredTargetHints = null;
         _rawInputOwner = new object();
         CancelChange();
         _selectedField = null;
@@ -560,8 +607,10 @@
         });
     }
 
-    private async Task RestoreAsync(string value)
+    private async Task RestoreAsync(string value, bool retainHints = false)
     {
+        (_restoredSourceHints, _restoredTargetHints) = retainHints && _visual is not null
+            ? _visual.SnapshotHints() : (null, null);
         Value = value;
         _restoring = true;
         try { OnParametersSet(); }
@@ -576,7 +625,7 @@
         var value = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         PushHistory(_redo, _loadedValue ?? string.Empty);
-        await RestoreAsync(value);
+        await RestoreAsync(value, retainHints: true);
     }
 
     private async Task RedoAsync()
@@ -586,7 +635,7 @@
         var value = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         PushHistory(_undo, _loadedValue ?? string.Empty);
-        await RestoreAsync(value);
+        await RestoreAsync(value, retainHints: true);
     }
 
     private void RequestChange(string description, Func<Task> change)
@@ -1104,19 +1153,24 @@
 
     private void RequestSchemaRepeat(XmlSchemaFieldPairViewModel pair)
     {
-        if (_map is not { } map || !XmlMappingGraph.CanCreateFirstRepeat(map, pair.Source, pair.Target))
+        if (_map is not { } map || !XmlMappingGraph.CanCreateRepeat(map, pair.Source, pair.Target))
         {
-            _error = "Select supported first repeating records from compatible schemas in an otherwise empty map.";
+            _error = "Select compatible repeating records with matching existing parent scopes and no overlapping mappings or conditions.";
             return;
         }
-        var (namespaces, conflict, _, _, sourcePath, targetPath) = TranslatePair(map, pair);
-        if (conflict || namespaces.Count > 32)
+        var (namespaces, conflict, _, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
+        if (conflict || namespaces.Count > 32 || map.Repeats.Any(repeat =>
+            XmlMappingGraph.Key(targetPath, namespaces).StartsWith(XmlMappingGraph.Key(repeat.TargetPath, namespaces) + "/", StringComparison.Ordinal)
+            && !sourcePath.StartsWith(repeat.SourcePath + "/", StringComparison.Ordinal)))
         {
-            _error = "The selected schema namespaces conflict with this map or exceed 32 prefixes; the definition is preserved.";
+            _error = "The selected schema namespaces conflict, exceed 32 prefixes, or use a different prefix from the enclosing repeat; the definition is preserved.";
             return;
         }
-        RequestChange($"Repeat source {sourcePath} into target {targetPath}? Add at least one field inside this repeat before preview or execution. Each source record creates one target record.", async () =>
+        var rootNotice = map.Fields.Count == 0 && map.Repeats.Count == 0 && map.TargetRoot != targetRoot
+            ? $" The empty map's target root changes from {map.TargetRoot} to {targetRoot}." : string.Empty;
+        RequestChange($"Repeat source {sourcePath} into target {targetPath}?{rootNotice} Add at least one field inside this repeat before preview or execution. Each source record creates one target record.", async () =>
         {
+            if (map.Fields.Count == 0 && map.Repeats.Count == 0) map.TargetRoot = targetRoot;
             map.Namespaces = namespaces;
             map.Version = 2;
             var repeat = new XmlRepeatMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath };
@@ -1308,7 +1362,8 @@
         var map = _map ?? new XmlMappingViewModel();
         if (map.Fields.Count >= 512) { _error = "Each mapping supports at most 512 fields."; return; }
         var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
-        if (conflict || namespaces.Count > 32 || (map.Fields.Count > 0 && XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces))
+        if (conflict || namespaces.Count > 32 || ((map.Fields.Count > 0 || map.Repeats.Count > 0 || map.RecordConditions.Count > 0)
+            && XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces))
             || (map.SourceRoot is not null && XmlMappingGraph.Key("/" + map.SourceRoot, namespaces) != XmlMappingGraph.Key(sourceRoot, namespaces)))
         {
             _error = "The selected schema root or namespace prefixes conflict with this map or exceed 32 prefixes. Use a new mapping node or reconcile the existing names first; the definition is preserved.";
@@ -1330,7 +1385,7 @@
             return;
         }
         _map = map;
-        map.TargetRoot = targetRoot;
+        if (map.Fields.Count == 0 && map.Repeats.Count == 0 && map.RecordConditions.Count == 0) map.TargetRoot = targetRoot;
         map.Namespaces = namespaces;
         var added = new XmlFieldMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath };
         if (!source.Field.Required && !target.Field.Required) { map.Version = 2; added.MissingValueBehavior = "Omit"; }
@@ -1340,23 +1395,100 @@
         _visual?.AcceptManualPair(pair);
     }
 
+    private void DiscoverFixtureHints(bool source)
+    {
+        _fixtureHintNotice = null;
+        if (!CurrentOwner() || _map is null || _visual is null)
+        {
+            _error = "The mapping owner changed or the graphical editor is not ready. Reopen this mapping and try again.";
+            return;
+        }
+        if (_pendingChange is not null)
+        {
+            _error = "Confirm or cancel the pending map change before replacing sample hints.";
+            return;
+        }
+        var sample = ExternalView ? (source ? ProtocolSample?.Invoke() : ProtocolExpected?.Invoke()) : (source ? _sample : _expected);
+        var error = _visual.InferFixtureHints(_map, sample, source);
+        if (error is not null) { _error = error; return; }
+        _error = null;
+        _fixtureHintNotice = $"{(source ? "Source" : "Target")} sample hints are available in Design; the mapping and validation settings are unchanged.";
+    }
+
+    private void SetSampleInput(ChangeEventArgs args)
+    {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing the sample."; return; }
+        var sample = args.Value?.ToString() ?? string.Empty;
+        if (sample.Length > MappingWorkspaceSession.MaxArtifactCharacters)
+        {
+            _error = $"The XML sample cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters.";
+            return;
+        }
+        if ((long)sample.Length + _expected.Length > MappingWorkspaceSession.MaxArtifactCharactersPerOwner)
+        {
+            _error = "The combined XML fixtures exceed the mapping owner limit.";
+            return;
+        }
+        _sample = sample;
+        ClearFixturePreview();
+    }
+
+    private void SetExpectedInput(ChangeEventArgs args)
+    {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing the expected output."; return; }
+        var expected = args.Value?.ToString() ?? string.Empty;
+        if (expected.Length > MappingWorkspaceSession.MaxArtifactCharacters || (long)expected.Length + _sample.Length > MappingWorkspaceSession.MaxArtifactCharactersPerOwner)
+        {
+            _error = "The expected XML or combined fixtures exceed the mapping owner limit.";
+            return;
+        }
+        _expected = expected;
+        ClearFixturePreview();
+    }
+
+    private void ClearFixturePreview()
+    {
+        _preview = null;
+        _previewMatches = null;
+        _error = null;
+        _busy = false;
+        _revision++;
+    }
+
     private async Task PreviewAsync()
     {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before previewing."; return; }
         _busy = true;
         _preview = null;
+        _previewMatches = null;
         _error = null;
         var revision = _revision;
         var value = Value;
         var ticket = MappingWorkspace is not null && _workspaceScope is not null
             ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "Preview", value) : null;
+        bool IsCurrent() => revision == _revision && value == Value && CurrentOwner()
+            && (ticket is null || MappingWorkspace?.IsCurrent(ticket, value) == true);
         try
         {
-            var result = await ApiClient.PreviewXmlMappingAsync(new(value, _sample), CancellationToken.None);
-            if (revision == _revision && value == Value && (ticket is null || MappingWorkspace?.IsCurrent(ticket, Value) == true)) _preview = result;
+            if (string.IsNullOrWhiteSpace(_expected))
+            {
+                var result = await ApiClient.PreviewXmlMappingAsync(new(value, _sample), _lifetime.Token);
+                if (IsCurrent()) _preview = result;
+            }
+            else
+            {
+                var result = await ApiClient.PreviewXmlMapWorkspaceAsync(new("xml-mapping-render", new() { ["mappingJson"] = value }, _sample, _expected), _lifetime.Token);
+                if (IsCurrent())
+                {
+                    _preview = new(result.OutputXml, result.Xslt ?? string.Empty);
+                    _previewMatches = result.MatchesExpected;
+                }
+            }
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            if (revision == _revision && value == Value && (ticket is null || MappingWorkspace?.IsCurrent(ticket, Value) == true)) _error = $"Unable to preview XML mapping: {exception.Message}";
+            if (IsCurrent()) _error = $"Unable to preview XML mapping: {exception.Message}";
         }
         finally { if (revision == _revision) _busy = false; }
     }

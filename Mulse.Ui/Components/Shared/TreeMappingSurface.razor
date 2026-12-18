@@ -89,7 +89,7 @@
 <div class="tree-scroll" role="region" tabindex="0" aria-label="Scrollable tree mapping canvas">
     <div class="tree-canvas" style="height: @(height)px">
         <h5 class="source-heading">Source tree</h5><h5 class="connection-heading">Connections</h5><h5 class="target-heading">Target tree</h5>
-        <svg class="tree-links" width="1080" height="@height" aria-hidden="true">
+        <svg class="tree-links" width="100%" height="@height" viewBox="0 0 1080 @height" preserveAspectRatio="none" aria-hidden="true">
             @for (var index = 0; index < pageConnections.Length; index++)
             {
                 var connection = pageConnections[index].connection;
@@ -105,7 +105,7 @@
                 @if (targetRows.TryGetValue(connection.TargetPath, out var targetRow))
                 {
                     var targetY = 52 + targetRow * RowHeight + 16;
-                    <path d="@($"M 695 {y} C 735 {y}, 735 {targetY}, 801 {targetY}")" />
+                    <path d="@($"M 695 {y} C 735 {y}, 735 {targetY}, 831.6 {targetY}")" />
                 }
             }
         </svg>
@@ -119,7 +119,7 @@
             }
             var details = InputDetails.GetValueOrDefault(path);
             var detailId = $"{_surfaceId}-source-{index}";
-            <button type="button" class="tree-node source-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select source {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedInput == path ? "true" : "false")" disabled="@(Disabled || !InputSelected.HasDelegate)" @onclick="() => InputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
+            <button type="button" class="tree-node source-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 3) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select source {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedInput == path ? "true" : "false")" disabled="@(Disabled || !InputSelected.HasDelegate)" draggable="@(!Disabled && PathsDropped.HasDelegate ? "true" : "false")" @ondragstart="() => BeginDrag(path)" @ondragend="ClearDrag" @onclick="() => InputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
             @if (details is not null) { <span id="@detailId" class="node-description">@details.Description</span> }
         }
         @for (var index = 0; index < pageConnections.Length; index++)
@@ -140,7 +140,7 @@
             }
             var details = OutputDetails.GetValueOrDefault(path);
             var detailId = $"{_surfaceId}-target-{index}";
-            <button type="button" class="tree-node target-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 8) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select target {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedOutput == path ? "true" : "false")" disabled="@(Disabled || !OutputSelected.HasDelegate)" @onclick="() => OutputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
+            <button type="button" class="tree-node target-node" style="top: @(52 + index * RowHeight)px; padding-left: @(8 + Math.Min(Depth(path), 3) * 12)px" title="@(details?.Description ?? Label(path))" aria-label="@($"Select target {Label(path)}")" aria-describedby="@(details is null ? null : detailId)" aria-pressed="@(SelectedOutput == path ? "true" : "false")" disabled="@(Disabled || !OutputSelected.HasDelegate)" @ondragover:preventDefault="@(!Disabled && PathsDropped.HasDelegate)" @ondrop="() => DropAsync(path)" @ondrop:stopPropagation="@(!Disabled && PathsDropped.HasDelegate)" @onclick="() => OutputSelected.InvokeAsync(path)"><span class="node-path">@Label(path)</span>@if (details is not null) { <span class="node-cue" aria-hidden="true">@details.Summary</span> }</button>
             @if (details is not null) { <span id="@detailId" class="node-description">@details.Description</span> }
         }
     </div>
@@ -159,6 +159,40 @@
     [Parameter] public EventCallback<string> InputSelected { get; set; }
     [Parameter] public EventCallback<string> OutputSelected { get; set; }
     [Parameter] public EventCallback<int> ConnectionSelected { get; set; }
+    [Parameter] public EventCallback<(string Source, string Target)> PathsDropped { get; set; }
+    [Parameter] public EventCallback DropRejected { get; set; }
+    [Parameter] public object? DragScope { get; set; }
+    [Parameter] public int DragRevision { get; set; }
+    [Parameter] public object? DragSourceIdentity { get; set; }
+    [Parameter] public object? DragTargetIdentity { get; set; }
+    private string? _draggedSource;
+    private object? _dragScope, _dragSourceIdentity, _dragTargetIdentity;
+    private int _dragRevision;
+    private void BeginDrag(string path)
+    {
+        _draggedSource = !Disabled && PathsDropped.HasDelegate ? path : null;
+        _dragScope = DragScope;
+        _dragRevision = DragRevision;
+        _dragSourceIdentity = DragSourceIdentity;
+        _dragTargetIdentity = DragTargetIdentity;
+    }
+    private void ClearDrag() { _draggedSource = null; _dragScope = _dragSourceIdentity = _dragTargetIdentity = null; }
+    private async Task DropAsync(string target)
+    {
+        var source = _draggedSource;
+        var current = ReferenceEquals(_dragScope, DragScope) && _dragRevision == DragRevision
+            && ReferenceEquals(_dragSourceIdentity, DragSourceIdentity) && ReferenceEquals(_dragTargetIdentity, DragTargetIdentity);
+        ClearDrag();
+        if (source is null) return;
+        if (Disabled || !PathsDropped.HasDelegate || !current
+            || !BuildTree(Connections.SelectMany(connection => connection.SourcePaths).Concat(InputPaths)).Contains(source, StringComparer.Ordinal)
+            || !BuildTree(Connections.Select(connection => connection.TargetPath).Concat(OutputPaths).Where(path => path.Length > 0)).Contains(target, StringComparer.Ordinal))
+        {
+            await DropRejected.InvokeAsync();
+            return;
+        }
+        await PathsDropped.InvokeAsync((source, target));
+    }
     private const int RowHeight = 38;
     private const int CardHeight = 70;
     private const int PageSize = 1024;

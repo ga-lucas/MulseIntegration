@@ -82,6 +82,23 @@ public sealed class XsltVisualProposalTests
     }
 
     [Fact]
+    public void ManualConnection_LocalNamespacesAreValidatedAndDoNotLeakToOutput()
+    {
+        var source = Wrap("<Result xmlns:src1='urn:other'><Value/></Result>");
+        var field = Assert.Single(Analyze(source).Fields, item => item.CanConnect);
+        var namespaces = new Dictionary<string, string> { ["src2"] = "urn:input" };
+        var proposal = XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "/src2:Input/src2:Value", namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = Preview(proposal, "<Input xmlns='urn:input'><Value>mapped</Value></Input>");
+        Assert.Equal("mapped", XDocument.Parse(output).Root!.Element("Value")!.Value);
+        Assert.DoesNotContain("urn:input", output, StringComparison.Ordinal);
+        Assert.Equal("FullySupported", Analyze(proposal).Classification);
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "/src1:Input", new Dictionary<string, string> { ["src1"] = "urn:input" })), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "/Input", namespaces)), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "/xml:Input", new Dictionary<string, string> { ["xml"] = "urn:input" })), TestContext.Current.CancellationToken));
+        Assert.Equal(source, Analyze(source).ProposedXslt);
+    }
+
+    [Fact]
     public async Task ManualConnection_InRepeatAndConditionUsesProductionRendererContext()
     {
         var source = Wrap("<Result><xsl:for-each select='/Input/Item'><xsl:if test='@enabled'><Value/></xsl:if></xsl:for-each><Other>keep</Other></Result>");

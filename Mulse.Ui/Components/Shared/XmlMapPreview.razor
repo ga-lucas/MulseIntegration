@@ -294,6 +294,11 @@
         _workspaceSnapshot = WorkspaceSnapshot;
         _workspaceModule = Module;
     }
+    public string SampleFixture => _sample;
+    public string ExpectedFixture => _expected;
+    public string? FixtureError => _error;
+    public Task SetProtocolSampleAsync(ChangeEventArgs args) { SetSampleInput(args); return InvokeAsync(StateHasChanged); }
+    public Task SetProtocolExpectedAsync(ChangeEventArgs args) { SetExpectedInput(args); return InvokeAsync(StateHasChanged); }
     private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? ""; Invalidate(); }
     private void SetSampleInput(ChangeEventArgs args)
     {

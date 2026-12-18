@@ -8,15 +8,40 @@
     @if (Tabbed)
     {
         <div class="map-tabs" role="group" aria-label="Mapping views">
-            <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
-            <button type="button" aria-pressed="@(_view == MapView.Xslt ? "true" : "false")" @onclick="() => _view = MapView.Xslt">XSLT</button>
+            <button type="button" aria-pressed="@(_view == MapView.Protocol ? "true" : "false")" @onclick="() => _view = MapView.Protocol">Protocol</button>
+            <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Design</button>
+            <button type="button" aria-pressed="@(_view == MapView.Xslt ? "true" : "false")" @onclick="() => _view = MapView.Xslt">Source</button>
             <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
         </div>
     }
+    <div hidden="@(Tabbed && _view != MapView.Protocol)" aria-label="Mapping protocol">
+        <p>Inspect source and target evidence to help build this map. Inspection is temporary and does not change the stylesheet or enable validation.</p>
+        <p>Upstream flow execution and automatic upstream structure discovery are not available here. Supply representative synthetic data instead.</p>
+        @if (Tabbed)
+        {
+            <details><summary>XSLT runtime settings</summary>
+                <p class="field-hint">Use either an inline stylesheet in Source or a Service path, not both. Service paths are not read here.</p>
+                <label class="field-label">XSLT path</label>
+                <ReferenceInput Label="XSLT path" SettingKey="xsltPath" Value="@Settings.GetValueOrDefault("xsltPath", "")" ValueChanged='value => SetSettingAsync("xsltPath", value)' References="References" />
+                <label class="field-label">Parameters JSON</label>
+                <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => SetSettingAsync("parametersJson", value)' References="References" />
+                <label class="field-label">Output extension</label>
+                <ReferenceInput Label="Output extension" SettingKey="outputExtension" Value="@Settings.GetValueOrDefault("outputExtension", ".xml")" ValueChanged='value => SetSettingAsync("outputExtension", value)' References="References" />
+            </details>
+            <label class="field-label">Sample input for Test (not saved)<textarea class="sample-textarea" aria-label="Protocol XML test input" value="@_testPreview?.SampleFixture" @oninput="SetProtocolSampleAsync"></textarea></label>
+            <button type="button" class="secondary-button" disabled="@(string.IsNullOrWhiteSpace(_testPreview?.SampleFixture))" @onclick="UseTestInputForSourceHints">Discover source fields from Test input</button>
+            <p class="field-hint">Discovery replaces the previous source-sample hints, not the stylesheet or its comparison input. The sample is not a schema or validation contract.</p>
+            <label class="field-label">Expected output for Test (optional, not saved)<textarea class="sample-textarea" aria-label="Protocol XML expected output" value="@_testPreview?.ExpectedFixture" @oninput="SetProtocolExpectedAsync"></textarea></label>
+            @if (_protocolError is not null) { <p role="alert">@_protocolError</p> }
+            @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
+        }
+    </div>
+    <div hidden="@(Tabbed && _view != MapView.Protocol)">
+        <MappingSchemaPrimer @ref="_schemaPrimer" Owner="Settings" TargetSchemaChanged="TargetSchemaChanged" TargetRootSelected="@(CanCreateStarter ? EventCallback.Factory.Create<XmlSchemaRootSelectionViewModel>(this, SelectStarterRoot) : default)" />
+    </div>
     <div hidden="@(Tabbed && _view != MapView.Graphical)" aria-label="Graphical mapping view">
-    <MappingSchemaPrimer @ref="_schemaPrimer" Owner="Settings" TargetSchemaChanged="TargetSchemaChanged" TargetRootSelected="@(CanCreateStarter ? EventCallback.Factory.Create<XmlSchemaRootSelectionViewModel>(this, SelectStarterRoot) : default)" />
-    <p class="field-hint">Source-backed canvas for the supported XSLT subset. Unsupported stylesheets remain read-only; nothing is dropped.</p>
-    <p class="field-hint">Inline XSLT stays authoritative and is never converted to native mapping JSON. Supported XSLT can edit existing fields, connect an empty output to a manually supplied simple XPath, and propose append, removal and adjacent-element reorder within eligible static output paths, or a schema-assisted simple-string connection. These operations do not infer loops, conversions, conditions or missing-value behavior. Review the complete source and compare synthetic output before applying; serialization may normalize lexical XML. No-op proposals preserve source exactly.</p>
+    <p class="field-hint">Design supported XSLT connections here. Unsupported stylesheets remain read-only. Changes require source review and a test comparison before applying.</p>
+    <details><summary>About XSLT editing</summary><p class="field-hint">Inline XSLT remains authoritative and is not converted to native mapping JSON. Supported edits include field connections and bounded static output changes. They do not infer loops, conversions, conditions or missing-value behavior. Serialization may normalize lexical XML; no-op proposals preserve source exactly.</p></details>
     <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeAsync">Analyze inline XSLT</button>
     @if (_analysis is null && !_busy && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltText")) && string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath")))
     {
@@ -64,7 +89,7 @@
                 <span role="status">@(analysis.Fields.Count(item => _values.GetValueOrDefault(item.Id, item.Value) != item.Value)) edited field(s). Draft history does not change saved XSLT; undo/redo requires a new proposal and comparison.</span>
             </div>
         }
-        <XsltMappingCanvas Analysis="analysis" Values="_values" Disabled="_busy" FieldChanged="edit => Edit(edit.Id, edit.Value)" ConnectionDrafts="_manualConnectionDrafts" ConnectionDraftChanged="SetManualConnectionDraft" ConnectionRequested="BuildManualConnectionAsync" />
+        <XsltMappingCanvas Analysis="analysis" Values="_values" Disabled="_busy" FieldChanged="edit => Edit(edit.Id, edit.Value)" ConnectionDrafts="_manualConnectionDrafts" ConnectionDraftChanged="SetManualConnectionDraft" ConnectionRequested="BuildManualConnectionAsync" StaticConnectionRequested="BuildStaticConnectionAsync" DragOwner="Settings" SourceTree="@(_schemaPrimer?.GetSourceTree(Settings))" SampleTree="@(_schemaPrimer?.GetSourceSampleTree(Settings))" DragRevision="_revision" />
         <details>
             <summary>Advanced: source-backed output / control outline</summary>
             <ul class="xslt-outline" aria-label="XSLT visual outline">
@@ -101,7 +126,7 @@
         {
             <button type="button" class="secondary-button" disabled="@_busy" @onclick="BuildProposalAsync">Build proposed XSLT</button>
             @if (Tabbed) { <p class="field-hint">Build opens Test to review the proposal and compare synthetic output before applying.</p> }
-            <details open>
+            <details open="@(!Tabbed)">
                 <summary>Structural XSLT edits</summary>
                 <p class="field-hint">Append one empty element under a static literal output container rooted in the document-root template. An optional target XSD checks the selected container's child sequence at its nested path; later required elements may still be missing while the map is built. This is not full output validation, and the XSD is not attached or saved. Without an XSD, names, order and cardinality are not schema-checked. Unapplied field edits must be applied or discarded first.</p>
                 <button type="button" class="secondary-button" disabled="@_busy" @onclick="AnalyzeStructureAsync">Find insertion parents</button>
@@ -215,22 +240,16 @@
     @if (Tabbed)
     {
         <div hidden="@(_view != MapView.Xslt)" aria-label="XSLT source view">
-            <p class="field-hint">Inline XSLT remains authoritative. Use exactly one of path or inline text; Service paths are not read here.</p>
-            <label class="field-label">XSLT path</label>
-            <ReferenceInput Label="XSLT path" SettingKey="xsltPath" Value="@Settings.GetValueOrDefault("xsltPath", "")" ValueChanged='value => SetSettingAsync("xsltPath", value)' References="References" />
-            <label class="field-label">XSLT text</label>
-            <ReferenceInput Label="XSLT text" SettingKey="xsltText" InputKind="TextArea" Value="@Settings.GetValueOrDefault("xsltText", "")" ValueChanged='value => SetSettingAsync("xsltText", value)' References="References" />
+            <label class="field-label">Format: XSLT</label>
+            @if (!string.IsNullOrWhiteSpace(Settings.GetValueOrDefault("xsltPath"))) { <p role="status">This map uses a Service path configured in Protocol; its file contents are not loaded here.</p> }
+            <ReferenceInput Label="XSLT text" SettingKey="xsltText" InputKind="TextArea" Value="@Settings.GetValueOrDefault("xsltText", "")" ValueChanged='value => SetSettingAsync("xsltText", value)' References="References" ShowReferencePicker="false" />
             <XsltSourceExport Settings="Settings" Workspace="MappingWorkspace" OwnerScope="_workspaceScope" />
-            <label class="field-label">Parameters JSON</label>
-            <ReferenceInput Label="Parameters JSON" SettingKey="parametersJson" InputKind="TextArea" Value="@Settings.GetValueOrDefault("parametersJson", "{}")" ValueChanged='value => SetSettingAsync("parametersJson", value)' References="References" />
-            <label class="field-label">Output extension</label>
-            <ReferenceInput Label="Output extension" SettingKey="outputExtension" Value="@Settings.GetValueOrDefault("outputExtension", ".xml")" ValueChanged='value => SetSettingAsync("outputExtension", value)' References="References" />
         </div>
     }
     <div hidden="@(Tabbed && _view != MapView.Test)" aria-label="Test mapping view">
     @if (Tabbed)
     {
-        <p class="field-hint">Preview uses the current applied map. To compare unapplied visual edits, build a proposal in Graphical first.</p>
+        <p class="field-hint">Preview uses the current applied map. To compare unapplied visual edits, build a proposal in Design first. Running the upstream flow is not available here; paste synthetic source data instead.</p>
         <p class="field-hint">Inline XSLT 1.0 preview supports named/recursive templates, apply-templates with modes, parameters, sorting, keys and grouping. It stops at 64 nested template calls or 10,000 execution checkpoints, with cancellation and a cooperative 5-second deadline; XML nesting is limited to 128 elements. These are cooperative limits, not a process sandbox or a hard timeout. Imports/includes, apply-imports, scripts and document() remain blocked; original maps stay unchanged. Runtime compatibility is a separate check.</p>
         @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
         @if (_status is not null) { <p role="status">@_status</p> }
@@ -256,7 +275,7 @@
         }
         else if (_manualProposal is { } manual)
         {
-            <p>Proposed connecting the selected empty output at line @_analysis?.Fields.FirstOrDefault(field => field.Id == manual.Id)?.Line to <code>@manual.SourcePath</code>. No schema, cardinality, loop or missing-value behavior is inferred. XSLT 1.0 uses the first matching node and emits an empty value when no node matches. Review source and synthetic output before applying.</p>
+            <p>Proposed connecting the selected empty output at line @_analysis?.Fields.FirstOrDefault(field => field.Id == manual.Id)?.Line to <code>@manual.SourcePath</code>. @(manual.Namespaces?.Count > 0 ? "Missing source prefixes are declared locally on the value instruction." : "") No schema, cardinality, loop or missing-value behavior is inferred. XSLT 1.0 uses the first matching node and emits an empty value when no node matches. Review source and synthetic output before applying.</p>
         }
         else
         {
@@ -271,9 +290,14 @@
         </ul>
         <details><summary>Original XSLT</summary><pre tabindex="0" role="region" aria-label="Original XSLT source">@_original</pre></details>
         <details open><summary>Proposed XSLT (not applied)</summary><pre tabindex="0" role="region" aria-label="Proposed XSLT source">@_proposed</pre></details>
-        <label class="field-label">Shared synthetic XML input (not saved; retained per map in this flow draft)
+        <label class="field-label">Synthetic XML for proposal comparison (not saved; retained per map in this flow draft)
             <textarea class="sample-textarea" spellcheck="false" aria-label="XSLT proposal comparison input" value="@_sample" @oninput="SetSample"></textarea>
         </label>
+        @if (Tabbed)
+        {
+            <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_testPreview?.SampleFixture))" @onclick="UseTestInputForComparison">Use Test input for comparison</button>
+            <p class="field-hint">Copying the Test input replaces the comparison input and clears any prior comparison and approval.</p>
+        }
         <button type="button" class="secondary-button" disabled="@_busy" @onclick="CompareAsync">Compare original and proposed output</button>
         @if (_before is not null && _after is not null)
         {
@@ -294,7 +318,7 @@
     }
     @if (Tabbed)
     {
-        <XmlMapPreview Module="xslt-render" Settings="Settings" Expanded="true" />
+        <XmlMapPreview @ref="_testPreview" Module="xslt-render" Settings="Settings" Expanded="true" />
     }
     </div>
 </section>
@@ -313,6 +337,24 @@
     private Dictionary<string, string>? _analysisOwner, _proposalOwner, _undoOwner, _structuralOwner;
     private string? _analysisSnapshot, _proposalSnapshot, _structuralSnapshot;
     private MappingSchemaPrimer? _schemaPrimer;
+    private XmlMapPreview? _testPreview;
+    private string? _protocolError;
+    private async Task SetProtocolSampleAsync(ChangeEventArgs args)
+    {
+        _protocolError = null;
+        if (_testPreview is not null) await _testPreview.SetProtocolSampleAsync(args);
+    }
+    private Task SetProtocolExpectedAsync(ChangeEventArgs args) => _testPreview?.SetProtocolExpectedAsync(args) ?? Task.CompletedTask;
+    private void UseTestInputForSourceHints()
+    {
+        _protocolError = null;
+        if (_schemaPrimer is null || _testPreview is null)
+        {
+            _protocolError = "The mapping evidence editor is not ready. Try again.";
+            return;
+        }
+        _protocolError = _schemaPrimer.InspectTestSample(Settings, _testPreview.SampleFixture);
+    }
     private XsltStructuralAnalysisResponseViewModel? _structuralAnalysis;
     private readonly string _structuralClientOwner = Guid.NewGuid().ToString("N");
     private long _structuralSerial, _structuralSchemaRevision;
@@ -393,7 +435,7 @@
         if (_structuralProposal) _proposed = null;
         _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
     }
-    private enum MapView { Graphical, Xslt, Test }
+    private enum MapView { Graphical, Protocol, Xslt, Test }
     private MapView _view;
     private bool _autoPending;
     private async Task SetSettingAsync(string key, string value)
@@ -439,6 +481,15 @@
         RecordWorkspaceMutation();
         if (_workspaceScope is not null) SaveSampleArtifact(_workspaceScope.Identity);
     }
+    private void UseTestInputForComparison()
+    {
+        if (!ProposalCurrent() || _testPreview is null)
+        {
+            _error = "The map or Test input changed. Build a new proposal before comparing.";
+            return;
+        }
+        SetSample(new ChangeEventArgs { Value = _testPreview.SampleFixture });
+    }
     private readonly PendingMappingInputs _localInputs = new();
     private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
     private PendingMappingInputs? _subscribedInputs;
@@ -450,6 +501,7 @@
     private readonly Dictionary<string, string> _manualConnectionDrafts = [];
     private readonly Dictionary<string, object> _manualInputKeys = [];
     private XsltVisualConnectionViewModel? _manualProposal;
+    private IReadOnlyDictionary<string, string>? _manualNamespaces;
     private readonly EditHistory<string> _fieldHistory = new("{}", measure: static text => text.Length, maxSize: 2_000_000);
     private readonly Dictionary<Dictionary<string, string>, string> _ownerSamples = new(ReferenceEqualityComparer.Instance);
     private sealed record StarterDraft(string Name, string Namespace);
@@ -458,7 +510,7 @@
     private string _snapshot = "", _original = "", _sample = "";
     private string? _proposed, _before, _after, _error, _status, _undo, _undoSnapshot;
     private int _revision, _changedFields;
-    private bool _busy, _approved, _undoHadXsltText, _interactiveReady;
+    private bool _busy, _approved, _undoHadXsltText, _interactiveReady, _schemaBackedConnection;
     private readonly string _newRootNameId = $"xslt-root-name-{Guid.NewGuid():N}";
     private readonly string _newRootNamespaceId = $"xslt-root-namespace-{Guid.NewGuid():N}";
     private string _newRootName = "Result", _newRootNamespace = "";
@@ -489,6 +541,8 @@
             if (Inputs.Get(key) is null && _manualConnectionDrafts.Remove(id))
             {
                 _manualProposal = null;
+                _manualNamespaces = null;
+                _schemaBackedConnection = false;
                 _proposed = null;
                 ClearComparison();
                 RecordWorkspaceMutation();
@@ -501,6 +555,7 @@
         if (ReferenceEquals(_ownerSettings, Settings) && _snapshot == Snapshot()) return;
         if (!ReferenceEquals(_ownerSettings, Settings))
         {
+            _protocolError = null;
             if (_ownerSettings is not null) _ownerSamples[_ownerSettings] = _sample;
             if (MappingWorkspace is null)
             {
@@ -539,6 +594,8 @@
         _manualConnectionDrafts.Clear();
         _manualInputKeys.Clear();
         _manualProposal = null;
+        _manualNamespaces = null;
+        _schemaBackedConnection = false;
         _fieldHistory.Reinitialize("{}");
         _proposed = null;
         _structuralAnalysis = null;
@@ -565,6 +622,8 @@
         _values[field.Id] = value;
         _proposed = null;
         _manualProposal = null;
+        _manualNamespaces = null;
+        _schemaBackedConnection = false;
         _structuralAnalysis = null;
         _structuralPending = _structuralProposal = _structuralRemoval = _structuralConnect = _structuralReorder = false;
         _structuralAdjacent = "";
@@ -621,6 +680,15 @@
     private void TargetSchemaChanged(object owner)
     {
         if (!ReferenceEquals(owner, Settings)) return;
+        if (_schemaBackedConnection)
+        {
+            _schemaBackedConnection = false;
+            _manualProposal = null;
+            _manualNamespaces = null;
+            _proposed = null;
+            ClearComparison();
+            _status = "The inspected source hints or schema selection changed; review the connection again. The saved XSLT is unchanged and the manual path draft is retained. Any generated namespace bindings must be reviewed again.";
+        }
         if (_structuralAnalysis is not null || _structuralProposal || _structuralPending)
         {
             CancelStructuralProposal();
@@ -880,6 +948,8 @@
         if (!_manualInputKeys.TryGetValue(edit.Id, out var key)) _manualInputKeys[edit.Id] = key = new object();
         if (edit.Value.Length == 0) _manualConnectionDrafts.Remove(edit.Id);
         else _manualConnectionDrafts[edit.Id] = edit.Value;
+        _schemaBackedConnection = false;
+        _manualNamespaces = null;
         _proposed = null;
         _manualProposal = null;
         _structuralAnalysis = null;
@@ -889,6 +959,22 @@
         RecordWorkspaceMutation();
         if (edit.Value.Length == 0) Inputs.Remove(key);
         else Inputs.Set(key, $"XSLT manual connection at line {field.Line}: {field.Label}", edit.Value);
+    }
+
+    private async Task BuildStaticConnectionAsync((string Source, string Target) paths)
+    {
+        var tree = !_busy && AnalysisCurrent() && _analysis is not null && !HasVisualEdits
+            ? XsltTreeMappingProjection.Build(_analysis, _values, _schemaPrimer?.GetSourceTree(Settings), _schemaPrimer?.GetSourceSampleTree(Settings)) : null;
+        var connection = tree is not null && _analysis is not null ? tree.StaticConnection(_analysis, paths.Source, paths.Target) : null;
+        if (connection is null)
+        {
+            _error = "The map, source path or target changed, or unapplied edits exist. Review or discard drafts and select the paths again; XSLT is unchanged.";
+            return;
+        }
+        SetManualConnectionDraft(new(connection.Id, connection.SourcePath));
+        _manualNamespaces = connection.Namespaces;
+        _schemaBackedConnection = !tree!.Connections.Any(item => item.Kind == "Field" && item.SourcePaths.Contains(paths.Source, StringComparer.Ordinal));
+        await BuildManualConnectionAsync(connection.Id);
     }
 
     private async Task BuildManualConnectionAsync(string id)
@@ -906,7 +992,7 @@
         var epoch = _workspaceEpoch;
         var ticket = workspace is not null && _workspaceScope is not null
             ? workspace.BeginOperation(_workspaceScope.Identity, "BuildProposal", snapshot) : null;
-        var connection = new XsltVisualConnectionViewModel(id, path);
+        var connection = new XsltVisualConnectionViewModel(id, path, _manualNamespaces);
         _busy = true;
         try
         {
@@ -1096,7 +1182,7 @@
     private async Task ApplyAsync()
     {
         RefreshWorkspace();
-        if (_busy || !_approved || _before is null || _after is null || !ProposalCurrent() || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
+        if (_busy || !_approved || _before is null || _after is null || _proposed is null || !ProposalCurrent() || !ReferenceEquals(_ownerSettings, Settings) || _snapshot != Snapshot() || Settings.GetValueOrDefault("xsltText", "") != _original)
         { _error = "The map or review changed. Analyze, compare and confirm the current proposal before applying."; return; }
         if (_proposed == _original)
         { _error = "The proposed XSLT is identical to the original; edit a field and build a new proposal first."; return; }

@@ -40,35 +40,68 @@
     </div>
     <p class="field-hint">Undo history covers the mapping definition in this editor session; it is not a flow-save indicator. Save the flow to persist changes.</p>
     <div class="map-tabs" role="group" aria-label="Map representation">
-        <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == MapView.Protocol ? "true" : "false")" @onclick="() => _view = MapView.Protocol">Protocol</button>
+        <button type="button" aria-pressed="@(_view == MapView.Graphical ? "true" : "false")" @onclick="() => _view = MapView.Graphical">Design</button>
         <button type="button" aria-pressed="@(_view == MapView.Json ? "true" : "false")" @onclick="() => _view = MapView.Json">Source</button>
         <button type="button" aria-pressed="@(_view == MapView.Test ? "true" : "false")" @onclick="() => _view = MapView.Test">Test</button>
     </div>
     @if (_loadFailed) { <p role="status">The graphical editor is unavailable for this definition. Open Source to inspect or replace the mapping JSON; the original is preserved until a replacement is confirmed.</p> }
+    <div hidden="@(_view != MapView.Protocol)">
+        <details><summary>Load a mapping JSON file</summary>
+            <InputFile OnChange="ReadMappingFileAsync" aria-label="Load mapping JSON file" disabled="@(_busy || HasRawDraft)" accept=".json,application/json" />
+            @if (HasRawDraft) { <p role="status">Apply or discard the unapplied JSON before loading a file.</p> }
+        </details>
+    </div>
     <fieldset disabled="@(_busy || _loadFailed)">
-        <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
-        <div class="map-options">
-            <label>Input source
-                <select class="selector" value="@Settings.GetValueOrDefault("sourceId", "")" @onchange="SourceChanged">
-                    <option value="">Current working batch</option>
-                    @if (Settings.GetValueOrDefault("sourceId") is { Length: > 0 } missing && !Sources.Any(source => source.Id == missing))
-                    { <option value="@missing">Missing source: @missing</option> }
-                    @foreach (var source in Sources) { <option value="@source.Id">@source.Id</option> }
-                </select>
-            </label>
-            <label>Parsed format
-                <select class="selector" value="@Format" @onchange="FormatChanged">
-                    <option value="Auto">JSON / XML (auto)</option><option value="Json">JSON</option><option value="Xml">XML</option><option value="Text">Text</option>
-                </select>
-            </label>
-            <label>Record path <input class="mapping-input" value='@InputText(_map, "record", _map.RecordPath)' @oninput='e => UpdateInput(_map, "record", "Parsed-data record path", e.Value?.ToString())' @onchange='e => CommitInput(_map, "record", e.Value?.ToString(), SetRecordPath)' placeholder="Root, or /Orders/Order" /></label>
-            <HelpTooltip Label="Record selection">The selected array is mapped once per item. An object, scalar or null is one record; an empty array produces []. For XML use the discovered root/element path; repeated sibling elements become arrays. Object and Repeating array mappings have child templates with paths relative to their selected object/item. Root means the original selected record, and Parent means its containing template input. Other sources pass through unchanged.</HelpTooltip>
+        <div hidden="@(_view != MapView.Protocol)" aria-label="Parsed-data mapping protocol">
+            <p>Choose the input and provide examples to set up your map. Samples are temporary hints, not validation rules.</p>
+            <div class="map-options">
+                <label>Input source
+                    <select class="selector" value="@Settings.GetValueOrDefault("sourceId", "")" @onchange="SourceChanged">
+                        <option value="">Current working batch</option>
+                        @if (Settings.GetValueOrDefault("sourceId") is { Length: > 0 } missing && !Sources.Any(source => source.Id == missing))
+                        { <option value="@missing">Missing source: @missing</option> }
+                        @foreach (var source in Sources) { <option value="@source.Id">@source.Id</option> }
+                    </select>
+                </label>
+                <label>Parsed format
+                    <select class="selector" value="@Format" @onchange="FormatChanged">
+                        <option value="Auto">JSON / XML (auto)</option><option value="Json">JSON</option><option value="Xml">XML</option><option value="Text">Text</option>
+                    </select>
+                </label>
+                <label>Record path <input class="mapping-input" value='@InputText(_map, "record", _map.RecordPath)' @oninput='e => UpdateInput(_map, "record", "Parsed-data record path", e.Value?.ToString())' @onchange='e => CommitInput(_map, "record", e.Value?.ToString(), SetRecordPath)' placeholder="Root, or /Orders/Order" /></label>
+                <HelpTooltip Label="Record selection">The selected array is mapped once per item. An object, scalar or null is one record; an empty array produces []. For XML use the discovered root/element path; repeated sibling elements become arrays. Object and Repeating array mappings have child templates with paths relative to their selected object/item. Root means the original selected record, and Parent means its containing template input. Other sources pass through unchanged.</HelpTooltip>
+            </div>
+            <label>Sample content <select class="selector" aria-label="Protocol sample content" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option>@if (UpstreamSteps is not null) { <option value="Upstream">Raw sample through preceding mappings</option> }</select></label>
+            @if (_sampleMode is "Source" or "Upstream")
+            {
+                <label>Sample parser <select class="selector" aria-label="Protocol sample parser" @bind="_sampleSource" @bind:after="InvalidateSample"><option value="">Choose a source parser</option>@foreach (var source in Sources) { <option value="@source.Id">@source.Id (@source.Module)</option> }</select></label>
+                @if (_sampleMode == "Upstream") { <p>This runs only the selected source's supplied sample through its parser and preceding parsed-data mapping stages. Other sources, fetches, joins, renderers and deliveries are not run; unsupported preceding stages stop inspection.</p> }
+                <p class="warning-panel">The selected parser runs as trusted code in the service process and may perform arbitrary I/O; it is not sandboxed. Config/secret references are not resolved. Use non-sensitive samples.</p>
+                <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="TrustedPluginsChanged" /> I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview</label>
+            }
+            <InputFile OnChange="ReadFileAsync" aria-label="Protocol mapping sample file" />
+            <label>Sample input <textarea class="mapping-input" aria-label="Protocol parsed sample input" rows="6" value="@_sample" @oninput="SetSampleInput"></textarea></label>
+            <button type="button" class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
+            <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
+            <label>Expected JSON output (optional) <textarea class="mapping-input" aria-label="Protocol expected output" rows="6" value="@_expected" @oninput="ExpectedChanged"></textarea></label>
+            <details><summary>Discover from target sample</summary>
+                <textarea aria-label="Target structured sample" class="mapping-input" rows="6" value="@_targetSample" @oninput="SetTargetSample"></textarea>
+                <button type="button" class="secondary-button" @onclick="InspectTargetAsync">Discover output fields</button>
+                <button type="button" class="secondary-button" disabled="@(!TargetHints.Except(CurrentOutputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(false, discoveryOwner, discoverySnapshot, discoveryScope, discoveryTargetHints)">Add discovered target paths to this scope</button>
+                <p class="field-hint">Discovery creates transient hints, not validation rules. Adding paths changes the draft; save the flow to persist them.</p>
+            </details>
         </div>
+        <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
         <nav class="mapping-scope" aria-label="Mapping scope">
             <strong>Editing: @ScopeLabel</strong>
             @if (_scopes.Count > 0) { <button class="secondary-button" @onclick="LeaveScope">Back to parent mappings</button> }
-            <p>Input paths and output paths below are relative to this template. Use the source scope selectors to read a parent or root record.</p>
+            @if (_scopes.Count > 0) { <p>Paths are relative to this template; connection settings can also read parent or root records.</p> }
         </nav>
+        <section aria-label="Get started with mapping">
+            <p>Drag a source to a target, or select both and connect. Use objects or repeats for nested data.</p>
+            <button type="button" class="secondary-button" @onclick="() => _view = MapView.Protocol">Set up inputs and examples</button>
+        </section>
         <div class="map-options" role="group" aria-label="Add tree paths">
             <label>New source path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-input", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-input", $"New input in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
             <button type="button" class="secondary-button" @onclick="AddInput">Add source path</button>
@@ -78,8 +111,10 @@
         <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="VisibleOutputFields" Fields="CurrentFields"
                            SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" Disabled="@(_busy || _loadFailed)"
                            InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
+                           DragScope="@CurrentScopeOwner" DragRevision="@_revision" DragSourceIdentity="@_sourceHints" DragTargetIdentity="@TargetHints"
+                           PathsDropped="DropCanvasPaths" DropRejected="RejectCanvasDrop"
                            Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
-        <p class="field-hint">Add paths above or use tree and connection settings to discover a target sample. Use the Test tab to discover source paths and test this map. This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
+        <p class="field-hint">This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
         <details open="@_showDetails">
         <summary>Tree and connection settings</summary>
         <div class="map-board">
@@ -190,13 +225,7 @@
                         <li><button class="field-node" draggable="true" aria-pressed="@(_selectedOutput == path)" @onclick="() => AssignOutput(path)" @ondragstart="() => BeginOutputDrag(path)" @ondragend="ClearDrag" @ondragover:preventDefault @ondrop="() => DropOnOutput(path)" @ondrop:stopPropagation>@path</button>@if (!CurrentOutputFields.Contains(path, StringComparer.Ordinal) && TargetHints.Contains(path, StringComparer.Ordinal)) { <span> Sample hint (not saved)</span> }</li>
                     }
                 </ul>
-                <details><summary>Discover from target sample</summary>
-                    <textarea aria-label="Target structured sample" class="mapping-input" rows="6" value="@_targetSample" @oninput="SetTargetSample"></textarea>
-                    <button class="secondary-button" @onclick="InspectTargetAsync">Discover output fields</button>
-                    <button type="button" class="secondary-button" disabled="@(!TargetHints.Except(CurrentOutputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(false, discoveryOwner, discoverySnapshot, discoveryScope, discoveryTargetHints)">Add discovered target paths to this scope</button>
-                    <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. These remain path hints, not validation rules.</p>
-                </details>
-            </section>
+                </section>
         </div>
         </details>
         </div>
@@ -207,9 +236,9 @@
             <label class="field-label"><input type="checkbox" @bind="_allowTrustedPlugins" @bind:after="TrustedPluginsChanged" /> I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview</label>
             <div class="map-options">
                 <label>Sample content
-                    <select class="selector" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option></select>
+                    <select class="selector" @bind="_sampleMode" @bind:after="ClearBinary"><option value="Parsed">Already parsed data</option><option value="Source">Raw sample through source parser</option>@if (UpstreamSteps is not null) { <option value="Upstream">Raw sample through preceding mappings</option> }</select>
                 </label>
-                @if (_sampleMode == "Source")
+                @if (_sampleMode is "Source" or "Upstream")
                 {
                     <label>Sample parser
                         <select class="selector" @bind="_sampleSource" @bind:after="InvalidateSample">
@@ -217,7 +246,7 @@
                             @foreach (var source in Sources) { <option value="@source.Id">@source.Id (@source.Module)</option> }
                         </select>
                     </label>
-                    <HelpTooltip Label="Sample parser execution">Runs the selected installed parser with its current settings on supplied sample bytes. The preview orchestrator does not run fetch, augment, renderer or delivery stages. Parsers are trusted plugin code and may perform arbitrary I/O. Config/secret references are not resolved here. Use non-sensitive test data. Binary samples are limited to 10 MiB.</HelpTooltip>
+                    <HelpTooltip Label="Sample parser execution">Runs the selected installed parser with its current settings on supplied sample bytes. The optional preceding-mappings mode also runs supported parsed-data augments for that source only; it is not whole-flow execution. Fetch, other sources, renderers and delivery are not run. Plugins are trusted and may perform arbitrary I/O. Config/secret references are not resolved here. Binary samples are limited to 10 MiB.</HelpTooltip>
                 }
             </div>
             <InputFile OnChange="ReadFileAsync" aria-label="Mapping sample file" />
@@ -250,10 +279,10 @@
         </div>
     </fieldset>
     <div hidden="@(_view != MapView.Json)" aria-label="Mapping JSON source view">
-        <p class="field-hint">This parsed-data mapping JSON is the authoritative definition for this map, not XSLT or a general-purpose JSON transform. Paste or load a UTF-8 document, then review and confirm replacement. Save the flow to persist it. Other map types retain their own representations.</p>
-        <InputFile OnChange="ReadMappingFileAsync" aria-label="Load mapping JSON file" disabled="@(_busy || HasRawDraft)" accept=".json,application/json" />
-        @if (HasRawDraft) { <p role="status">Unapplied JSON is retained. Apply it or discard it before loading a file.</p> }
+        <p class="field-label">Format: JSON</p>
+        <p class="field-hint">Review changes before applying. Download contains the applied draft, not unsaved text.</p>
         <textarea class="mapping-input" aria-label="Parsed-data mapping JSON" rows="15" disabled="@_busy" value='@InputText(_rawOwner, "json", Settings.GetValueOrDefault("mappingJson", ""))' @oninput='e => UpdateInput(_rawOwner, "json", "Parsed-data mapping JSON", e.Value?.ToString())' @onchange="RequestJsonChange"></textarea>
+        <MappingSourceDownload Source='@Settings.GetValueOrDefault("mappingJson", "")' Owner="Settings" Disabled="@HasRawDraft" />
         <button type="button" class="secondary-button" disabled="@(_busy || !HasRawDraft)" @onclick="ReviewRawJson">Review JSON replacement</button>
         <button type="button" class="secondary-button" disabled="@(_busy || !HasRawDraft)" @onclick="DiscardRawJson">Discard unapplied JSON</button>
     </div>
@@ -264,6 +293,7 @@
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<ParsedMappingSourceViewModel> Sources { get; set; } = [];
+    [Parameter] public IReadOnlyList<ParsedDataUpstreamStepViewModel>? UpstreamSteps { get; set; }
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
@@ -273,7 +303,7 @@
     private MappingWorkspaceSession? _scopeWorkspace;
     private MappingOwnerIdentity? _scopeParentIdentity;
     private string? _workspaceSnapshot;
-    private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, Sources }, Options);
+    private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, Sources, UpstreamSteps }, Options);
     private sealed record ParsedTargetHint(string Scope, string[] Paths);
     private sealed record ParsedMapWorkspaceDraft(string SourceSnapshot, string? Parsed, string[] Samples, int SampleIndex,
         string SampleMode, string SampleSource, string? Binary, string? FileName, string? SampleContentType,
@@ -446,7 +476,7 @@
     private Dictionary<string, string>? _loadedOwner;
     private MappingSnapshot _currentSnapshot;
     private bool _restoring;
-    private enum MapView { Graphical, Json, Test }
+    private enum MapView { Graphical, Json, Test, Protocol }
     private MapView _view;
     private bool HasRawDraft => Inputs.Get(InputKey(_rawOwner, "json")) is not null;
     private Action? _pendingChange;
@@ -460,6 +490,7 @@
     private readonly Dictionary<object, IReadOnlyList<string>> _targetHints = new(ReferenceEqualityComparer.Instance);
     private int _sampleIndex, _revision, _operationRevision;
     private bool _busy, _loadFailed, _showDetails, _allowTrustedPlugins;
+    private sealed record ScopeIdentity(string Kind, string TargetPath, string SourcePath, string SourceScope);
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
@@ -625,13 +656,36 @@
         PushHistory(_undo, _currentSnapshot);
         _redo.Clear();
     }
+    private static bool MatchesScope(ParsedDataFieldViewModel field, ScopeIdentity scope)
+        => field.Kind == scope.Kind && field.TargetPath == scope.TargetPath
+            && field.SourcePath == scope.SourcePath && field.SourceScope == scope.SourceScope;
     private void Restore(MappingSnapshot snapshot)
     {
+        var scopes = new List<ScopeIdentity>();
+        var siblings = _map.Fields;
+        var ambiguousScope = false;
+        foreach (var field in _scopes)
+        {
+            var identity = new ScopeIdentity(field.Kind, field.TargetPath, field.SourcePath, field.SourceScope);
+            var matches = siblings.Where(candidate => MatchesScope(candidate, identity)).Take(2).ToArray();
+            if (matches.Length != 1 || !ReferenceEquals(matches[0], field)) { ambiguousScope = true; break; }
+            scopes.Add(identity);
+            siblings = field.Fields;
+        }
         if (snapshot.Exists) Settings["mappingJson"] = snapshot.Value!;
         else Settings.Remove("mappingJson");
         _restoring = true;
         try { OnParametersSet(); }
         finally { _restoring = false; }
+        if (_loadFailed) return;
+        foreach (var scope in scopes)
+        {
+            var matches = CurrentFields.Where(field => MatchesScope(field, scope)).Take(2).ToArray();
+            if (matches.Length != 1) { ambiguousScope = true; break; }
+            _scopes.Add(matches[0]);
+        }
+        if (ambiguousScope)
+            _notice = "The previous template scope no longer exists or is ambiguous after the history change. The nearest unambiguous parent scope is shown.";
     }
     private void Undo()
     {
@@ -751,6 +805,14 @@
     }
     private void SelectCanvasInput(string path) { CancelChange(); _selectedMapping = null; _selectedInput = path; _error = null; }
     private void SelectCanvasOutput(string path) { CancelChange(); _selectedMapping = null; _selectedOutput = path; _error = null; }
+    private void RejectCanvasDrop() => _error = "The map, scope or discovered paths changed during the drag. Select the fields again; the map is unchanged.";
+    private void DropCanvasPaths((string Source, string Target) paths)
+    {
+        if (!CurrentOwner()) { RejectCanvasDrop(); return; }
+        SelectCanvasInput(paths.Source);
+        SelectCanvasOutput(paths.Target);
+        Connect();
+    }
     private void AddCanvasConstant() => AddCanvasTemplate("Constant");
     private void AddCanvasTemplate(string kind)
     {
@@ -971,12 +1033,12 @@
         {
             _fileName = args.File.Name;
             _sampleContentType = args.File.ContentType;
-            await using var stream = args.File.OpenReadStream(_sampleMode == "Source" ? 10 * 1024 * 1024 : 1_000_000);
+            await using var stream = args.File.OpenReadStream(_sampleMode is "Source" or "Upstream" ? 10 * 1024 * 1024 : 1_000_000);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
             if (operation != _operationRevision || revision != _revision
                 || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
-            if (_sampleMode == "Source") { _binary = Convert.ToBase64String(buffer.ToArray()); _sample = ""; }
+            if (_sampleMode is "Source" or "Upstream") { _binary = Convert.ToBase64String(buffer.ToArray()); _sample = ""; }
             else { _sample = new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray()).TrimStart('\uFEFF'); _binary = null; }
             RecordWorkspaceMutation();
             await InspectAsync();
@@ -990,18 +1052,22 @@
         var operation = ++_operationRevision;
         _busy = true; _error = _notice = null; InvalidateSample();
         var revision = _revision;
-        var signature = JsonSerializer.Serialize(new { Settings, Sources });
+        var signature = WorkspaceSnapshot;
         var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
             ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "InspectSource", WorkspaceSnapshot) : null;
         try
         {
-            var source = _sampleMode == "Source" ? Sources.FirstOrDefault(source => source.Id == _sampleSource) : null;
-            if (_sampleMode == "Source" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
+            var source = _sampleMode is "Source" or "Upstream" ? Sources.FirstOrDefault(source => source.Id == _sampleSource) : null;
+            if (_sampleMode is "Source" or "Upstream" && source is null) throw new InvalidOperationException("Choose a source parser for this raw sample.");
+            if (_sampleMode == "Upstream" && UpstreamSteps is null) throw new InvalidOperationException("Upstream stages are unavailable for this mapping owner.");
+            var upstream = _sampleMode == "Upstream" && source is not null
+                ? new ParsedDataUpstreamRequestViewModel(source.Id, Settings.GetValueOrDefault("sourceId", ""), UpstreamSteps!.Select(step => new ParsedDataUpstreamStepViewModel(step.Module, new(step.Settings), step.Id)).ToArray(),
+                    Settings.Keys.Any(key => string.Equals(key, "conditionJson", StringComparison.OrdinalIgnoreCase))) : null;
             var inspection = await ApiClient.InspectParsedDataAsync(new(_sample, Format, _map.RecordPath, source?.Module,
-                source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType, _allowTrustedPlugins), default);
+                source is null ? null : new(source.Settings), source is null ? null : _binary, _fileName, _sampleContentType, _allowTrustedPlugins, upstream), default);
             if (operation != _operationRevision || revision != _revision
                 || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
-            if (signature != JsonSerializer.Serialize(new { Settings, Sources })) { _notice = "Source or parser settings changed. Discover the sample again."; PersistWorkspaceState(); return; }
+            if (signature != WorkspaceSnapshot) { _notice = "Source, parser or upstream mapping settings changed. Discover the sample again."; PersistWorkspaceState(); return; }
             var fields = _map.InputFields.Concat(inspection.Fields).Distinct(StringComparer.Ordinal).ToList();
             if (fields.Count > 256) throw new InvalidOperationException("Combined manual and discovered inputs exceed 256 paths. Remove unused fields or use a smaller sample.");
             _sourceHints = inspection.Fields.ToArray();
@@ -1010,7 +1076,16 @@
             _notice = $"Discovered {inspection.Fields.Count} transient paths across {inspection.RecordCount} sample record(s). Hints and sample values are retained only in this flow draft.";
             RecordWorkspaceMutation();
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision) { _error = $"Unable to discover input fields: {ex.Message}"; PersistWorkspaceState(); } }
+        catch (Exception ex)
+        {
+            if (operation == _operationRevision && revision == _revision
+                && (workspaceTicket is null || MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) == true))
+            {
+                if (signature == WorkspaceSnapshot) _error = $"Unable to discover input fields: {ex.Message}";
+                else _notice = "Source, parser or upstream mapping settings changed. Discover the sample again.";
+                PersistWorkspaceState();
+            }
+        }
         finally { if (operation == _operationRevision) _busy = false; }
     }
     private async Task InspectTargetAsync()

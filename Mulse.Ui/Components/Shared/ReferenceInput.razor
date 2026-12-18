@@ -24,20 +24,20 @@
     {
         @if (InputKind == "TextArea" && !_masked)
         {
-            <textarea class="sample-textarea" data-reference-editor aria-label="@Label" placeholder="@Placeholder" @bind:get="Value" @bind:set="SetValueAsync" @bind:event="oninput"
+            <textarea class="sample-textarea" data-reference-editor aria-label="@Label" placeholder="@Placeholder" @bind:get="Value" @bind:set="SetValueAsync" @bind:event="oninput" @onfocus="OnFocus" @onblur="OnBlur"
                       role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off"></textarea>
         }
         else
         {
             <input class="mapping-input" data-reference-editor aria-label="@Label" placeholder="@Placeholder" type="@(_masked ? "password" : "text")"
-                   inputmode="@(InputKind == "Number" ? "decimal" : null)" @bind:get="Value" @bind:set="SetValueAsync" @bind:event="oninput"
+                   inputmode="@(InputKind == "Number" ? "decimal" : null)" @bind:get="Value" @bind:set="SetValueAsync" @bind:event="oninput" @onfocus="OnFocus" @onblur="OnBlur"
                    role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" />
         }
         @if (InputKind == "Password")
         {
             <button type="button" class="secondary-button" aria-pressed="@(!_masked ? "true" : "false")" @onclick="() => _masked = !_masked">@(_masked ? "Show value" : "Hide value")</button>
         }
-        <button type="button" class="secondary-button" aria-expanded="@_showPicker" @onclick="() => _showPicker = !_showPicker">Insert stored reference...</button>
+        @if (ShowReferencePicker) { <button type="button" class="secondary-button" aria-expanded="@_showPicker" @onclick="() => _showPicker = !_showPicker">Insert stored reference...</button> }
         @if (IsChoice)
         {
             <button type="button" class="secondary-button" @onclick="UseLiteralAsync">Use literal value</button>
@@ -77,6 +77,13 @@
     [Parameter] public string? SettingKey { get; set; }
     [Parameter] public IReadOnlyList<ModuleSettingOptionViewModel> Options { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public bool DeferRenderWhileEditing { get; set; }
+    [Parameter] public bool ShowReferencePicker { get; set; } = true;
+    private bool _editing;
+    // Older server renders must not replace text already typed in the browser.
+    protected override bool ShouldRender() => !DeferRenderWhileEditing || !_editing;
+    private void OnFocus() => _editing = true;
+    private void OnBlur() => _editing = false;
     private bool IsChoice => InputKind is "Boolean" or "Select";
     private bool _useReference;
     private bool _masked;

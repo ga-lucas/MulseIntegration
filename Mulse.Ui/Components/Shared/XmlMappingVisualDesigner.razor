@@ -4,7 +4,7 @@
 @inject IMulseApiClient ApiClient
 
 <section class="visual-mapping" aria-label="Visual XML mapping designer">
-    <h4>Visual mapping designer <HelpTooltip Label="Visual connections">Select a supported source and target field, then Connect fields. Select a connection or operation to edit its settings below. Lines show saved assignments, not execution approval.</HelpTooltip></h4>
+    <h4>Design map <HelpTooltip Label="Visual connections">Select a supported source and target field, then Connect fields. Select a connection or operation to edit its settings below. Lines show saved assignments, not execution approval.</HelpTooltip></h4>
     @if (_error is not null)
     {
         <p class="status-banner error" role="alert">@_error</p>
@@ -22,7 +22,7 @@
         <span aria-live="polite">Target: @(_treeTargetPath ?? "none selected")</span>
         <button class="secondary-button" disabled="@(!CanConnectSelected || TargetOccupied)" @onclick="ConnectAsync">Connect fields</button>
         <button type="button" class="secondary-button" disabled="@(_target is null || !CanConnectTarget(_target) || TargetOccupied)" @onclick="AddConstantAsync">Add constant to selected target</button>
-        @if (_source is not null && _target is not null && XmlMappingGraph.CanCreateFirstRepeat(Map, _source, _target))
+        @if (_source is not null && _target is not null && XmlMappingGraph.CanCreateRepeat(Map, _source, _target))
         {
             <button type="button" class="secondary-button" @onclick="CreateRepeatAsync">Review repeating-record connection</button>
         }
@@ -48,7 +48,7 @@
             <button type="button" class="secondary-button" @onclick="() => RemoveRecordCondition.InvokeAsync(selectedCondition)">Review removing selected record condition</button>
         }
     </div>
-    <p class="field-hint">Source: @(SourceTree is not null ? "inspected XSDs" : _savedSource is not null ? "saved validation XSDs" : "saved paths only") / Target: @(TargetTree is not null ? "inspected XSDs" : _savedTarget is not null ? "saved validation XSDs" : "saved paths only")
+    <p class="field-hint">Source: @(SourceTree is not null ? "inspected XSDs" : _savedSource is not null ? "saved validation XSDs" : _inferredSource is not null ? "sample hints" : "saved paths only") / Target: @(TargetTree is not null ? "inspected XSDs" : _savedTarget is not null ? "saved validation XSDs" : _inferredTarget is not null ? "sample hints" : "saved paths only")
         <HelpTooltip Label="Schema trees">Upload/inspect XSDs above to expose unmapped fields. Attached schemas reload on reopen. Inspection does not attach runtime validation. Without schemas, paths are unverified and can be manually linked; links start with fail-on-missing behavior. Scalar fields inside matching configured repeat scopes can be linked; independently repeating and unsupported fields cannot. Optional-source to optional-target links start with Omit; review the policy in field settings.</HelpTooltip>
     </p>
     @{
@@ -72,7 +72,7 @@
     }
     <section aria-label="Shared tree mapping view">
         <h4>Source to target</h4>
-        <p class="field-hint">Select supported source and target schema fields, then connect them using the actions above. A supported non-repeating scalar target can also receive an initially empty constant; edit its text in field settings. Inspect XSDs or infer sample hints in the advanced controls to show unmapped fields. Saved paths without schema or sample information cannot be connected here. Select a connection to open its settings below. Formula value inputs are shown as lines; condition inputs are not.</p>
+        <p class="field-hint">Drag a source to a target, or select both and connect. Select a connection to edit it. Set up schemas and examples in Protocol.</p>
         <MappingCapabilities Kind="MappingCapabilityKind.NativeXml" />
         @if (_treeSourcePath is not null && sourceDetails.TryGetValue(_treeSourcePath, out var sourceDetail))
         { <p role="status">Source: @sourceDetail.Description</p> }
@@ -81,7 +81,9 @@
         <TreeMappingSurface InputPaths="@allSources.Select(node => node.Path).ToArray()" OutputPaths="@allTargets.Select(node => node.Path).ToArray()"
                             InputDetails="@sourceDetails" OutputDetails="@targetDetails"
                             Connections="@XmlTreeMappingProjection.Connections(Map)" SelectedInput="@_treeSourcePath" SelectedOutput="@_treeTargetPath"
-                            SelectedConnection="@TreeSelectedIndex" InputSelected="SelectTreeSource" OutputSelected="SelectTreeTarget" ConnectionSelected="SelectTreeConnectionAsync" />
+                            SelectedConnection="@TreeSelectedIndex" InputSelected="SelectTreeSource" OutputSelected="SelectTreeTarget" ConnectionSelected="SelectTreeConnectionAsync"
+                            DragScope="@Map" DragRevision="@MapRevision" DragSourceIdentity="@(SourceTree ?? _savedSource ?? _inferredSource)" DragTargetIdentity="@(TargetTree ?? _savedTarget ?? _inferredTarget)"
+                            PathsDropped="DropTreePathsAsync" DropRejected="RejectStaleDrop" />
     </section>
     <details>
     <summary>XML schema and advanced graphical controls</summary>
@@ -412,6 +414,7 @@
 
 @code {
     [Parameter, EditorRequired] public XmlMappingViewModel Map { get; set; } = new();
+    [Parameter] public int MapRevision { get; set; }
     [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
     [Parameter] public XmlSchemaTreeViewModel? SourceTree { get; set; }
     [Parameter] public XmlSchemaTreeViewModel? TargetTree { get; set; }
@@ -497,6 +500,20 @@
         }
         else if (matches.Length == 1) SelectTarget(matches[0]);
     }
+    private void RejectStaleDrop() => _error = "The map or schema changed during the drag. Select the fields again; the map is unchanged.";
+    private async Task DropTreePathsAsync((string Source, string Target) paths)
+    {
+        _source = _target = null;
+        _treeSourcePath = _treeTargetPath = null;
+        _error = null;
+        SelectTreeSource(paths.Source);
+        if (_source is null) { _error ??= "The source path is not a supported schema or sample field; the map is unchanged."; return; }
+        SelectTreeTarget(paths.Target);
+        if (_target is null) { _error ??= "The target path is not a supported schema or sample field; the map is unchanged."; return; }
+        if (XmlMappingGraph.CanCreateRepeat(Map, _source, _target)) { await CreateRepeatAsync(); return; }
+        if (TargetOccupied) { _error = "This target already has a mapping. Use Review source replacement to change it; the map is unchanged."; return; }
+        await ConnectAsync();
+    }
     private XmlSchemaSelectionViewModel? _source;
     private XmlSchemaSelectionViewModel? _target;
     private string? _treeSourcePath, _treeTargetPath;
@@ -515,6 +532,10 @@
     private string _targetSample = string.Empty;
     private XmlSchemaTreeViewModel? _inferredSource;
     private XmlSchemaTreeViewModel? _inferredTarget;
+    [Parameter] public XmlSchemaTreeViewModel? InitialSourceHints { get; set; }
+    [Parameter] public XmlSchemaTreeViewModel? InitialTargetHints { get; set; }
+    private bool _initializedHints;
+    public (XmlSchemaTreeViewModel? Source, XmlSchemaTreeViewModel? Target) SnapshotHints() => (_inferredSource, _inferredTarget);
     private string? _hintError;
     private string? _manualSourcePath;
     private string? _manualTargetPath;
@@ -549,6 +570,12 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!_initializedHints)
+        {
+            _initializedHints = true;
+            _inferredSource = InitialSourceHints;
+            _inferredTarget = InitialTargetHints;
+        }
         _replacementSourcePath ??= Map.Fields.FirstOrDefault(field => field.Expression is null && field.Constant is null && field.Condition is null)?.SourcePath;
         _replacementTargetPath ??= Map.Fields.FirstOrDefault(field => field.Expression is null && field.Constant is null && field.Condition is null)?.TargetPath;
         if (!ReferenceEquals(SourceTree, _lastSourceTree)) { _source = null; _treeSourcePath = null; _lastSourceTree = SourceTree; }
@@ -608,9 +635,9 @@
 
     private async Task CreateRepeatAsync()
     {
-        if (_source is null || _target is null || !XmlMappingGraph.CanCreateFirstRepeat(Map, _source, _target))
+        if (_source is null || _target is null || !XmlMappingGraph.CanCreateRepeat(Map, _source, _target))
         {
-            _error = "Select supported first repeating records from compatible schemas in an otherwise empty map.";
+            _error = "Select compatible repeating records with matching existing parent scopes and no overlapping mappings or conditions.";
             return;
         }
         _error = null;
@@ -756,6 +783,19 @@
         }
     }
 
+    public string? InferFixtureHints(XmlMappingViewModel owner, string? sample, bool source)
+    {
+        if (!ReferenceEquals(owner, Map)) return "The graphical mapping changed. Reopen Protocol and inspect the sample again.";
+        if (source ? SourceTree is not null || _savedSource is not null || Map.SourceSchemas.Count > 0
+                   : TargetTree is not null || _savedTarget is not null || Map.TargetSchemas.Count > 0)
+            return "An inspected or attached XSD takes precedence for this end. Remove or clear it before using sample hints.";
+        var tree = XmlMappingGraph.InferTree(sample, Map.Namespaces, out var error);
+        if (tree is null) return error ?? "Unable to infer XML sample hints.";
+        ApplyInferredTree(tree, source);
+        StateHasChanged();
+        return null;
+    }
+
     private void Infer(bool source)
     {
         if ((source ? _sourceSample : _targetSample).Length > XmlMappingGraph.MaxInteractiveSampleCharacters)
@@ -766,6 +806,12 @@
         var tree = XmlMappingGraph.InferTree(source ? _sourceSample : _targetSample, Map.Namespaces, out var error);
         _hintError = error;
         if (tree is null) return;
+        ApplyInferredTree(tree, source);
+    }
+
+    private void ApplyInferredTree(XmlSchemaTreeViewModel tree, bool source)
+    {
+        _hintError = null;
         if (source) { _inferredSource = tree; _source = null; _treeSourcePath = null; _sourceSample = string.Empty; _collapsedSource.Clear(); }
         else { _inferredTarget = tree; _target = null; _treeTargetPath = null; _targetSample = string.Empty; _collapsedTarget.Clear(); }
     }

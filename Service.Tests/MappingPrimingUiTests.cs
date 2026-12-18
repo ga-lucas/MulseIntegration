@@ -36,6 +36,8 @@ public sealed class MappingPrimingUiTests
         var targetTree = Assert.IsType<XmlSchemaTreeViewModel>(Field(primer, "_targetTree").GetValue(primer));
         Assert.Equal("Input", Assert.Single(sourceTree.Roots).Name);
         Assert.Equal("Output", Assert.Single(targetTree.Roots).Name);
+        Assert.Same(sourceTree, primer.GetSourceTree(primer.Owner));
+        Assert.Null(primer.GetSourceTree(new Dictionary<string, string>()));
         Assert.Equal(new[] { source, target }, handler.Schemas);
         Assert.Equal(source, Field(primer, "_sourceSchema").GetValue(primer));
         Assert.Equal(target, Field(primer, "_targetSchema").GetValue(primer));
@@ -45,6 +47,94 @@ public sealed class MappingPrimingUiTests
         Assert.Same(targetTree, Field(primer, "_targetTree").GetValue(primer));
         Assert.Equal(source, Field(primer, "_sourceSchema").GetValue(primer));
         Assert.Equal(target, Field(primer, "_targetSchema").GetValue(primer));
+        Invoke(primer, "SetSchema", source + " ", true);
+        Assert.Null(primer.GetSourceTree(primer.Owner));
+    }
+
+    [Fact]
+    public void XsltSampleHints_AreBoundedAndScopedToTheirOwner()
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("sample hints");
+        using var primer = new MappingSchemaPrimer();
+        Property(primer, "MappingWorkspace").SetValue(primer, session);
+        Property(primer, "ParentOwnerScope").SetValue(primer, session.Root);
+        var first = new Dictionary<string, string> { ["xsltText"] = "first" };
+        var second = new Dictionary<string, string> { ["xsltText"] = "second" };
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        Invoke(primer, "SetSourceSample", "<Input xmlns='urn:input'><Value>one</Value></Input>");
+        Invoke(primer, "InspectSourceSample");
+        var tree = Assert.IsType<XmlSchemaTreeViewModel>(primer.GetSourceSampleTree(first));
+        Assert.Single(Assert.Single(tree.Roots).Fields);
+        Assert.Null(primer.GetSourceSampleTree(second));
+        Property(primer, "Owner").SetValue(primer, second);
+        Invoke(primer, "OnParametersSet");
+        Assert.Null(primer.GetSourceSampleTree(second));
+        Assert.Equal("", Field(primer, "_sourceSample").GetValue(primer));
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        Assert.NotNull(primer.GetSourceSampleTree(first));
+        Invoke(primer, "SetSourceSample", "<!DOCTYPE Input [<!ENTITY x 'bad'>]><Input>&x;</Input>");
+        Assert.Null(primer.GetSourceSampleTree(first));
+        Invoke(primer, "InspectSourceSample");
+        Assert.Null(primer.GetSourceSampleTree(first));
+        Assert.Contains("prohibited", (string)Field(primer, "_error").GetValue(primer)!);
+        Invoke(primer, "SetSourceSample", new string('x', XmlMappingGraph.MaxInteractiveSampleCharacters + 1));
+        Assert.Contains("limited", (string)Field(primer, "_error").GetValue(primer)!);
+        Assert.Equal("first", first["xsltText"]);
+    }
+
+    [Fact]
+    public void XsltTestSampleDiscovery_RejectsInvalidOrStaleInputWithoutReplacingHints()
+    {
+        using var primer = new MappingSchemaPrimer();
+        var owner = new object();
+        Property(primer, "Owner").SetValue(primer, owner);
+        Invoke(primer, "OnParametersSet");
+        const string sample = "<Input><Value/></Input>";
+        Invoke(primer, "SetSourceSample", sample);
+        Invoke(primer, "InspectSourceSample");
+        var tree = Assert.IsType<XmlSchemaTreeViewModel>(primer.GetSourceSampleTree(owner));
+
+        Assert.Contains("owner changed", primer.InspectTestSample(new object(), sample));
+        Assert.Contains("not well formed", primer.InspectTestSample(owner, "<Input>"));
+        Assert.Contains("limited", primer.InspectTestSample(owner, new string('x', XmlMappingGraph.MaxInteractiveSampleCharacters + 1)));
+        Assert.Same(tree, primer.GetSourceSampleTree(owner));
+        Assert.Equal(sample, Field(primer, "_sourceSample").GetValue(primer));
+    }
+
+    [Theory]
+    [InlineData("", "Paste a sample")]
+    [InlineData("<Input>", "not well formed")]
+    public void XsltSampleHints_InvalidInputNeverProducesHints(string sample, string message)
+    {
+        using var primer = new MappingSchemaPrimer();
+        var owner = new object();
+        Property(primer, "Owner").SetValue(primer, owner);
+        Invoke(primer, "OnParametersSet");
+        Invoke(primer, "SetSourceSample", "<Input><Value/></Input>");
+        Invoke(primer, "InspectSourceSample");
+        Assert.NotNull(primer.GetSourceSampleTree(owner));
+        Invoke(primer, "SetSourceSample", sample);
+        Invoke(primer, "InspectSourceSample");
+        Assert.Null(primer.GetSourceSampleTree(owner));
+        Assert.Contains(message, (string)Field(primer, "_error").GetValue(primer)!);
+    }
+
+    [Fact]
+    public void XsltSampleHints_StandaloneOwnerSwitchClearsInspection()
+    {
+        using var primer = new MappingSchemaPrimer();
+        var first = new object(); var second = new object();
+        Property(primer, "Owner").SetValue(primer, first);
+        Invoke(primer, "OnParametersSet");
+        Invoke(primer, "SetSourceSample", "<Input><Value/></Input>");
+        Invoke(primer, "InspectSourceSample");
+        Assert.NotNull(primer.GetSourceSampleTree(first));
+        Property(primer, "Owner").SetValue(primer, second);
+        Invoke(primer, "OnParametersSet");
+        Assert.Null(primer.GetSourceSampleTree(second));
+        Assert.Equal("", Field(primer, "_sourceSample").GetValue(primer));
     }
 
     [Theory]
@@ -118,6 +208,8 @@ public sealed class MappingPrimingUiTests
         Invoke(primer, "OnParametersSet");
         Assert.Equal(schema, Field(primer, "_sourceSchema").GetValue(primer));
         Assert.Equal(firstScope.Identity, Assert.IsType<MappingOwnerScope>(Field(primer, "_workspaceScope").GetValue(primer)).Identity);
+        session.BeginDraft("replacement");
+        Assert.Null(primer.GetSourceTree(first));
     }
 
     [Fact]

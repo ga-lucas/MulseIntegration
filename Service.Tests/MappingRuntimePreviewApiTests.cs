@@ -496,6 +496,87 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("count", 2, 64)]
+    [InlineData("payload", 4, 4)]
+    [InlineData("payload-bytes", 4, 4)]
+    [InlineData("metadata", 16, 16)]
+    [InlineData("metadata-bytes", 16, 16)]
+    public async Task DispatchAggregateLimits_StopBeforeLaterInvocationsAndReturnNoPartialOutput(string limit, int allowedCalls, int allowedOutputs)
+    {
+        var invoker = new ExpandingRenderInvoker(limit);
+        await using var server = await StartAsync(invoker);
+        MappingRuntimePreviewRequest Request(int count) => new(1, RenderDispatchDefinition.ModuleId, "Synthetic",
+            DispatchSettings("PerPayload", ""),
+            Enumerable.Range(0, count).Select(index => Payload("input", $"{index}.xml", "sample", "A")).ToArray());
+
+        using var atLimit = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", Request(allowedCalls), TestContext.Current.CancellationToken);
+        atLimit.EnsureSuccessStatusCode();
+        var result = await atLimit.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(result);
+        Assert.Equal(allowedOutputs, result.Outputs.Count);
+        Assert.Equal(allowedCalls, invoker.CallCount);
+
+        invoker.CallCount = 0;
+        using var overLimit = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", Request(allowedCalls + 2), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, overLimit.StatusCode);
+        Assert.Equal(allowedCalls + 1, invoker.CallCount);
+        var body = await overLimit.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("aggregate output count, payload or metadata limit", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DispatchAggregateLimits_ApplyAcrossSelectionGroupsBeforeLaterGroupsRun()
+    {
+        var invoker = new ExpandingRenderInvoker("count");
+        await using var server = await StartAsync(invoker);
+        var settings = DispatchSettings("PerSelection", "");
+        settings["casesJson"] = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new RenderDispatchCase { Value = "A", Module = "xml-mapping-render", Settings = new() },
+            new RenderDispatchCase { Value = "B", Module = "xml-mapping-render", Settings = new() },
+            new RenderDispatchCase { Value = "C", Module = "xml-mapping-render", Settings = new() },
+            new RenderDispatchCase { Value = "D", Module = "xml-mapping-render", Settings = new() }
+        });
+        MappingRuntimePreviewRequest Request(params string[] selections) => new(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            selections.Select((selection, index) => Payload("input", $"{index}.xml", "sample", selection)).ToArray());
+
+        using var atLimit = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", Request("A", "B", "A"), TestContext.Current.CancellationToken);
+        atLimit.EnsureSuccessStatusCode();
+        var result = await atLimit.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(result);
+        Assert.Equal(64, result.Outputs.Count);
+        Assert.Equal(2, invoker.CallCount);
+
+        invoker.CallCount = 0;
+        using var overLimit = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", Request("A", "B", "C", "D"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, overLimit.StatusCode);
+        Assert.Equal(3, invoker.CallCount);
+        var body = await overLimit.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("aggregate output count, payload or metadata limit", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false, 500000, true)]
+    [InlineData(false, 500001, false)]
+    [InlineData(true, 500000, true)]
+    [InlineData(true, 500001, false)]
+    public async Task InputAndExpectedFixtureLimits_CountUtf8BytesBeforeInvokingRenderer(bool expectedFixture, int characters, bool accepted)
+    {
+        var invoker = new ExpandingRenderInvoker("single");
+        await using var server = await StartAsync(invoker);
+        var value = new string('\u00e9', characters);
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic",
+            DispatchSettings("PerPayload", ""), [Payload("input", "input.xml", expectedFixture ? "sample" : value, "A")],
+            expectedFixture ? [value] : null);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(accepted ? HttpStatusCode.OK : HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(accepted ? 1 : 0, invoker.CallCount);
+        if (!accepted) Assert.DoesNotContain("outputs", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task JoinCrossProductStopsAtComparisonBudgetBeforeProducingPartialOutput()
     {
@@ -876,6 +957,27 @@ public sealed class MappingRuntimePreviewApiTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(new IntegrationBatch([new IntegrationPayload("output", BinaryData.FromString(content), contentType, new Dictionary<string, string>())]));
+        }
+    }
+
+    private sealed class ExpandingRenderInvoker(string limit) : IRenderModuleInvoker
+    {
+        public int CallCount { get; set; }
+
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            var content = limit switch { "payload" => new string('x', 1_000_000), "payload-bytes" => new string('\u00e9', 500_000), _ => "x" };
+            var metadata = limit switch
+            {
+                "metadata" => new Dictionary<string, string> { ["k"] = new string('m', 4095) },
+                "metadata-bytes" => new Dictionary<string, string> { ["k"] = new string('\u00e9', 2047) + "m" },
+                _ => new Dictionary<string, string>()
+            };
+            var payload = new IntegrationPayload("output", BinaryData.FromString(content), "text/plain", metadata);
+            return Task.FromResult(new IntegrationBatch(Enumerable.Repeat(payload, limit == "count" ? 32 : 1).ToArray()));
         }
     }
 

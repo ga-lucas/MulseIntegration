@@ -7,9 +7,20 @@
 <fieldset>
     <legend>Ordered renderer stages</legend>
     <div class="map-tabs" role="group" aria-label="Renderer pipeline mapping views">
-        <button type="button" aria-pressed="@(_view == PipelineView.Graphical ? "true" : "false")" @onclick="() => _view = PipelineView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == PipelineView.Protocol ? "true" : "false")" @onclick="() => _view = PipelineView.Protocol">Protocol</button>
+        <button type="button" aria-pressed="@(_view == PipelineView.Graphical ? "true" : "false")" @onclick="() => _view = PipelineView.Graphical">Design</button>
         <button type="button" aria-pressed="@(_view == PipelineView.Source ? "true" : "false")" @onclick="() => _view = PipelineView.Source">Source</button>
         <button type="button" aria-pressed="@(_view == PipelineView.Test ? "true" : "false")" @onclick="() => _view = PipelineView.Test">Test</button>
+    </div>
+    <div hidden="@(_view != PipelineView.Protocol)" aria-label="Renderer pipeline protocol">
+        @if (!_loadFailed && _stages.Count > 0)
+        {
+            <p class="field-hint">Fixtures are transient and shared with Test. Upstream flow execution is not available.</p>
+            <label class="field-label">Sample input for Test<textarea class="sample-textarea" aria-label="Pipeline protocol input" value="@_testPreview?.SampleFixture" @oninput="SetProtocolSampleAsync"></textarea></label>
+            <label class="field-label">Expected output for Test (optional)<textarea class="sample-textarea" aria-label="Pipeline protocol expected output" value="@_testPreview?.ExpectedFixture" @oninput="SetProtocolExpectedAsync"></textarea></label>
+            @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
+        }
+        else { <p>Add a stage and repair any source errors before supplying preview fixtures.</p> }
     </div>
     <div hidden="@(_view != PipelineView.Graphical)" aria-label="Graphical renderer pipeline view">
     <p>Each stage receives the entire previous output batch. Add stages and move them into execution order. Native pipelines work in scratch flows; they do not translate BizTalk components. Nested pipelines and dispatch stages are not supported.</p>
@@ -61,16 +72,13 @@
     }
     </div>
     <div hidden="@(_view != PipelineView.Source)" aria-label="Renderer pipeline source view">
-        <details open>
-            <summary>Advanced renderer stages JSON</summary>
-            <p class="field-hint">This JSON is the authoritative source for pipeline stage order and stage settings.</p>
-            <textarea class="mapping-input" aria-label="Renderer pipeline stages JSON" value="@Value" @onchange="ReplaceJson"></textarea>
-        </details>
+        <label class="field-label">Format: JSON (renderer stages)</label>
+        <textarea class="mapping-input" aria-label="Renderer pipeline stages JSON" value="@Value" @onchange="ReplaceJson"></textarea>
     </div>
     <div hidden="@(_view != PipelineView.Test)" aria-label="Renderer pipeline test view">
         @if (!_loadFailed && _stages.Count > 0)
         {
-            <XmlMapPreview Module="render-pipeline" Owner="@(Owner ?? this)" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' />
+            <XmlMapPreview @ref="_testPreview" Module="render-pipeline" Owner="@(Owner ?? this)" Settings='@(new Dictionary<string, string> { ["stagesJson"] = Value })' Expanded="true" />
         }
         else
         {
@@ -102,8 +110,11 @@
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool AllowEmpty { get; set; }
     [Parameter] public object? Owner { get; set; }
-    private enum PipelineView { Graphical, Source, Test }
+    private enum PipelineView { Graphical, Source, Test, Protocol }
     private PipelineView _view;
+    private XmlMapPreview? _testPreview;
+    private Task SetProtocolSampleAsync(ChangeEventArgs args) => _testPreview?.SetProtocolSampleAsync(args) ?? Task.CompletedTask;
+    private Task SetProtocolExpectedAsync(ChangeEventArgs args) => _testPreview?.SetProtocolExpectedAsync(args) ?? Task.CompletedTask;
     private readonly List<string> _undo = [];
     private readonly List<string> _redo = [];
     private object? _loadedOwner;

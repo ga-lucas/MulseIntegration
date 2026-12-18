@@ -28,9 +28,9 @@
         <textarea class="sample-textarea" aria-label="Join expected output payloads" value="@_expected" @oninput="e => SetInput(ref _expected, e)"></textarea>
     </label>
     <p class="field-hint">JSON outputs are compared structurally: object property order is ignored, but array order and values are significant. Output and expected JSON are both validated.</p>
-    <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing join..." : "Preview actual join backend")</button>
+    @if (!ProtocolOnly) { <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewAsync">@(_busy ? "Previewing join..." : "Preview actual join backend")</button> }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
-    @if (_preview is { } preview)
+    @if (!ProtocolOnly && _preview is { } preview)
     {
         <div role="status">
             <p>Execution mode: @preview.ExecutionMode (synthetic) / join: @preview.Diagnostics.JoinKind / cardinality: @preview.Diagnostics.Cardinality</p>
@@ -73,6 +73,7 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public string LeftSourceId { get; set; } = "";
     [Parameter] public string RightSourceId { get; set; } = "";
+    [Parameter] public bool ProtocolOnly { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private MappingOwnerScope? _workspaceScope;

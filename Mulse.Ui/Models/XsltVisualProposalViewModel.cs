@@ -2,7 +2,7 @@ namespace Mulse.Ui.Models;
 
 public sealed record XsltVisualProposalRequestViewModel(string Xslt, IReadOnlyList<XsltVisualEditViewModel>? Edits = null, XsltVisualConnectionViewModel? Connection = null);
 public sealed record XsltVisualEditViewModel(string Id, string Value);
-public sealed record XsltVisualConnectionViewModel(string Id, string SourcePath);
+public sealed record XsltVisualConnectionViewModel(string Id, string SourcePath, IReadOnlyDictionary<string, string>? Namespaces = null);
 public sealed record XsltVisualFieldViewModel(string Id, string Label, string Value, int Line, int NodeIndex = -1, bool CanConnect = false);
 public sealed record XsltVisualOutlineViewModel(int Depth, string Label, int Line);
 public sealed record XsltVisualProposalResponseViewModel(string Classification, IReadOnlyList<string> Diagnostics,

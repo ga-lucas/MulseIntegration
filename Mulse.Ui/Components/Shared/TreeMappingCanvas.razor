@@ -2,7 +2,7 @@
 
 <section class="tree-map" aria-label="Graphical tree mapping">
     <h4>Source to target</h4>
-    <p class="field-hint">Select a source and target, then connect them. Select a connection to edit its properties. Trees show paths in the current template; a repeat or object has its own child scope. Lines show direct current-scope inputs only; conditions, other scopes and transform arguments are described on each connection and in its settings.</p>
+    <p class="field-hint">Drag a source onto a target, or select both and connect them. Select a connection to edit its properties. Trees show paths in the current template; a repeat or object has its own child scope. Lines show direct current-scope inputs only; conditions, other scopes and transform arguments are described on each connection and in its settings.</p>
     <MappingCapabilities Kind="MappingCapabilityKind.ParsedData" />
     <div class="tree-toolbar" role="group" aria-label="Tree mapping actions">
         <span role="status">Source: @(SelectedInput is null ? "none" : Label(SelectedInput)) / Target: @(SelectedOutput is null ? "none" : Label(SelectedOutput))</span>
@@ -22,7 +22,9 @@
     </div>
     <TreeMappingSurface InputPaths="@SourceTreePaths" OutputPaths="OutputPaths" Connections="@Connections"
                         SelectedInput="@SelectedInput" SelectedOutput="@SelectedOutput" SelectedConnection="@SelectedIndex" Disabled="@Disabled"
-                        InputSelected="InputSelected" OutputSelected="OutputSelected" ConnectionSelected="SelectConnection" />
+                        InputSelected="InputSelected" OutputSelected="OutputSelected" ConnectionSelected="SelectConnection"
+                        PathsDropped="PathsDropped" DropRejected="DropRejected" DragScope="@DragScope" DragRevision="@DragRevision"
+                        DragSourceIdentity="@DragSourceIdentity" DragTargetIdentity="@DragTargetIdentity" />
 </section>
 
 @code {
@@ -37,6 +39,12 @@
     [Parameter] public EventCallback<string> OutputSelected { get; set; }
     [Parameter] public EventCallback<ParsedDataFieldViewModel> MappingSelected { get; set; }
     [Parameter] public EventCallback Connect { get; set; }
+    [Parameter] public EventCallback<(string Source, string Target)> PathsDropped { get; set; }
+    [Parameter] public EventCallback DropRejected { get; set; }
+    [Parameter] public object? DragScope { get; set; }
+    [Parameter] public int DragRevision { get; set; }
+    [Parameter] public object? DragSourceIdentity { get; set; }
+    [Parameter] public object? DragTargetIdentity { get; set; }
     [Parameter] public EventCallback AddConstant { get; set; }
     [Parameter] public EventCallback<string> AddTemplate { get; set; }
     [Parameter] public EventCallback EditSelected { get; set; }

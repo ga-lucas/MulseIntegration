@@ -147,7 +147,26 @@ public static class XsltVisualProposal
                     throw new ArgumentException("Choose an analyzed empty literal output element for the connection.");
                 if (!Matches(connection.SourcePath, "^" + Path + "$"))
                     throw new ArgumentException("A connection requires a simple XPath without functions, predicates, variables or //.");
-                target.Add(new XElement(Xsl + "value-of", new XAttribute("select", connection.SourcePath)));
+                var valueOf = new XElement(Xsl + "value-of", new XAttribute("select", connection.SourcePath));
+                if (connection.Namespaces is { } namespaces)
+                {
+                    if (namespaces.Count > 32) throw new ArgumentException("A connection supports at most 32 namespace declarations.");
+                    var usedPrefixes = connection.SourcePath.Split('/').Select(segment => segment.TrimStart('@'))
+                        .Where(segment => segment.Contains(':')).Select(segment => segment[..segment.IndexOf(':')]).ToHashSet(StringComparer.Ordinal);
+                    foreach (var (prefix, uri) in namespaces)
+                    {
+                        if (string.IsNullOrEmpty(prefix) || prefix.Length > 128 || prefix.StartsWith("xml", StringComparison.OrdinalIgnoreCase)
+                            || string.IsNullOrEmpty(uri) || uri.Length > 2048 || !usedPrefixes.Contains(prefix))
+                            throw new ArgumentException("Each connection namespace must bind a used, non-reserved prefix to a nonempty URI.");
+                        XmlConvert.VerifyNCName(prefix);
+                        XmlConvert.VerifyXmlChars(uri);
+                        var existing = target.GetNamespaceOfPrefix(prefix);
+                        if (existing is not null && existing.NamespaceName != uri)
+                            throw new ArgumentException("Connection namespace declarations cannot shadow an existing prefix.");
+                        valueOf.Add(new XAttribute(XNamespace.Xmlns + prefix, uri));
+                    }
+                }
+                target.Add(valueOf);
                 changed = true;
             }
             foreach (var edit in request.Edits ?? [])

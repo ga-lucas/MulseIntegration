@@ -1075,6 +1075,150 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task StaticConnection_ProposesComparesAppliesAndUndoesWithoutOverwritingDrafts()
+    {
+        using var http = Client(new ProposalHandler());
+        using var editor = Editor(http);
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Existing><xsl:value-of select='/Input/Value'/></Existing><Empty/></Result></xsl:template></xsl:stylesheet>";
+        Settings(editor)["xsltText"] = source;
+        Invoke(editor, "OnParametersSet");
+        AttachWorkspace(editor);
+        await Call(editor, "AnalyzeAsync");
+        var field = Assert.Single(Analysis(editor).Fields, item => item.CanConnect);
+        Invoke(editor, "SetManualConnectionDraft", new XsltVisualEditViewModel(field.Id, "/Input/Other"));
+        await (Task)Invoke(editor, "BuildStaticConnectionAsync", ("/Input/Value", "/Result/Empty"))!;
+        Assert.Null(Field(editor, "_proposed").GetValue(editor));
+        Assert.Contains("unapplied edits", (string)Field(editor, "_error").GetValue(editor)!);
+        Invoke(editor, "SetManualConnectionDraft", new XsltVisualEditViewModel(field.Id, ""));
+        await (Task)Invoke(editor, "BuildStaticConnectionAsync", ("/Input/Value", "/Result/Empty"))!;
+        Assert.NotNull(Field(editor, "_proposed").GetValue(editor));
+        Assert.Equal(source, Settings(editor)["xsltText"]);
+        Invoke(editor, "SetSample", new ChangeEventArgs { Value = "<Input><Value>A</Value><Value>B</Value></Input>" });
+        await Call(editor, "CompareAsync");
+        var output = XDocument.Parse((string)Field(editor, "_after").GetValue(editor)!);
+        Assert.Equal("A", output.Root!.Element("Empty")!.Value);
+        Field(editor, "_approved").SetValue(editor, true);
+        await Call(editor, "ApplyAsync");
+        Assert.Contains("/Input/Value", Settings(editor)["xsltText"]);
+        await Call(editor, "UndoAsync");
+        Assert.Equal(source, Settings(editor)["xsltText"]);
+    }
+
+    [Fact]
+    public async Task InspectedRepeatedScalar_ExplainsScopeAndRejectsRootTarget()
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("repeat hints");
+            const string xslt = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Root/><xsl:for-each select='/Input/Item'><Row/></xsl:for-each></Result></xsl:template></xsl:stylesheet>";
+            var settings = new Dictionary<string, string> { ["xsltText"] = xslt };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            await renderer.EventAsync(root, "aria-label", "XSLT source sample for tree hints", "oninput", new ChangeEventArgs { Value = "<Input><Item>A</Item><Item>B</Item></Input>" });
+            await renderer.ButtonAsync(root, "Inspect source XML sample");
+            await renderer.EventAsync(root, "aria-label", "Select source /Input/Item", "onclick", new MouseEventArgs());
+            Assert.Contains("requires an existing repeat context at or below", renderer.Text(root));
+            await renderer.EventAsync(root, "aria-label", "Select source /Input/Item", "ondragstart", new DragEventArgs());
+            await renderer.EventAsync(root, "aria-label", "Select target /Result/Root", "ondrop", new DragEventArgs());
+            Assert.Contains("source must be within its current context", renderer.Text(root));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(xslt, settings["xsltText"]);
+            await renderer.EventAsync(root, "aria-label", "Select source /Input/Item", "ondragstart", new DragEventArgs());
+            await renderer.EventAsync(root, "aria-label", "Select target /Result/Row", "ondrop", new DragEventArgs());
+            Assert.NotNull(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(xslt, settings["xsltText"]);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InspectedSource_DragRejectsHintChangeAndStaleOwner(bool sample)
+    {
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("inspected drag");
+            const string xslt = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+            const string schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+            var settings = new Dictionary<string, string> { ["xsltText"] = xslt };
+            var root = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var label = sample ? "XSLT source sample for tree hints" : "XSLT source XSD";
+            var input = sample ? "<Input><Value/></Input>" : schema;
+            var inspect = sample ? "Inspect source XML sample" : "Inspect source XSD";
+            await renderer.EventAsync(root, "aria-label", label, "oninput", new ChangeEventArgs { Value = input });
+            await renderer.ButtonAsync(root, inspect);
+            Assert.Contains("Select source /Input/Value", renderer.AriaLabels(root));
+            await renderer.EventAsync(root, "aria-label", "Select source /Input/Value", "ondragstart", new DragEventArgs());
+            await renderer.EventAsync(root, "aria-label", label, "oninput", new ChangeEventArgs { Value = input + " " });
+            await renderer.EventAsync(root, "aria-label", "Select target /Result/Value", "ondrop", new DragEventArgs());
+            Assert.Contains("changed during the drag", renderer.Text(root));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(xslt, settings["xsltText"]);
+            await (Task)Invoke(renderer.Editor, "BuildStaticConnectionAsync", ("/Input/Value", "/Result/Value"))!;
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(xslt, settings["xsltText"]);
+
+            await renderer.ButtonAsync(root, inspect);
+            Assert.Contains("Select source /Input/Value", renderer.AriaLabels(root));
+            var other = new MappingWorkspaceSession(); other.BeginDraft("other owner");
+            await renderer.ReplaceWorkspaceAsync(root, other);
+            await (Task)Invoke(renderer.Editor, "BuildStaticConnectionAsync", ("/Input/Value", "/Result/Value"))!;
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(xslt, settings["xsltText"]);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task InspectedSource_HintChangeInvalidatesPendingOrReviewedProposal(bool pendingRequest, bool sample)
+    {
+        var handler = new ProposalHandler();
+        using var http = Client(handler);
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        const string xslt = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Value/></Result></xsl:template></xsl:stylesheet>";
+        const string schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var settings = new Dictionary<string, string> { ["xsltText"] = xslt };
+        var root = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var workspace = new MappingWorkspaceSession(); workspace.BeginDraft("inspected proposal");
+            var id = await renderer.MountWorkspaceAsync(settings, workspace);
+            await renderer.ButtonAsync(id, "Analyze inline XSLT");
+            await renderer.EventAsync(id, "aria-label", sample ? "XSLT source sample for tree hints" : "XSLT source XSD", "oninput", new ChangeEventArgs { Value = sample ? "<Input><Value/></Input>" : schema });
+            await renderer.ButtonAsync(id, sample ? "Inspect source XML sample" : "Inspect source XSD");
+            return id;
+        });
+        if (pendingRequest) handler.Pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proposal = renderer.Dispatcher.InvokeAsync(() => (Task)Invoke(renderer.Editor, "BuildStaticConnectionAsync", ("/Input/Value", "/Result/Value"))!);
+        if (pendingRequest) await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        else await proposal.WaitAsync(TestContext.Current.CancellationToken);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            if (!pendingRequest) Assert.NotNull(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            await renderer.EventAsync(root, "aria-label", sample ? "XSLT source sample for tree hints" : "XSLT source XSD", "oninput", new ChangeEventArgs { Value = sample ? "<Input><Changed/></Input>" : schema + " " });
+        });
+        if (pendingRequest) handler.Pause!.SetResult(true);
+        await proposal.WaitAsync(TestContext.Current.CancellationToken);
+        await renderer.Dispatcher.InvokeAsync(() =>
+        {
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Contains("manual path draft is retained", renderer.Text(root));
+            Assert.True(((PendingMappingInputs)Field(renderer.Editor, "_localInputs").GetValue(renderer.Editor)!).HasEntries);
+            Assert.Equal(xslt, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
     public async Task ManualConnection_MountedWorkspaceApplyClearsOnlyItsPendingInput()
     {
         using var http = Client(new ProposalHandler());
@@ -1995,6 +2139,29 @@ public sealed class XsltVisualProposalUiTests
     }
 
     [Fact]
+    public async Task SharedTree_RejectsDragWhenSourceDraftChangesDuringGesture()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Out><Existing><xsl:value-of select='/In/Value'/></Existing><Empty/></Out></xsl:template></xsl:stylesheet>";
+        using var http = Client(new ProposalHandler());
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http)).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["xsltText"] = source };
+            var root = await renderer.MountAsync(settings);
+            await renderer.ButtonAsync(root, "Analyze inline XSLT");
+            var field = Assert.Single(Analysis(renderer.Editor).Fields, item => item.Label == "Source value path");
+            await renderer.EventAsync(root, "aria-label", "Select source /In/Value", "ondragstart", new DragEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Select XSLT connection {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
+            await renderer.EventAsync(root, "aria-label", $"Canvas XSLT field {field.Id}: {field.Label}", "oninput", new ChangeEventArgs { Value = "/In/Other" });
+            await renderer.EventAsync(root, "aria-label", "Select target /Out/Empty", "ondrop", new DragEventArgs());
+            Assert.Contains("changed during the drag", renderer.Text(root));
+            Assert.Null(Field(renderer.Editor, "_proposed").GetValue(renderer.Editor));
+            Assert.Equal(source, settings["xsltText"]);
+        });
+    }
+
+    [Fact]
     public async Task SharedTree_LargeXsltOutputSearchOpensExactSourceBackedField()
     {
         var outputs = string.Concat(Enumerable.Range(0, 1100).Select(index => $"<F{index:D4}/>"));
@@ -2437,7 +2604,7 @@ public sealed class XsltVisualProposalUiTests
             await renderer.ButtonAsync(root, "Build proposed XSLT");
             var proposed = (string)Field(renderer.Editor, "_proposed").GetValue(renderer.Editor)!;
             Assert.Contains("Not yet applied", proposed);
-            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Source");
             await renderer.ButtonAsync(root, "Download inline XSLT");
             Assert.Equal(XsltVisualProposalTests.Billing, System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(browser.Content!)));
             Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
@@ -2464,9 +2631,10 @@ public sealed class XsltVisualProposalUiTests
             await renderer.EventAsync(root, "aria-label", $"Select XSLT value {field.Id}: {field.Label}", "onclick", new MouseEventArgs());
             var input = $"Canvas XSLT field {field.Id}: {field.Label}";
             await renderer.EventAsync(root, "aria-label", input, "oninput", new ChangeEventArgs { Value = "Reviewed" });
-            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Protocol");
+            await renderer.ButtonAsync(root, "Source");
             await renderer.ButtonAsync(root, "Test");
-            await renderer.ButtonAsync(root, "Graphical");
+            await renderer.ButtonAsync(root, "Design");
             Assert.Equal("Reviewed", renderer.Value(root, input));
             Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
             Assert.Equal(1, handler.AnalysisRequests);
@@ -2475,12 +2643,12 @@ public sealed class XsltVisualProposalUiTests
             await renderer.EventAsync(root, "aria-label", "XSLT proposal comparison input", "oninput", new ChangeEventArgs { Value = "<b:Billing xmlns:b='urn:billing'/>" });
             await renderer.ButtonAsync(root, "Compare original and proposed output");
             await renderer.EventAsync(root, "type", "checkbox", "onchange", new ChangeEventArgs { Value = true });
-            await renderer.ButtonAsync(root, "Graphical");
+            await renderer.ButtonAsync(root, "Design");
             await renderer.ButtonAsync(root, "Test");
             Assert.True((bool)Field(renderer.Editor, "_approved").GetValue(renderer.Editor)!);
             await renderer.ButtonAsync(root, "Apply proposed XSLT to this map");
             Assert.Contains("Reviewed", settings["xsltText"]);
-            await renderer.ButtonAsync(root, "Graphical");
+            await renderer.ButtonAsync(root, "Design");
             Assert.Contains(Analysis(renderer.Editor).Fields, item => item.Value == "Reviewed");
             await renderer.ButtonAsync(root, "Undo last visual XSLT apply");
             Assert.Equal(XsltVisualProposalTests.Billing, settings["xsltText"]);
@@ -2504,7 +2672,7 @@ public sealed class XsltVisualProposalUiTests
             var root = await renderer.MountAsync(settings, tabbed: true, autoAnalyze: true);
             Assert.Equal(0, handler.AnalysisRequests);
             Assert.Null(Field(renderer.Editor, "_analysis").GetValue(renderer.Editor));
-            await renderer.ButtonAsync(root, "XSLT");
+            await renderer.ButtonAsync(root, "Source");
             await renderer.ButtonAsync(root, "Test");
             Assert.Equal(text, settings["xsltText"]);
             Assert.Equal(path, settings["xsltPath"]);

@@ -290,6 +290,7 @@ public static class DesignerEndpoints
                 or "Invalid render dispatch casesJson."
                 or "Synthetic preview exceeded its bounded backend-call or diagnostic-trace budget; no partial result was returned."
                 or "Synthetic preview exceeded its 16,000,000-byte or character whole-scenario processing budget; no partial result was returned."
+                or "Synthetic dispatch preview exceeds its aggregate output count, payload or metadata limit; no partial result was returned."
                 or "Synthetic join preview exceeds the 100000-comparison work limit; no partial result was returned."
                 or "Synthetic preview exceeded its 15-second cooperative execution budget. Cancellation is cooperative; this is not a hard timeout and a non-cooperative backend may continue running."
                 or "Synthetic preview renderer xml-mapping-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."

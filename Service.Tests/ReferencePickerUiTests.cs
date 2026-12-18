@@ -47,6 +47,31 @@ public sealed class ReferencePickerUiTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TextRendering_OptionallyDefersUpdatesUntilBlur(bool defer)
+    {
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            ReferenceInput? picker = null;
+            var rendered = await renderer.RenderComponentAsync<PickerHost>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(PickerHost.Capture)] = (Action<ReferenceInput>)(value => picker = value)
+            }));
+            Assert.NotNull(picker);
+            await picker.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ReferenceInput.DeferRenderWhileEditing)] = defer }));
+            typeof(ReferenceInput).GetMethod("OnFocus", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(picker, null);
+            await picker.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ReferenceInput.Value)] = "new value" }));
+            Assert.Contains(defer ? "literal preserved" : "new value", rendered.ToHtmlString());
+            typeof(ReferenceInput).GetMethod("OnBlur", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(picker, null);
+            await picker.SetParametersAsync(ParameterView.Empty);
+            Assert.Contains("new value", rendered.ToHtmlString());
+        });
+    }
+
+    [Theory]
     [InlineData("Boolean")]
     [InlineData("Select")]
     public async Task ChoiceReferenceMode_OpensPickerAndLiteralModeClosesIt(string kind)

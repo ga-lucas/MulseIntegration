@@ -171,6 +171,319 @@ public sealed class XsltMappingGraphTests
     }
 
     [Fact]
+    public void StaticConnection_RequiresExistingSourceAndUniqueStaticEmptyTarget()
+    {
+        var analysis = Analyze("<Out><Existing><xsl:value-of select='/In/Value'/></Existing><Empty/><Duplicate/><Duplicate/><xsl:if test='/In/Flag'><Conditional/></xsl:if><Namespaced><xsl:value-of select='/s:In/s:Value'/></Namespaced></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var connection = tree.StaticConnection(analysis, "/In/Value", "/Out/Empty");
+        Assert.NotNull(connection);
+        Assert.Equal(Assert.Single(tree.Fields, field => field.CanConnect && tree.Connections[tree.Fields.ToList().IndexOf(field)].TargetPath == "/Out/Empty").Id, connection.Id);
+        Assert.Equal("/In/Value", connection.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Other", "/Out/Empty"));
+        Assert.Equal("/s:In/s:Value", tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Value", "/Out/Empty")!.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Value", "/Out/Duplicate"));
+        Assert.Equal("/In/Value", tree.StaticConnection(analysis, "/In/Value", "/Out/Conditional")!.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Value", "/Out/Existing"));
+    }
+
+    [Fact]
+    public void StaticConnection_WithinNestedRepeatUsesCurrentItemAndRejectsOtherScopes()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='/s:In/s:Group'><Group><xsl:for-each select='s:Item'><Row><Existing><xsl:value-of select='s:Name'/></Existing><Value/><Code/><Self/><xsl:if test='@active'><Conditional/></xsl:if></Row></xsl:for-each></Group></xsl:for-each><Outside><xsl:value-of select='/s:In/s:Other'/></Outside></Out>");
+        var sample = XmlMappingGraph.InferTree("<In xmlns='urn:source'><Group><Item code='x'><Name>A</Name></Item><Item code='y'><Name>B</Name></Item></Group><Other>outside</Other></In>", new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), sampleTree: sample);
+        const string item = "/{urn:source}In/{urn:source}Group/{urn:source}Item";
+        var connection = tree.StaticConnection(analysis, item + "/{urn:source}Name", "/Out/Group/Row/Value");
+        Assert.NotNull(connection);
+        Assert.Equal("s:Name", connection.SourcePath);
+        Assert.Equal("@code", tree.StaticConnection(analysis, item + "/@code", "/Out/Group/Row/Code")!.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Other", "/Out/Group/Row/Value"));
+        Assert.Equal("s:Name", tree.StaticConnection(analysis, item + "/{urn:source}Name", "/Out/Group/Row/Conditional")!.SourcePath);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In xmlns='urn:source'><Group><Item><Name>A</Name></Item><Item><Name>B</Name></Item><Item/></Group></In>"));
+        Assert.Equal(new[] { "A", "B", "" }, output.Root!.Element("Group")!.Elements("Row").Select(row => row.Element("Value")!.Value));
+    }
+
+    [Fact]
+    public void StaticConnection_PreservesRepeatAndConditionalBranchSemantics()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='/In/Item'><xsl:choose><xsl:when test=\"@enabled = 'yes'\"><Row><Existing><xsl:value-of select='Name'/></Existing><Value/></Row></xsl:when><xsl:otherwise><Skipped/></xsl:otherwise></xsl:choose></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var connection = tree.StaticConnection(analysis, "/In/Item/Name", "/Out/Row/Value");
+        Assert.NotNull(connection);
+        Assert.Equal("Name", connection.SourcePath);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In><Item enabled='yes'><Name>A</Name></Item><Item enabled='no'><Name>B</Name></Item><Item enabled='yes'/></In>"));
+        Assert.Equal(new[] { "Row", "Skipped", "Row" }, output.Root!.Elements().Select(element => element.Name.LocalName));
+        Assert.Equal(new[] { "A", "" }, output.Root.Elements("Row").Select(row => row.Element("Value")!.Value));
+        var ambiguous = Analyze("<Out><xsl:choose><xsl:when test='/In/Flag'><Row><Value/></Row></xsl:when><xsl:otherwise><Row><Value/></Row></xsl:otherwise></xsl:choose><Existing><xsl:value-of select='/In/Name'/></Existing></Out>");
+        Assert.Null(XsltTreeMappingProjection.Build(ambiguous, new Dictionary<string, string>()).StaticConnection(ambiguous, "/In/Name", "/Out/Row/Value"));
+    }
+
+    [Fact]
+    public void StaticConnection_ElementMatchingTemplateResolvesNestedRepeatContext()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='s:Item'><Row><Existing><xsl:value-of select='s:Name'/></Existing><Value/></Row></xsl:for-each></Out>", "/s:In");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var connection = tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Item/{urn:source}Name", "/Out/Row/Value");
+        Assert.NotNull(connection);
+        Assert.Equal("s:Name", connection.SourcePath);
+        var xslt = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(xslt, "<In xmlns='urn:source'><Item><Name>A</Name></Item><Item><Name>B</Name></Item></In>"));
+        Assert.Equal(new[] { "A", "B" }, output.Root!.Elements("Row").Select(row => row.Element("Value")!.Value));
+    }
+
+    [Fact]
+    public void StaticConnection_WithinRepeatSupportsSelfAndRejectsAmbiguousOutputs()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='/s:In/s:Item'><Existing><xsl:value-of select='.'/></Existing><Self/><Duplicate/><Duplicate/></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        const string item = "/{urn:source}In/{urn:source}Item";
+        Assert.Equal(".", tree.StaticConnection(analysis, item, "/Out/Self")!.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, item, "/Out/Duplicate"));
+        Assert.Null(tree.StaticConnection(analysis, item + "Extra", "/Out/Self"));
+    }
+
+    [Fact]
+    public void StaticConnection_WithinRepeatDeclaresOnlyRelativePathNamespaces()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='/s:In/s:Item'><Value/><Existing><xsl:value-of select='s:Name'/></Existing></xsl:for-each></Out>");
+        var sample = XmlMappingGraph.InferTree("<In xmlns='urn:source' xmlns:a='urn:other'><Item><a:Name>value</a:Name></Item></In>", new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), sampleTree: sample);
+        var connection = tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Item/{urn:other}Name", "/Out/Value");
+        Assert.NotNull(connection);
+        Assert.Equal("src1:Name", connection.SourcePath);
+        Assert.Equal("urn:other", Assert.Single(connection.Namespaces!).Value);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("value", System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In xmlns='urn:source' xmlns:a='urn:other'><Item><a:Name>value</a:Name></Item></In>")).Root!.Element("Value")!.Value);
+    }
+
+    [Fact]
+    public void StaticConnection_SchemaFieldsRequireTheirDeepestRepeatedAncestor()
+    {
+        const string xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='In'><xs:complexType><xs:sequence><xs:element name='Group' maxOccurs='unbounded'><xs:complexType><xs:sequence><xs:element name='Item' maxOccurs='unbounded'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/><xs:element name='Many' type='xs:string' maxOccurs='unbounded'/></xs:sequence><xs:attribute name='code' type='xs:string'/></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var inspected = Service.Mapping.XmlSchemaInspector.Analyze([xsd], TestContext.Current.CancellationToken);
+        var schema = System.Text.Json.JsonSerializer.Deserialize<XmlSchemaTreeViewModel>(System.Text.Json.JsonSerializer.Serialize(inspected))!;
+        var analysis = Analyze("<Out><Root/><xsl:for-each select='/In/Group'><Group><TooShallow/><xsl:for-each select='Item'><Row><Value/><Code/></Row></xsl:for-each></Group></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), schema);
+        const string value = "/In/Group/Item/Value";
+        Assert.Contains(value, tree.SourceHints!);
+        Assert.Contains("/In/Group/Item/Many", tree.SourceHints!);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Group/Item/Many", "/Out/Group/Row/Value"));
+        Assert.Null(tree.StaticConnection(analysis, value, "/Out/Root"));
+        Assert.Null(tree.StaticConnection(analysis, value, "/Out/Group/TooShallow"));
+        Assert.Equal("Value", tree.StaticConnection(analysis, value, "/Out/Group/Row/Value")!.SourcePath);
+        Assert.Equal("@code", tree.StaticConnection(analysis, "/In/Group/Item/@code", "/Out/Group/Row/Code")!.SourcePath);
+        var proposal = tree.StaticConnection(analysis, value, "/Out/Group/Row/Value")!;
+        var xslt = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(proposal.Id, proposal.SourcePath, proposal.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(xslt, "<In><Group><Item><Value>one</Value></Item><Item><Value>two</Value></Item></Group></In>"));
+        Assert.Equal(new[] { "one", "two" }, output.Root!.Element("Group")!.Elements("Row").Select(row => row.Element("Value")!.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StaticConnection_RepetitionInEitherHintRestrictsDescendants(bool repetitionInSchema)
+    {
+        const string xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='In'><xs:complexType><xs:sequence><xs:element name='Item' maxOccurs='unbounded'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence><xs:attribute name='code' type='xs:string'/></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var inspected = Service.Mapping.XmlSchemaInspector.Analyze([xsd], TestContext.Current.CancellationToken);
+        var repeatingSchema = System.Text.Json.JsonSerializer.Deserialize<XmlSchemaTreeViewModel>(System.Text.Json.JsonSerializer.Serialize(inspected))!;
+        var nonRepeatingSchema = new XmlSchemaTreeViewModel(new Dictionary<string, string>(),
+            [new("In", "/In", [new("/In/Item/Value", "/In/Item/Value", true, true, false, false, null),
+                new("/In/Item/@code", "/In/Item/@code", true, true, false, false, null)])]);
+        var xml = repetitionInSchema ? "<In><Item code='a'><Value>A</Value></Item></In>"
+            : "<In><Item code='a'><Value>A</Value></Item><Item code='b'><Value>B</Value></Item></In>";
+        var sample = XmlMappingGraph.InferTree(xml, new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var analysis = Analyze("<Out><Root/><xsl:for-each select='/In/Item'><Row><Value/><Code/></Row></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), repetitionInSchema ? repeatingSchema : nonRepeatingSchema, sample);
+        foreach (var source in new[] { "/In/Item/Value", "/In/Item/@code" })
+        {
+            Assert.Contains(source, tree.SourceHints!);
+            Assert.Null(tree.StaticConnection(analysis, source, "/Out/Root"));
+            Assert.NotNull(tree.StaticConnection(analysis, source, source.EndsWith("@code", StringComparison.Ordinal) ? "/Out/Row/Code" : "/Out/Row/Value"));
+        }
+        var connection = tree.StaticConnection(analysis, "/In/Item/Value", "/Out/Row/Value")!;
+        Assert.Equal("Value", connection.SourcePath);
+        var xslt = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(xslt, "<In><Item><Value>A</Value></Item><Item><Value>B</Value></Item><Item/></In>"));
+        Assert.Equal(new[] { "A", "B", "" }, output.Root!.Elements("Row").Select(row => row.Element("Value")!.Value));
+    }
+
+    [Fact]
+    public void StaticConnection_SampleDescendantsRequireDeepestObservedRepeat()
+    {
+        var sample = XmlMappingGraph.InferTree("<In xmlns='urn:source'><Group><Item code='a'><Value>A</Value></Item><Item code='b'><Value>B</Value></Item></Group><Group/></In>", new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var analysis = Analyze("<Out><Root/><xsl:for-each select='/s:In/s:Group'><Group><TooShallow/><xsl:for-each select='s:Item'><Row><Value/><Code/></Row></xsl:for-each></Group></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), sampleTree: sample);
+        const string item = "/{urn:source}In/{urn:source}Group/{urn:source}Item";
+        foreach (var source in new[] { item + "/{urn:source}Value", item + "/@code" })
+        {
+            Assert.Contains(source, tree.SourceHints!);
+            Assert.Null(tree.StaticConnection(analysis, source, "/Out/Root"));
+            Assert.Null(tree.StaticConnection(analysis, source, "/Out/Group/TooShallow"));
+            Assert.NotNull(tree.StaticConnection(analysis, source, source.EndsWith("@code", StringComparison.Ordinal) ? "/Out/Group/Row/Code" : "/Out/Group/Row/Value"));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StaticConnection_RepeatedScalarRequiresItsOwnLoop(bool useSchema)
+    {
+        const string xml = "<In><Item>A</Item><Item>B</Item></In>";
+        const string xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='In'><xs:complexType><xs:sequence><xs:element name='Item' type='xs:string' maxOccurs='unbounded'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        var inspected = Service.Mapping.XmlSchemaInspector.Analyze([xsd], TestContext.Current.CancellationToken);
+        var schema = System.Text.Json.JsonSerializer.Deserialize<XmlSchemaTreeViewModel>(System.Text.Json.JsonSerializer.Serialize(inspected))!;
+        var sample = XmlMappingGraph.InferTree(xml, new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var analysis = Analyze("<Out><Root/><xsl:for-each select='/In/Item'><Row/></xsl:for-each></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), useSchema ? schema : null, useSchema ? null : sample);
+        Assert.Contains("/In/Item", tree.SourceHints!);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Item", "/Out/Root"));
+        var connection = tree.StaticConnection(analysis, "/In/Item", "/Out/Row");
+        Assert.NotNull(connection);
+        Assert.Equal(".", connection.SourcePath);
+        var xslt = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(xslt, xml));
+        Assert.Equal(new[] { "A", "B" }, output.Root!.Elements("Row").Select(row => row.Value));
+    }
+
+    [Fact]
+    public void StaticConnection_AmbiguousRepeatedAncestorDoesNotSupplyHints()
+    {
+        var analysis = Analyze("<Out><xsl:for-each select='/In/Item'><Value/></xsl:for-each></Out>");
+        var repeated = new XmlSchemaFieldViewModel("/In/Item", "/In/Item", false, true, true, false, null, SelfRepeating: true);
+        var value = new XmlSchemaFieldViewModel("/In/Item/Value", "/In/Item/Value", true, true, true, false, null);
+        var schema = new XmlSchemaTreeViewModel(new Dictionary<string, string>(), [new("In", "/In", [repeated, repeated, value])]);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), schema);
+        Assert.DoesNotContain("/In/Item/Value", tree.SourceHints!);
+        Assert.Null(tree.StaticConnection(analysis, "/In/Item/Value", "/Out/Value"));
+    }
+
+    [Fact]
+    public void StaticConnection_UsesOnlyUniqueSupportedInspectedSourceFields()
+    {
+        var analysis = Analyze("<Out><Empty/><Blocked xmlns:s='urn:other'/><Duplicate/><Duplicate/><xsl:if test='/In/Flag'><Conditional/></xsl:if></Out>");
+        var fields = new[]
+        {
+            new XmlSchemaFieldViewModel("/p:In/p:Value", "/In/Value", true, true, false, false, null),
+            new XmlSchemaFieldViewModel("/p:In/@p:code", "/In/@code", true, true, false, false, null),
+            new XmlSchemaFieldViewModel("/p:In/p:Repeated", "/In/Repeated", true, true, true, false, null),
+            new XmlSchemaFieldViewModel("/p:In/p:Duplicate", "/In/Duplicate", true, true, false, false, null),
+            new XmlSchemaFieldViewModel("/p:In/p:Duplicate", "/In/Duplicate", false, true, false, false, "ambiguous"),
+            new XmlSchemaFieldViewModel("/unknown:In/Value", "/In/Value", true, true, false, false, null)
+        };
+        var schema = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["p"] = "urn:source" },
+            [new("Input", "/p:In", fields)]);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), schema);
+        Assert.Equal(["/{urn:source}In/{urn:source}Value", "/{urn:source}In/@{urn:source}code"], tree.SourceHints);
+        var connection = tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Value", "/Out/Empty");
+        Assert.NotNull(connection);
+        Assert.Equal("/s:In/s:Value", connection.SourcePath);
+        Assert.Null(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Repeated", "/Out/Empty"));
+        Assert.Null(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Duplicate", "/Out/Empty"));
+        var blocked = tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Value", "/Out/Blocked");
+        Assert.NotNull(blocked);
+        Assert.Equal("/src1:In/src1:Value", blocked.SourcePath);
+        Assert.Equal("urn:source", blocked.Namespaces!["src1"]);
+        Assert.Null(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Value", "/Out/Duplicate"));
+        Assert.NotNull(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Value", "/Out/Conditional"));
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath)), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("mapped", System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In xmlns='urn:source'><Value>mapped</Value></In>")).Root!.Element("Empty")!.Value);
+    }
+
+    [Fact]
+    public void StaticConnection_SampleHintsExpandNamespacesAndMergeWithSchema()
+    {
+        var analysis = Analyze("<Out><Empty/></Out>");
+        var sample = XmlMappingGraph.InferTree("<In xmlns='urn:source' xmlns:a='urn:attribute' a:code='x'><Value>one</Value><Repeated/><Repeated/></In>", new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        Assert.NotNull(sample);
+        var schema = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["p"] = "urn:source" },
+            [new("Input", "/p:In", [new("/p:In/p:Value", "/In/Value", true, true, false, false, null)])]);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), schema, sample);
+        Assert.Single(tree.SourceHints!, path => path == "/{urn:source}In/{urn:source}Value");
+        Assert.Contains("/{urn:source}In/@{urn:attribute}code", tree.SourceHints!);
+        Assert.Contains("/{urn:source}In/{urn:source}Repeated", tree.SourceHints!);
+        Assert.Null(tree.StaticConnection(analysis, "/{urn:source}In/{urn:source}Repeated", "/Out/Empty"));
+        var connection = tree.StaticConnection(analysis, "/{urn:source}In/@{urn:attribute}code", "/Out/Empty");
+        Assert.NotNull(connection);
+        Assert.Equal("urn:attribute", connection.Namespaces!["src1"]);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("x", System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In xmlns='urn:source' xmlns:a='urn:attribute' a:code='x'/>")).Root!.Element("Empty")!.Value);
+    }
+
+    [Fact]
+    public void StaticConnection_SampleScalarRootIsAvailableButComplexRootIsNot()
+    {
+        var analysis = Analyze("<Out><Empty/></Out>");
+        var scalar = XmlMappingGraph.InferTree("<Value xmlns='urn:source' code='x'>text</Value>", new Dictionary<string, string>(), out var error);
+        Assert.Null(error);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), sampleTree: scalar);
+        Assert.NotNull(tree.StaticConnection(analysis, "/{urn:source}Value", "/Out/Empty"));
+        var complex = XmlMappingGraph.InferTree("<Value xmlns='urn:source'><Child/></Value>", new Dictionary<string, string>(), out error);
+        Assert.Null(error);
+        tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), sampleTree: complex);
+        Assert.DoesNotContain("/{urn:source}Value", tree.SourceHints!);
+    }
+
+    [Fact]
+    public void StaticConnection_ResolvesTargetPrefixesAndAvoidsShadowedBindings()
+    {
+        var analysis = Analyze("<Out><Existing><xsl:value-of select='/s:In/s:Value'/></Existing><Blocked xmlns:s='urn:other'/><Allowed xmlns:s='urn:other' xmlns:a='urn:source'/></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        const string source = "/{urn:source}In/{urn:source}Value";
+        var blocked = tree.StaticConnection(analysis, source, "/Out/Blocked");
+        Assert.NotNull(blocked);
+        Assert.Equal("/src1:In/src1:Value", blocked.SourcePath);
+        Assert.Equal("urn:source", blocked.Namespaces!["src1"]);
+        var blockedProposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(blocked.Id, blocked.SourcePath, blocked.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("mapped", System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(blockedProposal, "<In xmlns='urn:source'><Value>mapped</Value></In>")).Root!.Element("Blocked")!.Value);
+        var connection = tree.StaticConnection(analysis, source, "/Out/Allowed");
+        Assert.NotNull(connection);
+        Assert.Equal("/a:In/a:Value", connection.SourcePath);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<In xmlns='urn:source'><Value>mapped</Value></In>"));
+        Assert.Equal("mapped", output.Root!.Element("Allowed")!.Value);
+    }
+
+    [Fact]
+    public void StaticConnection_RestoresEscapedNamespaceUrisAndAttributePaths()
+    {
+        var analysis = Analyze("<Out xmlns:p='https://example.test/a~b'><Existing><xsl:value-of select='/p:In/@p:code'/></Existing><Empty/></Out>");
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>());
+        var connection = tree.StaticConnection(analysis, "/{https:~1~1example.test~1a~0b}In/@{https:~1~1example.test~1a~0b}code", "/Out/Empty");
+        Assert.NotNull(connection);
+        Assert.Equal("/p:In/@p:code", connection.SourcePath);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = System.Xml.Linq.XDocument.Parse(XsltVisualProposalTests.Preview(proposal, "<p:In xmlns:p='https://example.test/a~b' p:code='ABC'/>"));
+        Assert.Equal("ABC", output.Root!.Element("Empty")!.Value);
+    }
+
+    [Fact]
+    public void StaticConnection_GeneratesDistinctLocalPrefixesForEscapedNamespaceUris()
+    {
+        var analysis = Analyze("<Out xmlns:src1='urn:occupied'><Empty/></Out>");
+        var schema = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["n"] = "https://example.test/a~b", ["a"] = "urn:attribute" },
+            [new("Input", "/n:In", [new("/n:In/@a:code", "/In/@code", true, true, false, false, null)])]);
+        var tree = XsltTreeMappingProjection.Build(analysis, new Dictionary<string, string>(), schema);
+        var connection = tree.StaticConnection(analysis, "/{https:~1~1example.test~1a~0b}In/@{urn:attribute}code", "/Out/Empty");
+        Assert.NotNull(connection);
+        Assert.Equal("/src2:In/@src3:code", connection.SourcePath);
+        Assert.Equal("https://example.test/a~b", connection.Namespaces!["src2"]);
+        Assert.Equal("urn:attribute", connection.Namespaces["src3"]);
+        var proposal = Service.Mapping.XsltVisualProposal.Analyze(new(analysis.ProposedXslt!, Connection: new(connection.Id, connection.SourcePath, connection.Namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var output = XsltVisualProposalTests.Preview(proposal, "<In xmlns='https://example.test/a~b' xmlns:a='urn:attribute' a:code='ABC'/>");
+        Assert.Equal("ABC", System.Xml.Linq.XDocument.Parse(output).Root!.Element("Empty")!.Value);
+        Assert.DoesNotContain("urn:attribute", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://example.test/a~b", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SharedTrees_UnsupportedSourceNeverProducesPartialConnections()
     {
         var analysis = Analyze("<Out><xsl:variable name='x' select='/s:In'/><Value><xsl:value-of select='/s:In/s:Value'/></Value></Out>");
@@ -189,6 +502,6 @@ public sealed class XsltMappingGraphTests
         var result = XsltVisualProposalTests.Analyze("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:s='urn:source'><xsl:template match='" + match + "'>" + body + "</xsl:template></xsl:stylesheet>");
         return new(result.Classification, result.Diagnostics,
             result.Outline.Select(node => new XsltVisualOutlineViewModel(node.Depth, node.Label, node.Line)).ToArray(),
-            result.Fields.Select(field => new XsltVisualFieldViewModel(field.Id, field.Label, field.Value, field.Line, field.NodeIndex)).ToArray(), result.ProposedXslt);
+            result.Fields.Select(field => new XsltVisualFieldViewModel(field.Id, field.Label, field.Value, field.Line, field.NodeIndex, field.CanConnect)).ToArray(), result.ProposedXslt);
     }
 }

@@ -54,6 +54,23 @@ public sealed class XmlMappingVisualDesignerTests
     }
 
     [Fact]
+    public void FixtureHints_RejectStaleOwnerInvalidEvidenceAndSchemaPrecedenceWithoutReplacingHints()
+    {
+        var map = new XmlMappingViewModel();
+        var visual = new XmlMappingVisualDesigner { Map = map };
+        var existing = XmlMappingGraph.InferTree("<In><Id/></In>", map.Namespaces, out _)!;
+        SetField(visual, "_inferredSource", existing);
+        Assert.Contains("changed", visual.InferFixtureHints(new XmlMappingViewModel(), "<In/>", true));
+        Assert.NotNull(visual.InferFixtureHints(map, "<broken", true));
+        Assert.Contains("limited", visual.InferFixtureHints(map, new string('x', XmlMappingGraph.MaxSampleCharacters + 1), true));
+        Assert.Same(existing, GetField(visual, "_inferredSource"));
+        visual.SourceTree = Tree(NativeMapImportTests.SourceXsd);
+        Assert.Contains("XSD takes precedence", visual.InferFixtureHints(map, "<In/>", true));
+        Assert.Same(existing, GetField(visual, "_inferredSource"));
+        Assert.Empty(map.Fields);
+    }
+
+    [Fact]
     public void SharedTree_RejectsAmbiguousDisplayedNamespacePaths()
     {
         const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:schema" xmlns="urn:schema" elementFormDefault="qualified"><xs:element name="Order"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:schema>""";
@@ -113,21 +130,27 @@ public sealed class XmlMappingVisualDesignerTests
         var source = Tree(sourceSchema);
         var target = Tree(targetSchema);
         var records = new XmlSchemaFieldPairViewModel(Select(source, "/In/Item"), Select(target, "/Out/Row"));
-        var before = JsonSerializer.Serialize(new XmlMappingViewModel { TargetRoot = "Out" }, Options);
+        var before = JsonSerializer.Serialize(new XmlMappingViewModel(), Options);
         var editor = new XmlMappingEditor { Value = before };
         Invoke(editor, "OnParametersSet");
         var map = (XmlMappingViewModel)GetField(editor, "_map")!;
-        Assert.True(XmlMappingGraph.CanCreateFirstRepeat(map, records.Source, records.Target));
+        Assert.True(XmlMappingGraph.CanCreateRepeat(map, records.Source, records.Target));
         var group = records.Source with { Field = records.Source.Field with { GroupRepeating = true } };
-        Assert.False(XmlMappingGraph.CanCreateFirstRepeat(map, group, records.Target));
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, group, records.Target));
         var visual = new XmlMappingVisualDesigner { Map = map };
         SetField(visual, "_source", records.Source);
         SetField(visual, "_target", records.Target);
         Set(visual, "CreateRepeat", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), selected => Invoke(editor, "RequestSchemaRepeat", selected)));
         await (Task)Invoke(visual, "CreateRepeatAsync")!;
         Assert.Empty(map.Repeats);
+        Assert.Equal("Output", map.TargetRoot);
+        Assert.Contains("target root changes from Output to Out", (string)GetField(editor, "_pendingDescription")!);
         Assert.Contains("Add at least one field", (string)GetField(editor, "_pendingDescription")!);
+        Invoke(editor, "CancelChange");
+        Assert.Equal(before, editor.Value);
+        await (Task)Invoke(visual, "CreateRepeatAsync")!;
         await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal("Out", map.TargetRoot);
         Assert.Equal("/In/Item", Assert.Single(map.Repeats).SourcePath);
         var fields = new XmlSchemaFieldPairViewModel(Select(source, "/In/Item/Value"), Select(target, "/Out/Row/Value"));
         await (Task)Invoke(editor, "AddSchemaFieldAsync", fields)!;
@@ -136,6 +159,90 @@ public sealed class XmlMappingVisualDesignerTests
         await (Task)Invoke(editor, "UndoAsync")!;
         await (Task)Invoke(editor, "UndoAsync")!;
         Assert.Equal(before, editor.Value);
+    }
+
+    [Fact]
+    public async Task SchemaConnection_DoesNotChangeTargetRootOfExistingRepeatOrCondition()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Other"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var field = Select(Tree(schema), "/Other/Value");
+        var pair = new XmlSchemaFieldPairViewModel(field, field);
+        foreach (var map in new[]
+        {
+            new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }] },
+            new XmlMappingViewModel { Version = 2, TargetRoot = "Out", RecordConditions = [new() { TargetPath = "Row", Condition = new() { Kind = "Constant", Constant = "true" } }] }
+        })
+        {
+            var original = JsonSerializer.Serialize(map, Options);
+            var editor = new XmlMappingEditor { Value = original };
+            Invoke(editor, "OnParametersSet");
+            await (Task)Invoke(editor, "AddSchemaFieldAsync", pair)!;
+            Assert.Equal(original, editor.Value);
+            Assert.Contains("root or namespace prefixes conflict", (string)GetField(editor, "_error")!);
+        }
+    }
+
+    [Fact]
+    public void SchemaRepeatCreation_RejectsConflictingMappingsConditionsAndWrongParentScopes()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Root"><xs:complexType><xs:sequence><xs:element name="Rows" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Items" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var outer = Select(tree, "/Root/Rows");
+        var inner = Select(tree, "/Root/Rows/Items");
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Root" };
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        Assert.True(XmlMappingGraph.CanCreateRepeat(map, outer, outer));
+        map.Repeats.Add(new() { SourcePath = "/Root/Rows", TargetPath = "Rows" });
+        Assert.True(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.Fields.Add(new() { SourcePath = "/Root/Rows/Items/Value", TargetPath = "Other" });
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.Fields.Clear();
+        map.Fields.Add(new() { SourcePath = "/Root/Other", TargetPath = "Rows/Items/Value" });
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.Fields.Clear();
+        map.Fields.Add(new() { TargetPath = "Other", Expression = XmlFormula.Starter() });
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.Fields.Clear();
+        map.RecordConditions.Add(new() { TargetPath = "Other" });
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.RecordConditions.Clear();
+        map.Repeats[0].SourcePath = "/Root/Other";
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+    }
+
+    [Fact]
+    public async Task SchemaRepeatCreation_RequiresLexicallyCompatibleSourcePrefixForNestedRepeat()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:repeat" elementFormDefault="qualified"><xs:element name="Root"><xs:complexType><xs:sequence><xs:element name="Rows" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Items" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var inner = Select(tree, "/Root/Rows/Items");
+        var pair = new XmlSchemaFieldPairViewModel(inner, inner);
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "a:Root", Namespaces = new() { ["a"] = "urn:repeat", ["b"] = "urn:repeat" },
+            Repeats = [new() { SourcePath = "/b:Root/b:Rows", TargetPath = "a:Rows" }]
+        }, Options);
+        var editor = new XmlMappingEditor { Value = original };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        Assert.True(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        Invoke(editor, "RequestSchemaRepeat", pair);
+        Assert.Contains("different prefix", (string)GetField(editor, "_error")!);
+        Assert.Null(GetField(editor, "_pendingDescription"));
+        Assert.Equal(original, editor.Value);
+        Assert.Single(map.Repeats);
+
+        map.Repeats[0].SourcePath = "/a:Root/a:Rows";
+        Invoke(editor, "RequestSchemaRepeat", pair);
+        Assert.Contains("Add at least one field", (string)GetField(editor, "_pendingDescription")!);
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal("/a:Root/a:Rows/a:Items", map.Repeats[1].SourcePath);
+        var field = Select(tree, "/Root/Rows/Items/Value");
+        await (Task)Invoke(editor, "AddSchemaFieldAsync", new XmlSchemaFieldPairViewModel(field, field))!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Root xmlns=\"urn:repeat\"><Rows><Items><Value>A</Value></Items><Items><Value>B</Value></Items></Rows></Root>", TestContext.Current.CancellationToken);
+        var ns = (System.Xml.Linq.XNamespace)"urn:repeat";
+        var row = Assert.Single(System.Xml.Linq.XDocument.Parse(output).Root!.Elements(ns + "Rows"));
+        Assert.Equal(new[] { "A", "B" }, row.Elements(ns + "Items").Select(item => item.Element(ns + "Value")!.Value));
     }
 
     [Fact]

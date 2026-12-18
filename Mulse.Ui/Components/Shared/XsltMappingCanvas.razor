@@ -2,7 +2,7 @@
 
 <section class="xslt-mapping-designer" aria-label="Graphical XSLT mapping designer">
     <h4>Graphical mapping (XSLT-backed)</h4>
-    <p class="field-hint">Select a connection to inspect or edit its source-backed properties. Trees show referenced paths, not an inferred schema. The original source remains authoritative; edits require proposal review and comparison.</p>
+    <p class="field-hint">Select a connection to edit it. Schemas and samples from Protocol provide temporary field hints, not validation.</p>
     <MappingCapabilities Kind="MappingCapabilityKind.Xslt" />
     @if (!Editable)
     {
@@ -13,12 +13,15 @@
         @if (Editable)
         {
             <h5>Source to target <HelpTooltip Label="XSLT tree paths">Paths use expanded namespace names ({namespace}name); ~1 and ~0 escape slashes and tildes inside a name, not XPath syntax. Relative sources resolve against their template and repeat context. Repeated outputs and alternative branches may share a target path; their cards retain distinct field identities and enclosing scopes. Conditions and repeats are control cards, not source-value lines.</HelpTooltip></h5>
-            <p class="field-hint">Select a connection, source path or target path to inspect existing values in Node properties. A path with multiple values requires an explicit choice; selecting a path never creates a connection. Empty literal outputs can also be explicitly connected to a simple XPath without schemas. Empty or whitespace-only literal leaves and empty xsl:text nodes can expose an editable text value, subject to the 512-field limit. XSLT whitespace rules still apply. Use Structural XSLT edits below for supported schema connections and static output changes; other structural edits remain unavailable.</p>
+            <p class="field-hint">Drag a source onto an empty target, or select both and review the connection. Existing repeats and conditions are preserved; a connection does not create a loop.</p>
+            <details><summary>Connection limitations</summary><p class="field-hint">Sample hints cannot prove optionality or cardinality. Fields under repeated records need a matching existing repeat context. Each proposed XPath reads the first match or empty text. Ambiguous outputs require explicit connection controls. XSLT whitespace rules and the 512-field limit apply. Structural edits below support only the operations described there.</p></details>
+            <button type="button" class="secondary-button" disabled="@(Disabled || _selectedSourcePath is null || _selectedTargetPath is null || !StaticConnectionRequested.HasDelegate)" @onclick="ReviewSelectedConnectionAsync">Review selected connection</button>
+            @if (_dragError is not null) { <p class="status-banner error" role="alert">@_dragError</p> }
             @if (_tree.Connections.Any(connection => connection.Kind == "Field" && connection.SourcePaths.Count == 0))
             {
                 <p role="status">Some draft source paths or repeat contexts cannot be resolved. Their source lines are not drawn; use the connection properties to repair the draft, or undo the field edit. The saved XSLT is unchanged.</p>
             }
-            <TreeMappingSurface OutputPaths="@_tree.OutputPaths" Connections="@_tree.Connections" SelectedInput="@_selectedSourcePath" InputSelected="SelectSourcePath" SelectedOutput="@_selectedTargetPath" OutputSelected="SelectTargetPath" SelectedConnection="@TreeSelectedIndex" ConnectionSelected="SelectTreeConnection" />
+            <TreeMappingSurface InputPaths="@(_tree.SourceHints ?? [])" OutputPaths="@_tree.OutputPaths" Connections="@_tree.Connections" SelectedInput="@_selectedSourcePath" InputSelected="SelectSourcePath" SelectedOutput="@_selectedTargetPath" OutputSelected="SelectTargetPath" SelectedConnection="@TreeSelectedIndex" ConnectionSelected="SelectTreeConnection" Disabled="@Disabled" PathsDropped="DropPathsAsync" DropRejected="RejectDrop" DragScope="@Analysis" DragRevision="@DragRevision" DragSourceIdentity="@(SourceTree ?? DragOwner)" DragTargetIdentity="@SampleTree" />
             @if (_selectedSourcePath is { } selectedSource)
             {
                 var sourceConnections = _tree.Connections.Select((connection, index) => (connection, index)).Where(item => item.connection.SourcePaths.Contains(selectedSource, StringComparer.Ordinal)).ToArray();
@@ -26,7 +29,14 @@
                     <h5>Values from @selectedSource</h5>
                     @if (sourceConnections.Length == 0)
                     {
-                        <p role="status">This source path has no directly connected values. Select a child source or a connection card.</p>
+                        @if (_tree.RepeatSourceScopes?.TryGetValue(selectedSource, out var requiredScope) == true)
+                        {
+                            <p role="status">This inspected field requires an existing repeat context at or below <code>@requiredScope</code>. Select a unique empty target within that scope; no loop is created.</p>
+                        }
+                        else
+                        {
+                            <p role="status">This source path has no directly connected values. If it is an eligible inspected field, select a unique empty target to review a connection; otherwise select a child source or connection card.</p>
+                        }
                     }
                     else
                     {
@@ -218,7 +228,29 @@
     [Parameter] public IReadOnlyDictionary<string, string> ConnectionDrafts { get; set; } = new Dictionary<string, string>();
     [Parameter] public EventCallback<XsltVisualEditViewModel> ConnectionDraftChanged { get; set; }
     [Parameter] public EventCallback<string> ConnectionRequested { get; set; }
+    [Parameter] public EventCallback<(string Source, string Target)> StaticConnectionRequested { get; set; }
+    [Parameter] public object? DragOwner { get; set; }
+    [Parameter] public XmlSchemaTreeViewModel? SourceTree { get; set; }
+    [Parameter] public XmlSchemaTreeViewModel? SampleTree { get; set; }
+    [Parameter] public int DragRevision { get; set; }
+    private string? _dragError;
+    private void RejectDrop() => _dragError = "The XSLT map or draft changed during the drag. Select the paths again; the source is unchanged.";
+    private Task ReviewSelectedConnectionAsync() => _selectedSourcePath is not null && _selectedTargetPath is not null
+        ? DropPathsAsync((_selectedSourcePath, _selectedTargetPath)) : Task.CompletedTask;
+    private async Task DropPathsAsync((string Source, string Target) paths)
+    {
+        if (Disabled || !Editable || !StaticConnectionRequested.HasDelegate) { RejectDrop(); return; }
+        var connection = _tree.StaticConnection(Analysis, paths.Source, paths.Target);
+        if (connection is null)
+        {
+            _dragError = "Choose a referenced or eligible inspected source field and a unique empty output. In a repeat, the source must be within its current context; ambiguous outputs require explicit connection controls. The source is unchanged.";
+            return;
+        }
+        _dragError = null;
+        await StaticConnectionRequested.InvokeAsync(paths);
+    }
     private XsltVisualProposalResponseViewModel? _owner;
+    private XmlSchemaTreeViewModel? _sourceTreeOwner, _sampleTreeOwner;
     private XsltTreeMappingProjection _tree = new([], [], []);
     private int? TreeSelectedIndex => _tree.Fields.Select((item, index) => (item, index))
         .Where(entry => entry.item.Id == _selectedFieldId).Select(entry => (int?)entry.index).FirstOrDefault();
@@ -274,7 +306,13 @@
     private string Scale => (_zoom / 100m).ToString(System.Globalization.CultureInfo.InvariantCulture);
     protected override void OnParametersSet()
     {
-        _tree = XsltTreeMappingProjection.Build(Analysis, Values);
+        _tree = XsltTreeMappingProjection.Build(Analysis, Values, SourceTree, SampleTree);
+        if (!ReferenceEquals(_sourceTreeOwner, SourceTree) || !ReferenceEquals(_sampleTreeOwner, SampleTree))
+        {
+            _sourceTreeOwner = SourceTree;
+            _sampleTreeOwner = SampleTree;
+            _selectedSourcePath = null;
+        }
         if (ReferenceEquals(_owner, Analysis)) return;
         _owner = Analysis;
         _nodes = XsltMappingGraph.Build(Analysis);
@@ -283,6 +321,7 @@
         _selectedFieldId = null;
         _selectedSourcePath = null;
         _selectedTargetPath = null;
+        _dragError = null;
         _ancestors = new HashSet<int>();
         ClearFinder();
         _zoom = 100;
@@ -290,14 +329,12 @@
     private void SelectSourcePath(string path)
     {
         _selectedSourcePath = path;
-        _selectedTargetPath = null;
         SelectSingleMatch(_tree.Connections.Select((connection, index) => (connection, index))
             .Where(item => item.connection.SourcePaths.Contains(path, StringComparer.Ordinal)).Select(item => item.index));
     }
     private void SelectTargetPath(string path)
     {
         _selectedTargetPath = path;
-        _selectedSourcePath = null;
         SelectSingleMatch(_tree.Connections.Select((connection, index) => (connection, index))
             .Where(item => item.connection.TargetPath == path).Select(item => item.index));
     }

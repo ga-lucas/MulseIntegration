@@ -50,16 +50,41 @@ public static class XmlMappingGraph
         return targetKey == scopeKey || targetKey.StartsWith(scopeKey + "/", StringComparison.Ordinal);
     }
 
-    public static bool CanCreateFirstRepeat(XmlMappingViewModel map, XmlSchemaSelectionViewModel source, XmlSchemaSelectionViewModel target)
+    public static bool CanCreateRepeat(XmlMappingViewModel map, XmlSchemaSelectionViewModel source, XmlSchemaSelectionViewModel target)
     {
         static bool Eligible(XmlSchemaSelectionViewModel selection) => selection.Field is
             { Scalar: false, SelfRepeating: true, GroupRepeating: false, UnsupportedReason: null }
-            && selection.Field.Path != selection.Root.Path
-            && !selection.Root.Fields.Any(field => field.SelfRepeating && selection.Field.Path.StartsWith(field.Path + "/", StringComparison.Ordinal));
-        return map.Fields.Count == 0 && map.Repeats.Count == 0 && map.RecordConditions.Count == 0
-            && Eligible(source) && Eligible(target)
-            && Key("/" + map.TargetRoot, map.Namespaces) == Key(target.Root.Path, target.Namespaces)
-            && (map.SourceRoot is null || Key("/" + map.SourceRoot, map.Namespaces) == Key(source.Root.Path, source.Namespaces));
+            && selection.Field.Path != selection.Root.Path;
+        static bool Within(string path, string scope) => path == scope || path.StartsWith(scope + "/", StringComparison.Ordinal);
+        if (!Eligible(source) || !Eligible(target) || map.Repeats.Count >= 256 || map.RecordConditions.Count != 0
+            || map.Fields.Any(field => field.Expression is not null || field.Condition is not null)
+            || ((map.Fields.Count != 0 || map.Repeats.Count != 0) && Key("/" + map.TargetRoot, map.Namespaces) != Key(target.Root.Path, target.Namespaces))
+            || (map.SourceRoot is not null && Key("/" + map.SourceRoot, map.Namespaces) != Key(source.Root.Path, source.Namespaces))) return false;
+
+        var sourceKey = Key(source.Field.Path, source.Namespaces);
+        var targetKey = Key(target.Field.Path, target.Namespaces);
+        var sourceParents = source.Root.Fields.Where(field => field.SelfRepeating && source.Field.Path.StartsWith(field.Path + "/", StringComparison.Ordinal)).ToArray();
+        var targetParents = target.Root.Fields.Where(field => field.SelfRepeating && target.Field.Path.StartsWith(field.Path + "/", StringComparison.Ordinal)).ToArray();
+        if (sourceParents.Length != targetParents.Length) return false;
+        foreach (var parent in sourceParents)
+        {
+            var parentKey = Key(parent.Path, source.Namespaces);
+            if (!targetParents.Any(other => map.Repeats.Any(repeat => Key(repeat.SourcePath, map.Namespaces) == parentKey
+                && Key("/" + map.TargetRoot + "/" + repeat.TargetPath, map.Namespaces) == Key(other.Path, target.Namespaces)))) return false;
+        }
+        foreach (var repeat in map.Repeats)
+        {
+            var repeatSource = Key(repeat.SourcePath, map.Namespaces);
+            var repeatTarget = Key("/" + map.TargetRoot + "/" + repeat.TargetPath, map.Namespaces);
+            if (Within(repeatSource, sourceKey) || Within(repeatTarget, targetKey)
+                || Within(sourceKey, repeatSource) != Within(targetKey, repeatTarget)) return false;
+        }
+        return !map.Fields.Any(field =>
+        {
+            var fieldTarget = Key("/" + map.TargetRoot + "/" + field.TargetPath, map.Namespaces);
+            return Within(fieldTarget, targetKey) || Within(targetKey, fieldTarget)
+                || SourcePaths(field).Any(path => Within(Key(path, map.Namespaces), sourceKey));
+        });
     }
 
     public static bool CanConnectWithinRepeats(XmlMappingViewModel map, XmlSchemaSelectionViewModel source, XmlSchemaSelectionViewModel target)

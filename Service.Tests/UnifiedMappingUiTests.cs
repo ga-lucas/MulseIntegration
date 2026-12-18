@@ -373,7 +373,7 @@ public sealed class UnifiedMappingUiTests
             { ["Module"] = "xslt-render", ["Settings"] = XmlMapWorkspaceTests.XsltSettings() }));
             var html = rendered.ToHtmlString();
             Assert.Contains("Unified XML map editor", html);
-            Assert.Contains("cannot be safely converted", html);
+            Assert.Contains("Inline XSLT stays authoritative and is never converted to native mapping JSON", html);
             Assert.Contains("XML map expected output", html);
             Assert.Contains("Load XML map synthetic input file", html);
             Assert.Contains("Load XML map expected output file", html);
@@ -383,13 +383,13 @@ public sealed class UnifiedMappingUiTests
             Assert.Contains("64 nested template calls", html);
             Assert.Contains("not a process sandbox or a hard timeout", html);
             Assert.Contains("aria-label=\"Mapping views\"", html);
-            Assert.Matches("aria-pressed=\"true\"[^>]*>Graphical</button>", html);
+            Assert.Matches("aria-pressed=\"true\"[^>]*>Design</button>", html);
             Assert.Contains("aria-label=\"XSLT source view\"", html);
             Assert.Contains("aria-label=\"Test mapping view\"", html);
             var visual = await renderer.RenderComponentAsync<XmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
             { ["Module"] = "xml-mapping-render", ["Settings"] = new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() } }));
             Assert.Contains("aria-label=\"Map representation\"", visual.ToHtmlString());
-            Assert.Matches("aria-pressed=\"true\"[^>]*>Graphical</button>", visual.ToHtmlString());
+            Assert.Matches("aria-pressed=\"true\"[^>]*>Design</button>", visual.ToHtmlString());
             Assert.Contains("Generated XSLT is read-only", visual.ToHtmlString());
             Assert.Contains("XML mapping editor", visual.ToHtmlString());
         });

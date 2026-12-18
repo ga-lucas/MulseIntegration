@@ -5,8 +5,8 @@
 @implements IDisposable
 
 <details>
-    <summary>Prime XSLT mapping with source and target XSDs</summary>
-    <p class="field-hint">Inspect schemas as read-only structure hints for this stylesheet. This does not attach runtime validation, infer XSLT connections, or change the source. Sample input/output in Test remain separate synthetic evidence. XSD inputs and selections are retained only in this flow draft and remain scoped to this map owner.</p>
+    <summary>Prime XSLT mapping with source and target XSDs or a source sample</summary>
+    <p class="field-hint">Inspect schemas or a synthetic source sample as read-only structure hints for this stylesheet. This does not attach runtime validation, infer XSLT connections, or change the source. Sample input/output in Test remain separate synthetic evidence. Inspection inputs and selections are retained only in this flow draft and remain scoped to this map owner.</p>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     <label class="field-label">Source XSD (not saved)
         <textarea class="sample-textarea" aria-label="XSLT source XSD" value="@_sourceSchema" @oninput="e => SetSchema(e.Value?.ToString() ?? string.Empty, true)"></textarea>
@@ -18,6 +18,12 @@
         <XmlSchemaBrowser Tree="sourceTree" Side="source" Selected="SelectSource" />
         @if (_sourceSelection is { } sourceSelection) { <p>Selected source structure: <code>@sourceSelection.Field.Path</code></p> }
     }
+    <label class="field-label">Synthetic source XML for tree hints (not saved)
+        <textarea class="sample-textarea" aria-label="XSLT source sample for tree hints" maxlength="@XmlMappingGraph.MaxInteractiveSampleCharacters" value="@_sourceSample" @oninput="e => SetSourceSample(e.Value?.ToString() ?? string.Empty)"></textarea>
+    </label>
+    <p class="field-hint">Inspect one synthetic example of up to @XmlMappingGraph.MaxInteractiveSampleCharacters.ToString("N0") characters to discover source paths without an XSD. DTDs and external entities are prohibited. Paths are hints only: optionality and unseen repetition are unknown. This does not attach validation, create connections or set the comparison input.</p>
+    <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_sourceSample))" @onclick="InspectSourceSample">Inspect source XML sample</button>
+    @if (_sourceSampleTree is not null) { <p role="status">Synthetic sample paths are available in the source tree; no source validation was attached.</p> }
     <label class="field-label">Target XSD (not saved)
         <textarea class="sample-textarea" aria-label="XSLT target XSD" value="@_targetSchema" @oninput="e => SetSchema(e.Value?.ToString() ?? string.Empty, false)"></textarea>
     </label>
@@ -49,9 +55,12 @@
     private MappingWorkspaceSession? _workspaceSession;
     private object? _loadedOwner;
     private sealed record PrimerDraft(XmlSchemaTreeViewModel? SourceTree, XmlSchemaTreeViewModel? TargetTree,
-        XmlSchemaSelectionViewModel? SourceSelection, XmlSchemaSelectionViewModel? TargetSelection, string? Error);
+        XmlSchemaSelectionViewModel? SourceSelection, XmlSchemaSelectionViewModel? TargetSelection, string? Error,
+        string? SourceSample = null, XmlSchemaTreeViewModel? SourceSampleTree = null);
     private string _sourceSchema = string.Empty;
     private string _targetSchema = string.Empty;
+    private string _sourceSample = string.Empty;
+    private XmlSchemaTreeViewModel? _sourceSampleTree;
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
     private XmlSchemaSelectionViewModel? _sourceSelection;
@@ -66,6 +75,38 @@
         schema = _targetSchema;
         revision = _targetRevision;
         return ReferenceEquals(owner, Owner) && ReferenceEquals(owner, _loadedOwner);
+    }
+
+    public XmlSchemaTreeViewModel? GetSourceTree(object owner) => CurrentOwner(owner) ? _sourceTree : null;
+    public XmlSchemaTreeViewModel? GetSourceSampleTree(object owner) => CurrentOwner(owner) ? _sourceSampleTree : null;
+
+    public string? InspectTestSample(object owner, string sample)
+    {
+        if (!CurrentOwner(owner)) return "The mapping owner changed. Reopen Protocol before inspecting this sample.";
+        if (sample.Length > XmlMappingGraph.MaxInteractiveSampleCharacters)
+            return $"The source sample is limited to {XmlMappingGraph.MaxInteractiveSampleCharacters:N0} characters.";
+        var tree = XmlMappingGraph.InferTree(sample, new Dictionary<string, string>(StringComparer.Ordinal), out var error);
+        if (error is not null) return error;
+        _sourceSample = sample;
+        _sourceSampleTree = tree;
+        _error = null;
+        SaveCurrentDraft();
+        TargetSchemaChanged?.Invoke(Owner);
+        StateHasChanged();
+        return _error;
+    }
+
+    private bool CurrentOwner(object owner)
+    {
+        if (!ReferenceEquals(owner, Owner) || !ReferenceEquals(owner, _loadedOwner)) return false;
+        if (MappingWorkspace is null) return _workspaceSession is null;
+        var parent = ParentOwnerScope ?? MappingWorkspace.Root;
+        if (!ReferenceEquals(_workspaceSession, MappingWorkspace) || _workspaceScope is null
+            || parent.Identity.DraftId != MappingWorkspace.DraftId || _workspaceScope.Identity.DraftId != MappingWorkspace.DraftId
+            || !_workspaceScope.Identity.Path.StartsWith(parent.Identity.Path + "/", StringComparison.Ordinal)
+            || _workspaceScope.Identity.Path.LastIndexOf('/') != parent.Identity.Path.Length
+            || MappingWorkspace.Get(_workspaceScope.Identity).Revision != _workspaceScope.Revision) return false;
+        return true;
     }
 
     public bool TryGetConnectionInputs(object owner, out string sourceSchema, out string targetSchema,
@@ -96,8 +137,8 @@
             _sourceRevision++;
             _targetRevision++;
             _selectionRevision++;
-            _sourceSchema = _targetSchema = string.Empty;
-            _sourceTree = _targetTree = null;
+            _sourceSchema = _targetSchema = _sourceSample = string.Empty;
+            _sourceTree = _targetTree = _sourceSampleTree = null;
             _sourceSelection = _targetSelection = null;
             _error = null;
             _busy = false;
@@ -113,8 +154,8 @@
             _sourceRevision++;
             _targetRevision++;
             _selectionRevision++;
-            _sourceSchema = _targetSchema = string.Empty;
-            _sourceTree = _targetTree = null;
+            _sourceSchema = _targetSchema = _sourceSample = string.Empty;
+            _sourceTree = _targetTree = _sourceSampleTree = null;
             _sourceSelection = _targetSelection = null;
             _error = null;
             _busy = false;
@@ -137,11 +178,13 @@
         if (MappingWorkspace.TryGetDraftState<PrimerDraft>(next.Identity, "schema-primer-view", out var draft) && draft is not null)
         {
             _sourceTree = draft.SourceTree; _targetTree = draft.TargetTree;
+            _sourceSample = draft.SourceSample ?? string.Empty; _sourceSampleTree = draft.SourceSampleTree;
             _sourceSelection = draft.SourceSelection; _targetSelection = draft.TargetSelection;
             _error = draft.Error;
         }
         else
         {
+            _sourceSample = string.Empty; _sourceSampleTree = null;
             _sourceTree = _targetTree = null;
             _sourceSelection = _targetSelection = null;
             _error = null;
@@ -170,7 +213,7 @@
         try
         {
             MappingWorkspace.SetDraftState(_workspaceScope.Identity, "schema-primer-view",
-                new PrimerDraft(_sourceTree, _targetTree, _sourceSelection, _targetSelection, _error));
+                new PrimerDraft(_sourceTree, _targetTree, _sourceSelection, _targetSelection, _error, _sourceSample, _sourceSampleTree));
         }
         catch (ArgumentException exception)
         {
@@ -208,6 +251,28 @@
             _workspaceScope = MappingWorkspace.RecordMutation(_workspaceScope.Identity, WorkspaceSnapshot);
         RefreshCapabilities();
         SaveArtifacts();
+        TargetSchemaChanged?.Invoke(Owner);
+    }
+
+    private void SetSourceSample(string value)
+    {
+        if (value.Length > XmlMappingGraph.MaxInteractiveSampleCharacters)
+        {
+            _error = $"The source sample is limited to {XmlMappingGraph.MaxInteractiveSampleCharacters:N0} characters.";
+            return;
+        }
+        _sourceSample = value;
+        _sourceSampleTree = null;
+        _error = null;
+        SaveCurrentDraft();
+        TargetSchemaChanged?.Invoke(Owner);
+    }
+
+    private void InspectSourceSample()
+    {
+        _sourceSampleTree = XmlMappingGraph.InferTree(_sourceSample, new Dictionary<string, string>(StringComparer.Ordinal), out var error);
+        _error = error;
+        SaveCurrentDraft();
         TargetSchemaChanged?.Invoke(Owner);
     }
 

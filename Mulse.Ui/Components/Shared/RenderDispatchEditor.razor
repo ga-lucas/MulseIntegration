@@ -7,9 +7,20 @@
 <fieldset>
     <legend>Dynamic map / renderer choices</legend>
     <div class="map-tabs" role="group" aria-label="Renderer choice mapping views">
-        <button type="button" aria-pressed="@(_view == ChoiceView.Graphical ? "true" : "false")" @onclick="() => _view = ChoiceView.Graphical">Graphical</button>
+        <button type="button" aria-pressed="@(_view == ChoiceView.Protocol ? "true" : "false")" @onclick="() => _view = ChoiceView.Protocol">Protocol</button>
+        <button type="button" aria-pressed="@(_view == ChoiceView.Graphical ? "true" : "false")" @onclick="() => _view = ChoiceView.Graphical">Design</button>
         <button type="button" aria-pressed="@(_view == ChoiceView.Source ? "true" : "false")" @onclick="() => _view = ChoiceView.Source">Source</button>
         <button type="button" aria-pressed="@(_view == ChoiceView.Test ? "true" : "false")" @onclick="() => _view = ChoiceView.Test">Test</button>
+    </div>
+    <div hidden="@(_view != ChoiceView.Protocol)" aria-label="Renderer choice protocol">
+        @if (!OdxMode && !NativeSelectionMode)
+        {
+            <p class="field-hint">Fixtures are transient and shared with Test. Selection metadata is supplied in Test. Upstream flow execution is not available.</p>
+            <label class="field-label">Sample input for Test<textarea class="sample-textarea" aria-label="Choice protocol input" value="@_testPreview?.SampleFixture" @oninput="SetProtocolSampleAsync"></textarea></label>
+            <label class="field-label">Expected output for Test (optional)<textarea class="sample-textarea" aria-label="Choice protocol expected output" value="@_testPreview?.ExpectedFixture" @oninput="SetProtocolExpectedAsync"></textarea></label>
+            @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
+        }
+        else { <p>Named-message fixtures and preview are not supported for this owner. Configure each choice in Design.</p> }
     </div>
     <div hidden="@(_view != ChoiceView.Graphical)" aria-label="Graphical renderer choice view">
     <p class="field-hint">Map implementations are configurable native renderers: choose a visual XML mapping, an ordered renderer pipeline, or a loaded plugin. BizTalk development tools and reference input/output files are not required to configure these choices. Reference fixtures are optional parity evidence; configuring a replacement does not verify equivalence or enable an imported flow.</p>
@@ -99,16 +110,13 @@
             }
             </div>
             <div hidden="@(_view != ChoiceView.Source)" aria-label="Renderer choice source view">
-                <details open>
-                    <summary>Advanced renderer choices JSON</summary>
-                    <p class="field-hint">This JSON is the authoritative source for configured choices; graphical edits update it and require normal flow save persistence.</p>
-                    <textarea class="mapping-input" aria-label="Renderer choices JSON" value="@Settings.GetValueOrDefault("casesJson", "[]")" @onchange="ReplaceJson"></textarea>
-                </details>
+                <label class="field-label">Format: JSON (renderer choices)</label>
+                <textarea class="mapping-input" aria-label="Renderer choices JSON" value="@Settings.GetValueOrDefault("casesJson", "[]")" @onchange="ReplaceJson"></textarea>
             </div>
             <div hidden="@(_view != ChoiceView.Test)" aria-label="Renderer choice test view">
                 @if (!OdxMode && !NativeSelectionMode)
                 {
-                    <XmlMapPreview Module="@(SettingsModule)" Settings="Settings" />
+                    <XmlMapPreview @ref="_testPreview" Module="@(SettingsModule)" Settings="Settings" Expanded="true" />
                 }
                 else
                 {
@@ -143,8 +151,11 @@
     [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public string SettingsModule { get; set; } = "render-dispatch";
-    private enum ChoiceView { Graphical, Source, Test }
+    private enum ChoiceView { Graphical, Source, Test, Protocol }
     private ChoiceView _view;
+    private XmlMapPreview? _testPreview;
+    private Task SetProtocolSampleAsync(ChangeEventArgs args) => _testPreview?.SetProtocolSampleAsync(args) ?? Task.CompletedTask;
+    private Task SetProtocolExpectedAsync(ChangeEventArgs args) => _testPreview?.SetProtocolExpectedAsync(args) ?? Task.CompletedTask;
     private RendererChoice? _selectedChoice, _pendingChoice, _pendingRemoval;
     private string? _pendingModule, _pendingModuleSnapshot, _removalSnapshot;
     private readonly record struct ChoiceSnapshot(bool Exists, string? Value);

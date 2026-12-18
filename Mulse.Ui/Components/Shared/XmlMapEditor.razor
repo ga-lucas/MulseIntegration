@@ -9,11 +9,17 @@
     @if (Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase))
     {
         <div class="map-tabs" role="group" aria-label="Map representation">
-            <button type="button" aria-pressed="@(_view == XmlMapView.Graphical ? "true" : "false")" @onclick="() => _view = XmlMapView.Graphical">Graphical</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Protocol ? "true" : "false")" @onclick="() => _view = XmlMapView.Protocol">Protocol</button>
+            <button type="button" aria-pressed="@(_view == XmlMapView.Graphical ? "true" : "false")" @onclick="() => _view = XmlMapView.Graphical">Design</button>
             <button type="button" aria-pressed="@(_view == XmlMapView.Source ? "true" : "false")" @onclick="() => _view = XmlMapView.Source">Source</button>
             <button type="button" aria-pressed="@(_view == XmlMapView.Test ? "true" : "false")" @onclick="() => _view = XmlMapView.Test">Test</button>
         </div>
-        <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" ExternalView="true" View="_view" />
+        <div hidden="@(_view != XmlMapView.Protocol)" aria-label="XML protocol fixtures">
+            <label class="field-label">Sample input for Test (not saved)<textarea class="sample-textarea" aria-label="Protocol XML test input" value="@_testPreview?.SampleFixture" @oninput="SetProtocolSampleAsync"></textarea></label>
+            <label class="field-label">Expected output for Test (optional, not saved)<textarea class="sample-textarea" aria-label="Protocol XML expected output" value="@_testPreview?.ExpectedFixture" @oninput="SetProtocolExpectedAsync"></textarea></label>
+            @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
+        </div>
+        <XmlMappingEditor Owner="Settings" Value="@Settings.GetValueOrDefault("mappingJson", "")" ValueChanged='value => Set("mappingJson", value)' ShowPreview="false" ExternalView="true" View="_view" ProtocolSample="() => _testPreview?.SampleFixture" ProtocolExpected="() => _testPreview?.ExpectedFixture" />
         <div hidden="@(_view != XmlMapView.Source)" aria-label="XSLT source view">
             <details>
             <summary>Generated XSLT (read-only)</summary>
@@ -26,7 +32,7 @@
             </details>
         </div>
         <div hidden="@(_view != XmlMapView.Test)" aria-label="Test mapping view">
-            <XmlMapPreview Module="@Module" Settings="Settings" Expanded="true" />
+            <XmlMapPreview @ref="_testPreview" Module="@Module" Settings="Settings" Expanded="true" />
         </div>
     }
     else
@@ -42,6 +48,9 @@
     [Parameter] public EventCallback Changed { get; set; }
     [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     private XmlMapView _view;
+    private XmlMapPreview? _testPreview;
+    private Task SetProtocolSampleAsync(ChangeEventArgs args) => _testPreview?.SetProtocolSampleAsync(args) ?? Task.CompletedTask;
+    private Task SetProtocolExpectedAsync(ChangeEventArgs args) => _testPreview?.SetProtocolExpectedAsync(args) ?? Task.CompletedTask;
     private readonly CancellationTokenSource _lifetime = new();
     private string? _xslt, _error, _mappingJson, _module;
     private Dictionary<string, string>? _ownerSettings;

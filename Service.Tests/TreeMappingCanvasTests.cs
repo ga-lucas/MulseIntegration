@@ -361,6 +361,39 @@ public sealed class TreeMappingCanvasTests
     }
 
     [Fact]
+    public async Task Editor_DragConnectsNestedScopeAndRejectsOverlapsAndStaleGestures()
+    {
+        using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"inputFields\":[\"/order/id\",\"/order/other\"],\"outputFields\":[\"/result/id\"],\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/order\",\"targetPath\":\"/result\",\"outputFields\":[\"/id\"],\"fields\":[]}]}" };
+            var original = settings["mappingJson"];
+            var root = await renderer.MountEditorAsync(new Dictionary<string, object?> { ["Settings"] = settings });
+            await renderer.ClickAsync(root, "Select connection to /result");
+            await renderer.ClickButtonAsync(root, "Open selected child scope");
+            await renderer.DragStartAsync(root, "Select source /id");
+            await renderer.DropAsync(root, "Select target /id");
+            var connected = settings["mappingJson"];
+            Assert.NotEqual(original, connected);
+            Assert.Equal("[{\"result\":{\"id\":\"42\"}}]", ParsedDataMapping.Map(connected, "{\"order\":{\"id\":\"42\",\"other\":\"wrong\"}}", cancellationToken: TestContext.Current.CancellationToken));
+            await renderer.DragStartAsync(root, "Select source /other");
+            await renderer.DropAsync(root, "Select target /id");
+            Assert.Equal(connected, settings["mappingJson"]);
+            Assert.Contains("already mapped", renderer.Text(root));
+            await renderer.DragStartAsync(root, "Select source /other");
+            await renderer.ClickButtonAsync(root, "Back to parent mappings");
+            await renderer.DropAsync(root, "Select target /result/id");
+            Assert.Equal(connected, settings["mappingJson"]);
+            Assert.Contains("changed during the drag", renderer.Text(root));
+            await renderer.ClickButtonAsync(root, "Undo map edit");
+            Assert.Equal(original, settings["mappingJson"]);
+        });
+    }
+
+    [Fact]
     public async Task Editor_RemovesSelectedNestedTemplateOnlyAfterReviewAndUndoRestoresIt()
     {
         using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
@@ -438,6 +471,90 @@ public sealed class TreeMappingCanvasTests
         Assert.Equal("/number", Assert.Single(repeat.Fields).TargetPath);
         Invoke(editor, "Undo");
         Assert.Equal(before, settings["mappingJson"]);
+        var scopes = (List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!;
+        Assert.Equal("/items", Assert.Single(scopes).TargetPath);
+        Assert.Empty(scopes[0].Fields);
+        Invoke(editor, "Redo");
+        Assert.Equal("/number", Assert.Single(Assert.Single(scopes).Fields).TargetPath);
+        Invoke(editor, "Undo");
+        Invoke(editor, "Undo");
+        Assert.Empty(scopes);
+        Assert.Contains("nearest unambiguous parent", (string)Field(editor, "_notice").GetValue(editor)!);
+    }
+
+    [Fact]
+    public void CanvasHistory_AmbiguousTemplateScopeReturnsToSafeParent()
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"},{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}" };
+        var editor = new ParsedDataMappingEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", map.Fields[0]);
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/id");
+        Invoke(editor, "Connect");
+        Invoke(editor, "Undo");
+        Assert.Empty((List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!);
+        Assert.Contains("ambiguous", (string)Field(editor, "_notice").GetValue(editor)!);
+    }
+
+    [Fact]
+    public void CanvasHistory_RestoresNestedScopesAndFallsBackToSurvivingParent()
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/order\",\"targetPath\":\"/result\"}]}" };
+        var editor = new ParsedDataMappingEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        var originalMap = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", originalMap.Fields[0]);
+        Invoke(editor, "SelectCanvasInput", "/lines");
+        Invoke(editor, "SelectCanvasOutput", "/items");
+        Invoke(editor, "AddCanvasTemplate", "Array");
+        Invoke(editor, "OpenCanvasChildren");
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/number");
+        Invoke(editor, "Connect");
+        var scopes = (List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!;
+        var oldChild = scopes[1];
+        Invoke(editor, "Undo");
+        Assert.Equal(2, scopes.Count);
+        Assert.NotSame(oldChild, scopes[1]);
+        Assert.Same(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields[0].Fields[0], scopes[1]);
+        Assert.Empty(scopes[1].Fields);
+        Invoke(editor, "Redo");
+        Assert.Equal("/number", Assert.Single(scopes[1].Fields).TargetPath);
+        Invoke(editor, "Undo");
+        Invoke(editor, "Undo");
+        Assert.Equal("/result", Assert.Single(scopes).TargetPath);
+        Assert.Contains("nearest unambiguous parent", (string)Field(editor, "_notice").GetValue(editor)!);
+    }
+
+    [Fact]
+    public void CanvasHistory_DoesNotRecoverAnAmbiguousCurrentScopeOrAnotherOwner()
+    {
+        var unique = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}";
+        var settings = new Dictionary<string, string> { ["mappingJson"] = unique };
+        var editor = new ParsedDataMappingEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        var snapshot = Field(editor, "_currentSnapshot").GetValue(editor)!;
+        settings["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"},{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}";
+        Invoke(editor, "OnParametersSet");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", map.Fields[1]);
+        Invoke(editor, "Restore", snapshot);
+        Assert.Empty((List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!);
+        Assert.Contains("ambiguous", (string)Field(editor, "_notice").GetValue(editor)!);
+
+        map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "OpenChildren", map.Fields[0]);
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/id");
+        Invoke(editor, "Connect");
+        var other = new Dictionary<string, string> { ["mappingJson"] = unique };
+        editor.Settings = other;
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "Undo");
+        Assert.Equal(unique, other["mappingJson"]);
+        Assert.Empty((List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!);
     }
 
     [Fact]
@@ -495,6 +612,8 @@ public sealed class TreeMappingCanvasTests
         }
         public Task ClickAsync(int root, string label) => DispatchAsync(root, label, "onclick", new MouseEventArgs());
         public Task InputAsync(int root, string label, string value) => DispatchAsync(root, label, "oninput", new ChangeEventArgs { Value = value });
+        public Task DragStartAsync(int root, string label) => DispatchAsync(root, label, "ondragstart", new DragEventArgs());
+        public Task DropAsync(int root, string label) => DispatchAsync(root, label, "ondrop", new DragEventArgs());
         private Task DispatchAsync(int root, string label, string eventName, EventArgs args)
         {
             var attributes = Elements(root).Single(element => element.Attributes.Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, label))).Attributes;

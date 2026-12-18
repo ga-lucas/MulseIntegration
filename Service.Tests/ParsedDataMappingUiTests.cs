@@ -68,6 +68,9 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("does not prove production equivalence", html);
             Assert.Contains("aria-label=\"Map representation\"", html);
             Assert.Matches("aria-pressed=\"false\"[^>]*>Source</button>", html);
+            Assert.Contains("aria-label=\"Get started with mapping\"", html);
+            Assert.Contains("Set up inputs and examples", html);
+            Assert.Contains("Discover from target sample", html);
             Assert.Contains("aria-label=\"Add tree paths\"", html);
             Assert.Contains("Add source path", html);
             Assert.Contains("Add target path", html);
@@ -331,6 +334,40 @@ public sealed class ParsedDataMappingUiTests
         Property(editor, "Settings").SetValue(editor, new Dictionary<string, string>(settings));
         Invoke(editor, "OnParametersSet");
         Assert.False((bool)Field(editor, "_allowTrustedPlugins").GetValue(editor)!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpstreamInspection_SendsOrderedStagesAndRejectsLateChanges(bool fail)
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var editor = Editor(new() { ["mappingJson"] = "{}", ["sourceId"] = "source" }, new MulseApiClient(http));
+        Property(editor, "Sources").SetValue(editor, new[] { new ParsedMappingSourceViewModel("source", "json-parse", []) });
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        Property(editor, "UpstreamSteps").SetValue(editor, new[] { new ParsedDataUpstreamStepViewModel("parsed-data-map-augment", settings, "first") });
+        Field(editor, "_sampleMode").SetValue(editor, "Upstream");
+        Field(editor, "_sampleSource").SetValue(editor, "source");
+        Field(editor, "_sample").SetValue(editor, "{\"id\":1}");
+        Field(editor, "_allowTrustedPlugins").SetValue(editor, true);
+        await (Task)Invoke(editor, "InspectAsync")!;
+        Assert.Equal("source", handler.LastInspect!.Upstream!.SourceId);
+        Assert.Equal("first", Assert.Single(handler.LastInspect.Upstream.Steps).Id);
+        Assert.True(handler.LastInspect.AllowTrustedPlugins);
+
+        using var delayed = new DelayedHandler();
+        using var delayedHttp = new HttpClient(delayed) { BaseAddress = new Uri("http://localhost/") };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(delayedHttp));
+        var pending = (Task)Invoke(editor, "InspectAsync")!;
+        settings["mappingJson"] = "{ }";
+        delayed.Completion.SetResult(fail
+            ? new(HttpStatusCode.BadRequest) { Content = new StringContent("old stage failure") }
+            : new(HttpStatusCode.OK) { Content = JsonContent.Create(ParsedDataMapping.Inspect("{\"stale\":1}", "Json", "", TestContext.Current.CancellationToken)) });
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(editor, "_parsed").GetValue(editor));
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+        Assert.Contains("changed", (string)Field(editor, "_notice").GetValue(editor)!);
     }
 
     [Fact]

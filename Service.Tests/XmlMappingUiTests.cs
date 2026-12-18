@@ -68,6 +68,121 @@ public sealed class XmlMappingUiTests
     }
 
     [Fact]
+    public void StandaloneXmlProtocolSample_IsBoundedAndClearedOnOwnerChange()
+    {
+        var first = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var second = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var editor = new XmlMappingEditor { Owner = first, Value = "{}" };
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = "<Input/>" });
+        Assert.Equal("<Input/>", Field(editor, "_sample").GetValue(editor));
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = new string('x', MappingWorkspaceSession.MaxArtifactCharacters + 1) });
+        Assert.Equal("<Input/>", Field(editor, "_sample").GetValue(editor));
+        Assert.Contains("cannot exceed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Field(editor, "_busy").SetValue(editor, true);
+        editor.Owner = second;
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("", Field(editor, "_sample").GetValue(editor));
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.Equal("{}", first["mappingJson"]);
+        Assert.Equal("{}", second["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task StandaloneXmlProtocolHints_AreTransientAndDoNotCrossOwners()
+    {
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var components = new TrackingActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(components)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var first = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var second = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await renderer.RenderComponentAsync<XmlMappingEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(XmlMappingEditor.Value)] = "{}", [nameof(XmlMappingEditor.Owner)] = first
+            }));
+            var editor = Assert.Single(components.Created.OfType<XmlMappingEditor>());
+            var visual = Assert.Single(components.Created.OfType<XmlMappingVisualDesigner>());
+            Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = "<In><Id>1</Id></In>" });
+            Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = "<Out><Number>1</Number></Out>" });
+            Invoke(editor, "DiscoverFixtureHints", true);
+            Invoke(editor, "DiscoverFixtureHints", false);
+            Assert.NotNull(Field(visual, "_inferredSource").GetValue(visual));
+            Assert.NotNull(Field(visual, "_inferredTarget").GetValue(visual));
+            Assert.Equal("{}", editor.Value);
+            await editor.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(XmlMappingEditor.Value)] = "{}", [nameof(XmlMappingEditor.Owner)] = second
+            }));
+            var nextVisual = components.Created.OfType<XmlMappingVisualDesigner>().Last();
+            Assert.NotSame(visual, nextVisual);
+            Assert.Null(Field(nextVisual, "_inferredSource").GetValue(nextVisual));
+            Assert.Null(Field(nextVisual, "_inferredTarget").GetValue(nextVisual));
+            Assert.Equal("", Field(editor, "_sample").GetValue(editor));
+            Assert.Equal("", Field(editor, "_expected").GetValue(editor));
+            Assert.Equal("{}", first["mappingJson"]);
+            Assert.Equal("{}", second["mappingJson"]);
+        });
+    }
+
+    [Fact]
+    public async Task StandaloneXmlProtocolFixtures_UseBackendComparisonAndClearOnEdit()
+    {
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var json = XmlMappingTests.Json();
+        var owner = new Dictionary<string, string> { ["mappingJson"] = json };
+        var editor = new XmlMappingEditor { Owner = owner, Value = json };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(http));
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = XmlMappingTests.Sample });
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(json).Transform(XmlMappingTests.Sample, TestContext.Current.CancellationToken);
+        Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = output });
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.True((bool?)Field(editor, "_previewMatches").GetValue(editor));
+        Assert.Equal(output, Assert.IsType<XmlMappingPreviewViewModel>(Field(editor, "_preview").GetValue(editor)).OutputXml);
+        Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = "<Different/>" });
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.False((bool?)Field(editor, "_previewMatches").GetValue(editor));
+        editor.Owner = new Dictionary<string, string>(owner);
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("", Field(editor, "_expected").GetValue(editor));
+        Assert.Equal("", Field(editor, "_sample").GetValue(editor));
+        Assert.Equal(json, owner["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneXmlComparison_DiscardsStaleOrDisposedResults(bool dispose)
+    {
+        using var handler = new DelayedPreviewHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var json = XmlMappingTests.Json();
+        var editor = new XmlMappingEditor { Owner = new Dictionary<string, string> { ["mappingJson"] = json }, Value = json };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(http));
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = XmlMappingTests.Sample });
+        Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = "<Expected/>" });
+        var pending = (Task)Invoke(editor, "PreviewAsync")!;
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        if (dispose) editor.Dispose();
+        else
+        {
+            Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = "<New/>" });
+            handler.Completion.SetResult(new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new XmlMapWorkspaceResponseViewModel("<Expected/>", "", true, "xml-mapping-render", null)) });
+        }
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+        Assert.Null(Field(editor, "_previewMatches").GetValue(editor));
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+        if (!dispose) editor.Dispose();
+    }
+
+    [Fact]
     public async Task XmlEditor_RejectsEditsAfterUnobservedAuthoritativeSourceReplacement()
     {
         var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["other"] = "preserve" };
@@ -846,6 +961,16 @@ public sealed class XmlMappingUiTests
         public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new NotSupportedException("Static rendering must not invoke JS.");
         public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken token, object?[]? args) => throw new NotSupportedException("Static rendering must not invoke JS.");
     }
+    private sealed class DelayedPreviewHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HttpResponseMessage> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            return Completion.Task.WaitAsync(cancellationToken);
+        }
+    }
     private sealed class SavingHandler : HttpMessageHandler
     {
         public PipelineDefinition? Saved { get; private set; }
@@ -866,6 +991,11 @@ public sealed class XmlMappingUiTests
                 {
                     return new(HttpStatusCode.BadRequest) { Content = System.Net.Http.Json.JsonContent.Create(new Microsoft.AspNetCore.Mvc.ProblemDetails { Detail = exception.Message }) };
                 }
+            }
+            else if (request.RequestUri.AbsolutePath == "/api/flow-designer/maps/preview")
+            {
+                var preview = JsonSerializer.Deserialize<XmlMapWorkspaceRequest>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
+                payload = Service.Mapping.XmlMapWorkspacePreview.Evaluate(preview, cancellationToken);
             }
             else if (request.RequestUri.AbsolutePath == "/api/flow-designer/xml-mapping/preview")
             {

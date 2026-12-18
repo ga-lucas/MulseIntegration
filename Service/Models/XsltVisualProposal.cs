@@ -7,7 +7,7 @@ public sealed record XsltVisualProposalRequest(
     IReadOnlyList<XsltVisualEdit>? Edits = null,
     XsltVisualConnection? Connection = null);
 public sealed record XsltVisualEdit(string Id, string Value);
-public sealed record XsltVisualConnection(string Id, string SourcePath);
+public sealed record XsltVisualConnection(string Id, string SourcePath, IReadOnlyDictionary<string, string>? Namespaces = null);
 public sealed record XsltVisualField(string Id, string Label, string Value, int Line, int NodeIndex = -1, bool CanConnect = false);
 public sealed record XsltVisualOutline(int Depth, string Label, int Line);
 public sealed record XsltVisualProposalResponse(string Classification, IReadOnlyList<string> Diagnostics,

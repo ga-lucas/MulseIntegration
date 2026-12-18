@@ -129,6 +129,42 @@ public sealed class ParsedDataMappingApiTests
             using var invalidArray = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(nested, "{\"items\":1}", AllowTrustedPlugins: true), cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.BadRequest, invalidArray.StatusCode);
             Assert.Contains("must be an array", await invalidArray.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+
+            var secondMap = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/identifier", TargetPath = "/result" });
+            var upstream = new ParsedDataUpstreamRequestViewModel("orders", "ORDERS", [
+                new("parsed-data-map-augment", new() { ["sourceId"] = "other", ["mappingJson"] = secondMap }),
+                new("parsed-data-map-augment", new() { ["sourceId"] = "ORDERS", ["mappingJson"] = json }),
+                new("parsed-data-map-augment", new() { ["mappingJson"] = secondMap })]);
+            var request = new ParsedDataSampleRequestViewModel("[{\"id\":\"A\"}]", ParserModule: "json-parse", AllowTrustedPlugins: true, Upstream: upstream);
+            var fromUpstream = await client.InspectParsedDataAsync(request, TestContext.Current.CancellationToken);
+            Assert.Equal("[{\"result\":\"A\"}]", fromUpstream.ParsedData);
+            Assert.Contains("/result", fromUpstream.Fields);
+            using var tooMany = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", request with { ParserModule = "many" }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, tooMany.StatusCode);
+            Assert.Contains("128 payloads", await tooMany.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var expandingMap = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/first" }, new ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/second" });
+            var expanding = request with { Text = "{\"id\":\"" + new string('a', 600_000) + "\"}", Upstream = upstream with { Steps = [new("parsed-data-map-augment", new() { ["mappingJson"] = expandingMap })] } };
+            using var tooLarge = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", expanding, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, tooLarge.StatusCode);
+            Assert.Contains("aggregate size limit", await tooLarge.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var beforeRejected = catalog.ParserCalls;
+            foreach (var rejected in new[]
+            {
+                request with { AllowTrustedPlugins = false },
+                request with { Upstream = upstream with { TargetSourceId = "other" } },
+                request with { Upstream = upstream with { Steps = [new("join-augment", [])] } },
+                request with { Upstream = upstream with { Steps = [new("parsed-data-map-augment", new() { ["mappingJson"] = json, ["ConditionJson"] = "[]" })] } },
+                request with { ParserSettings = new() { ["conditionJson"] = "[]" } },
+                request with { Upstream = upstream with { TargetHasCondition = true } },
+                request with { ParserSettings = new() { ["value"] = "{{secret:name}}" } },
+                request with { ParserSettings = new() { ["value"] = "a", ["VALUE"] = "b" } },
+                request with { Upstream = upstream with { Steps = Enumerable.Repeat(upstream.Steps[1], 17).ToArray() } }
+            })
+            {
+                using var response = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", rejected, cancellationToken: TestContext.Current.CancellationToken);
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            }
+            Assert.Equal(beforeRejected, catalog.ParserCalls);
         }
         finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
@@ -139,7 +175,7 @@ public sealed class ParsedDataMappingApiTests
         public Dictionary<string, string>? LastSettings;
         public ValueTask<ModuleLease<IParseModule>> LeaseParseAsync(string moduleId, CancellationToken cancellationToken)
         {
-            IParseModule module = moduleId switch { "json-parse" => new JsonParseModule(), "excel-parse" => new ExcelParseModule(), "multiple" => new MultipleParser(), _ => throw new KeyNotFoundException(moduleId) };
+            IParseModule module = moduleId switch { "json-parse" => new JsonParseModule(), "excel-parse" => new ExcelParseModule(), "multiple" => new MultipleParser(), "many" => new ManyParser(), _ => throw new KeyNotFoundException(moduleId) };
             ParserCalls++;
             return ValueTask.FromResult(new ModuleLease<IParseModule>(new RecordingParser(module, this),
                 new("sample", RuntimePackageSourceKind.BuiltIn, "", module.Descriptor), () => { Releases++; return ValueTask.CompletedTask; }));
@@ -149,6 +185,12 @@ public sealed class ParsedDataMappingApiTests
             public ModuleDescriptor Descriptor { get; } = new("multiple", "Multiple sample documents", ModuleKind.Parse, "Test parser");
             public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, IntegrationBatch batch, ModuleStepDefinition step, CancellationToken cancellationToken)
                 => Task.FromResult(new IntegrationBatch([ParsedDataMappingTests.Payload("{\"id\":1}"), ParsedDataMappingTests.Payload("{\"id\":2,\"later\":true}")]));
+        }
+        private sealed class ManyParser : IParseModule
+        {
+            public ModuleDescriptor Descriptor { get; } = new("many", "Many sample documents", ModuleKind.Parse, "Test parser");
+            public Task<IntegrationBatch> ParseAsync(FlowExecutionContext context, IntegrationBatch batch, ModuleStepDefinition step, CancellationToken cancellationToken)
+                => Task.FromResult(new IntegrationBatch(Enumerable.Range(0, 129).Select(_ => ParsedDataMappingTests.Payload("{}")).ToArray()));
         }
         private sealed class RecordingParser(IParseModule inner, SampleCatalog owner) : IParseModule
         {

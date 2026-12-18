@@ -4,5 +4,6 @@ public enum XmlMapView
 {
     Graphical,
     Source,
-    Test
+    Test,
+    Protocol
 }

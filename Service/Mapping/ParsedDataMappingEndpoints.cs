@@ -1,15 +1,18 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mulse.Modules;
+using Mulse.Modules.BuiltIn.Augment;
 using Mulse.Modules.Mapping;
 using Service.Modules;
 
 namespace Service.Mapping;
 
+public sealed record ParsedDataUpstreamStep(string Module, Dictionary<string, string> Settings);
+public sealed record ParsedDataUpstreamRequest(string SourceId, string TargetSourceId, IReadOnlyList<ParsedDataUpstreamStep> Steps, bool TargetHasCondition = false);
 public sealed record ParsedDataSampleRequest(
     string Text, string Format = "Auto", string RecordPath = "", string? ParserModule = null,
     Dictionary<string, string>? ParserSettings = null, string? BinaryContent = null, string? FileName = null, string? ContentType = null,
-    bool AllowTrustedPlugins = false);
+    bool AllowTrustedPlugins = false, ParsedDataUpstreamRequest? Upstream = null);
 public sealed record ParsedDataPreviewRequest(string MappingJson, string ParsedData, string Format = "Auto", string? ExpectedJson = null, bool AllowTrustedPlugins = false);
 public sealed record ParsedDataPreviewResponse(string OutputJson, bool? MatchesExpected);
 
@@ -17,7 +20,14 @@ public static class ParsedDataMappingEndpoints
 {
     public static void MapParsedDataMappingEndpoints(this WebApplication app)
     {
-        app.MapPost("/api/flow-designer/parsed-mapping/inspect", InspectAsync)
+        app.MapPost("/api/flow-designer/parsed-mapping/inspect", async (ParsedDataSampleRequest request, IServiceProvider services, CancellationToken ct) =>
+            {
+                try { return await InspectAsync(request, services, ct); }
+                catch (ArgumentException exception)
+                {
+                    return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Bad Request", detail: exception.Message);
+                }
+            })
             .WithTags("Designer").WithSummary("Discover fields from supplied parsed data or an explicitly selected sample parser")
             .Produces<ParsedDataInspection>().ProducesProblem(StatusCodes.Status400BadRequest);
         app.MapPost("/api/flow-designer/parsed-mapping/preview", async (ParsedDataPreviewRequest request, IServiceProvider services, CancellationToken ct) =>
@@ -51,6 +61,7 @@ public static class ParsedDataMappingEndpoints
 
     private static async Task<IResult> InspectAsync(ParsedDataSampleRequest request, IServiceProvider services, CancellationToken ct)
     {
+        if (request.Upstream is not null) ValidateUpstream(request);
         if (request.ParserModule is null)
             return TypedResults.Ok(ParsedDataMapping.Inspect(request.Text, request.Format, request.RecordPath, ct));
         if (!request.AllowTrustedPlugins)
@@ -70,9 +81,27 @@ public static class ParsedDataMappingEndpoints
         var payload = new IntegrationPayload(Path.GetFileName(request.FileName ?? "sample"),
             bytes is null ? BinaryData.FromString(request.Text) : BinaryData.FromBytes(bytes),
             request.ContentType ?? (bytes is null ? "text/plain" : "application/octet-stream"), new Dictionary<string, string>());
-        var parsed = await parser.Module.ParseAsync(new("mapping-sample", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow),
-            new IntegrationBatch([payload]), new ModuleStepDefinition { Module = request.ParserModule, Settings = request.ParserSettings ?? [] }, ct);
+        var context = new FlowExecutionContext("mapping-sample", Guid.NewGuid().ToString("n"), DateTimeOffset.UtcNow);
+        var parserSettings = request.Upstream is null ? request.ParserSettings ?? [] : new Dictionary<string, string>(request.ParserSettings ?? [], StringComparer.OrdinalIgnoreCase);
+        var parsed = await parser.Module.ParseAsync(context,
+            new IntegrationBatch([payload]), new ModuleStepDefinition { Module = request.ParserModule, Settings = parserSettings }, ct);
         if (parsed.Count == 0) throw new ArgumentException("The selected parser produced no sample records.");
+        if (request.Upstream is { } upstream)
+        {
+            CheckUpstreamBatch(parsed);
+            parsed = new IntegrationBatch(parsed.Payloads.Select(item => item with
+            {
+                Metadata = new Dictionary<string, string>(item.Metadata, StringComparer.OrdinalIgnoreCase) { ["sourceId"] = upstream.SourceId }
+            }).ToArray());
+            CheckUpstreamBatch(parsed);
+            var augment = new ParsedDataMapAugmentModule(services.GetService<IModuleInvoker>());
+            foreach (var step in upstream.Steps)
+            {
+                ct.ThrowIfCancellationRequested();
+                parsed = await augment.AugmentAsync(context, parsed, new ModuleStepDefinition { Module = step.Module, Settings = new(step.Settings, StringComparer.OrdinalIgnoreCase) }, ct);
+                CheckUpstreamBatch(parsed);
+            }
+        }
         var fields = new HashSet<string>(StringComparer.Ordinal);
         var samples = new List<string>();
         var recordCount = 0;
@@ -88,5 +117,63 @@ public static class ParsedDataMappingEndpoints
             recordCount += inspection.RecordCount;
         }
         return TypedResults.Ok(new ParsedDataInspection(samples[0], fields.Order(StringComparer.Ordinal).ToArray(), recordCount, samples));
+    }
+
+    private static void ValidateUpstream(ParsedDataSampleRequest request)
+    {
+        var upstream = request.Upstream!;
+        if (request.ParserModule is null || string.IsNullOrWhiteSpace(upstream.SourceId))
+            throw new ArgumentException("Upstream inspection requires a selected source parser and source ID.");
+        if (!request.AllowTrustedPlugins)
+            throw new ArgumentException("Upstream inspection requires explicit AllowTrustedPlugins=true; plugins are not sandboxed.");
+        if (!string.IsNullOrWhiteSpace(upstream.TargetSourceId) && !string.Equals(upstream.SourceId, upstream.TargetSourceId, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The selected source does not match this mapping's source filter.");
+        if (upstream.TargetHasCondition) throw new ArgumentException("Conditional target mappings are not supported in upstream inspection.");
+        if (upstream.Steps is null || upstream.Steps.Count > 16)
+            throw new ArgumentException("Upstream inspection supports at most 16 preceding mapping stages.");
+        static void CheckSettings(Dictionary<string, string>? settings)
+        {
+            if (settings is null || settings.Count > 64 || settings.Any(pair => pair.Value is null || pair.Value.Contains("{{", StringComparison.Ordinal))
+                || settings.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != settings.Count)
+                throw new ArgumentException("Upstream settings must be present, bounded, unique ignoring case and contain no configuration or secret references.");
+            if (settings.Keys.Any(key => string.Equals(key, "conditionJson", StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("Conditional upstream parser or mapping stages are not supported.");
+            if (settings.Sum(pair => (long)pair.Key.Length + pair.Value.Length) > ParsedDataMapping.MaxCharacters)
+                throw new ArgumentException("Upstream settings exceed the size limit.");
+        }
+        CheckSettings(request.ParserSettings ?? []);
+        foreach (var step in upstream.Steps)
+        {
+            if (step is null || step.Module != "parsed-data-map-augment")
+                throw new ArgumentException("Upstream inspection only supports preceding parsed-data mapping stages; no stages were run.");
+            CheckSettings(step.Settings);
+            var settings = new Dictionary<string, string>(step.Settings, StringComparer.OrdinalIgnoreCase);
+            if (!settings.TryGetValue("mappingJson", out var mapping))
+                throw new ArgumentException("An upstream mapping stage has no mapping JSON.");
+            ParsedDataMapping.ReadMap(mapping);
+            using var document = JsonDocument.Parse(mapping);
+            if (ContainsReference(document.RootElement))
+                throw new ArgumentException("Upstream mapping JSON cannot contain configuration or secret references.");
+        }
+    }
+
+    private static bool ContainsReference(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString()?.Contains("{{", StringComparison.Ordinal) == true,
+        JsonValueKind.Array => element.EnumerateArray().Any(ContainsReference),
+        JsonValueKind.Object => element.EnumerateObject().Any(property => ContainsReference(property.Value)),
+        _ => false
+    };
+
+    private static void CheckUpstreamBatch(IntegrationBatch batch)
+    {
+        if (batch.Count > 128) throw new ArgumentException("Upstream sample output exceeds 128 payloads.");
+        long size = 0;
+        foreach (var item in batch.Payloads)
+        {
+            size += item.Content.ToMemory().Length + item.Name.Length + item.ContentType.Length;
+            foreach (var pair in item.Metadata) size += pair.Key.Length + pair.Value.Length;
+            if (size > ParsedDataMapping.MaxCharacters) throw new ArgumentException("Upstream sample output exceeds the aggregate size limit.");
+        }
     }
 }

@@ -74,7 +74,7 @@ public static class MappingRuntimePreview
             new("xml-parts-render", "PreviewableBuiltIn", "Allowed only as the first stage of the supported two-stage pipeline."),
             new("xml-mapping-render", "PreviewableBuiltIn", "Allowed only as the second stage of the supported two-stage pipeline.")
         ])
-    ], "The encoded HTTP request body is limited to 16,000,000 bytes, independently of decoded content limits. Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload and 4,000,000 aggregate bytes or characters; outputs are checked as renderer stages return and join records are materialized. Plugin code can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
+    ], "The encoded HTTP request body is limited to 16,000,000 bytes, independently of decoded content limits. Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input or expected fixture and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload, 4,000,000 aggregate bytes or characters and 65,536 aggregate metadata bytes or characters; dispatch totals are checked after each renderer call, pipeline outputs at each stage, and join records as they are materialized. Backends can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
 
     public static async Task<MappingRuntimePreviewResponse> EvaluateAsync(
         MappingRuntimePreviewRequest request, IServiceProvider services, CancellationToken cancellationToken)
@@ -219,8 +219,11 @@ public static class MappingRuntimePreview
                 || input.Content.Length > MaxPayloadCharacters || input.Metadata is { Count: > 128 }
                 || input.Metadata?.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null || pair.Key.Length > 256 || pair.Value.Length > 4096) == true)
                 throw new ArgumentException("Each synthetic payload requires a bounded name, content, content type and metadata.");
+            var inputBytes = Encoding.UTF8.GetByteCount(input.Content);
+            if (inputBytes > MaxPayloadCharacters)
+                throw new ArgumentException("Each synthetic payload requires a bounded name, content, content type and metadata.");
             total += input.Content.Length;
-            totalBytes += Encoding.UTF8.GetByteCount(input.Content);
+            totalBytes += inputBytes;
             if (total > MaxAggregateCharacters || totalBytes > MaxAggregateCharacters)
                 throw new ArgumentException("Synthetic input payloads exceed 4,000,000 aggregate bytes or characters.");
             if (input.Metadata is not null)
@@ -240,8 +243,11 @@ public static class MappingRuntimePreview
             {
                 if (value is null || value.Length > MaxPayloadCharacters)
                     throw new ArgumentException("Expected output fixtures exceed the bounded payload count or size.");
+                var valueBytes = Encoding.UTF8.GetByteCount(value);
+                if (valueBytes > MaxPayloadCharacters)
+                    throw new ArgumentException("Expected output fixtures exceed the bounded payload count or size.");
                 expectedCharacters += value.Length;
-                expectedBytes += Encoding.UTF8.GetByteCount(value);
+                expectedBytes += valueBytes;
                 if (expectedCharacters > MaxAggregateCharacters || expectedBytes > MaxAggregateCharacters)
                     throw new ArgumentException("Expected output fixtures exceed 4,000,000 aggregate bytes or characters.");
             }
@@ -318,7 +324,7 @@ public static class MappingRuntimePreview
             {
                 throw budget.CreateDeadlineException();
             }
-            budget.CheckBatch(rendered, $"renderer {moduleId} output");
+            budget.CheckBatch(rendered, $"renderer {moduleId} output", accumulateDispatchOutput: !replaceFormatsOnEachCall);
             if (replaceFormatsOnEachCall) OutputFormats.Clear();
             foreach (var payload in rendered.Payloads)
                 OutputFormats.Add(rendererFormat ?? MappingOutputComparison.FormatFromContentType(payload.ContentType));
@@ -392,6 +398,8 @@ public static class MappingRuntimePreview
         private readonly Stopwatch _elapsed = Stopwatch.StartNew();
         private int _traceCharacters;
         private long _processedCharacters, _processedBytes;
+        private int _dispatchOutputCount;
+        private long _dispatchOutputCharacters, _dispatchOutputBytes, _dispatchMetadataCharacters, _dispatchMetadataBytes;
 
         public ScenarioBudget(CancellationToken requestToken)
         {
@@ -421,7 +429,7 @@ public static class MappingRuntimePreview
             Calls.Add(new(module, inputCount, values.ToArray()));
         }
 
-        public void CheckBatch(IntegrationBatch batch, string stage)
+        public void CheckBatch(IntegrationBatch batch, string stage, bool accumulateDispatchOutput = false)
         {
             ThrowIfStopped();
             if (batch.Payloads.Count > MaxInputs)
@@ -431,8 +439,10 @@ public static class MappingRuntimePreview
             {
                 ThrowIfStopped();
                 var bytes = payload.Content.ToMemory().Length;
+                if (bytes > MaxPayloadCharacters)
+                    throw new ArgumentException($"Synthetic preview {stage} contains a payload larger than 1,000,000 bytes or characters; no partial result was returned.");
                 var characters = payload.GetText().Length;
-                if (bytes > MaxPayloadCharacters || characters > MaxPayloadCharacters)
+                if (characters > MaxPayloadCharacters)
                     throw new ArgumentException($"Synthetic preview {stage} contains a payload larger than 1,000,000 bytes or characters; no partial result was returned.");
                 aggregateBytes += bytes;
                 aggregateCharacters += characters;
@@ -445,6 +455,17 @@ public static class MappingRuntimePreview
             if (aggregateBytes > MaxAggregateCharacters || aggregateCharacters > MaxAggregateCharacters
                 || aggregateMetadataCharacters > 65_536 || aggregateMetadataBytes > 65_536)
                 throw new ArgumentException($"Synthetic preview {stage} exceeds the bounded aggregate payload or metadata size; no partial result was returned.");
+            if (accumulateDispatchOutput)
+            {
+                _dispatchOutputCount += batch.Payloads.Count;
+                _dispatchOutputBytes += aggregateBytes;
+                _dispatchOutputCharacters += aggregateCharacters;
+                _dispatchMetadataBytes += aggregateMetadataBytes;
+                _dispatchMetadataCharacters += aggregateMetadataCharacters;
+                if (_dispatchOutputCount > MaxInputs || _dispatchOutputBytes > MaxAggregateCharacters || _dispatchOutputCharacters > MaxAggregateCharacters
+                    || _dispatchMetadataBytes > 65_536 || _dispatchMetadataCharacters > 65_536)
+                    throw new ArgumentException("Synthetic dispatch preview exceeds its aggregate output count, payload or metadata limit; no partial result was returned.");
+            }
             _processedBytes += aggregateBytes;
             _processedCharacters += aggregateCharacters;
             if (_processedBytes > 16_000_000 || _processedCharacters > 16_000_000)

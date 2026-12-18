@@ -8,8 +8,12 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using Mulse.CompatibilityPack;
+using Mulse.Modules.Abstractions;
+using Mulse.Modules.BuiltIn.Augment;
 using Mulse.Modules.ControlFlow;
+using Mulse.Modules.Execution;
 using Mulse.Modules.Mapping;
+using Mulse.Modules.Payloads;
 using Service.BizTalkImport;
 using Service.Execution;
 using Service.Flows;
@@ -53,7 +57,7 @@ public sealed class ImportedMapWorkflowTests
             var flowJson = flow.Augments.Single().Settings["flowJson"];
             var definition = NativeFlowDefinition.Read(flowJson, allowBlocked: true);
             var statement = Assert.Single(definition.AllNodes(), node => node.Kind == NativeFlowNodeKind.Render);
-            Assert.Equal(new[] { "request", "extra" }, statement.InputMessages);
+            Assert.Equal(new[] { "request" }, statement.InputMessages);
             Assert.Equal("result", statement.MessageName);
             var choice = Assert.Single(RenderDispatchDefinition.Read(definition.RenderChoicesJson!), item => item.Value == "Acme.Partner.Maps.OrderToResult");
             Assert.Equal("xml-mapping-render", choice.Module);
@@ -99,6 +103,33 @@ public sealed class ImportedMapWorkflowTests
             var output = XDocument.Parse(new XmlMappingEngine(saved).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", cancellationToken: token));
             Assert.Equal(XName.Get("Invoice", "urn:target"), output.Root!.Name);
             Assert.Equal("42", output.Root.Element("Number")!.Value);
+
+            var savedFlow = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id);
+            var nativeExecutor = new NativeControlFlowAugmentModule(new RejectingAugmentInvoker(), app.Services.GetRequiredService<IRenderModuleInvoker>(),
+                app.Services.GetRequiredService<IFlowOrchestrationStateStore>(), app.Services.GetRequiredService<TimeProvider>());
+            var input = new IntegrationPayload("Order.xml", BinaryData.FromString("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>"), "application/xml",
+                new Dictionary<string, string> { ["group"] = "browser-map-group", ["messageId"] = "browser-map-message", ["channel"] = "input" });
+            var nativeContext = new FlowExecutionContext(flow.Id, Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
+            var nativeResult = await nativeExecutor.AugmentAsync(nativeContext, new IntegrationBatch([input]), savedFlow.Augments.Single(), token);
+            Assert.Equal(FlowExecutionDisposition.Continue, nativeContext.Disposition);
+            Assert.Equal(input.GetText(), Assert.Single(nativeResult.Payloads).GetText());
+            var orchestrationStore = app.Services.GetRequiredService<IFlowOrchestrationStateStore>();
+            var correlationKey = NativeDurableExecutor.CorrelationKey("browser-map-group");
+            var checkpoint = await orchestrationStore.GetAsync(flow.Id, correlationKey, token);
+            Assert.Equal("Completed", checkpoint?.Native?.State.Status);
+            var nativePayload = Assert.Single(checkpoint!.Native!.State.Messages["result"]).Restore();
+            var nativeOutput = XDocument.Parse(nativePayload.GetText());
+            Assert.Equal(XName.Get("Invoice", "urn:target"), nativeOutput.Root!.Name);
+            Assert.Equal("A", nativeOutput.Root.Attribute("code")!.Value);
+            Assert.Equal("42", nativeOutput.Root.Element("Number")!.Value);
+            Assert.Equal("application/xml", nativePayload.ContentType);
+            Assert.Equal("browser-map-group", nativePayload.Metadata["group"]);
+            Assert.Equal("browser-map-message", nativePayload.Metadata["messageId"]);
+            Assert.Equal("input", nativePayload.Metadata["channel"]);
+            Assert.Equal("xml-mapping-render", nativePayload.Metadata["renderedBy"]);
+            Assert.Equal("Xml", nativePayload.Metadata["renderedFormat"]);
+            await orchestrationStore.DeleteAsync(flow.Id, correlationKey, token);
+
             using var reimportClient = new HttpClient { BaseAddress = Address(app) };
             using var reimport = await reimportClient.PostAsJsonAsync("/api/biztalk-import/flows", new CreateImportedBizTalkFlowRequest
             {
@@ -245,6 +276,13 @@ public sealed class ImportedMapWorkflowTests
         }
     }
 
+    private sealed class RejectingAugmentInvoker : IAugmentModuleInvoker
+    {
+        public Task<IntegrationBatch> AugmentAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => throw new NotSupportedException($"Imported map fixture unexpectedly invoked augment '{moduleId}'.");
+    }
+
     private static Uri Address(WebApplication app) => new(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());
 
     private static string WriteFixture(string directory)
@@ -264,10 +302,10 @@ public sealed class ImportedMapWorkflowTests
         XElement Shape(string type, string name, params object[] children) => new(design + "Element", new XAttribute("Type", type), Prop("Name", name), children);
         XElement Part(string link, string message) => new(design + "Element", new XAttribute("Type", "MessagePartRef"), new XAttribute("ParentLink", link), Prop("MessageRef", message), Prop("Name", "ref-" + message));
         var odx = new XElement(design + "MetaModel", Shape("ServiceDeclaration", "Service",
-            Shape("MessageDeclaration", "request"), Shape("MessageDeclaration", "extra"), Shape("MessageDeclaration", "result"),
+            Shape("MessageDeclaration", "request"), Shape("MessageDeclaration", "result"),
             Shape("ServiceBody", "Body", Shape("Receive", "input", Prop("MessageName", "request"), Prop("PortName", "input")),
                 Shape("Construct", "Build result", Shape("Transform", "Apply map", Prop("ClassName", "Acme.Partner.Maps.OrderToResult"),
-                    Part("Transform_InputMessagePartRef", "request"), Part("Transform_InputMessagePartRef", "extra"), Part("Transform_OutputMessagePartRef", "result")),
+                    Part("Transform_InputMessagePartRef", "request"), Part("Transform_OutputMessagePartRef", "result")),
                     Shape("MessageRef", "resultRef", Prop("Ref", "result"))))));
         File.WriteAllText(Path.Combine(directory, "Order.xsd"), source);
         File.WriteAllText(Path.Combine(directory, "Result.xsd"), target);

@@ -62,7 +62,7 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
     {
         await Button("Apply proposed XSLT to this map").ClickAsync();
         await Expect(Status("Applied to this editor draft only")).ToBeVisibleAsync();
-        await Button("Graphical").ClickAsync();
+        await Button("Design").ClickAsync();
     }
 
     private async Task UndoAsync()

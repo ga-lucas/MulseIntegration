@@ -42,7 +42,7 @@ public sealed class XmlMappingInteractionTests
             await renderer.DispatchAsync(root, "aria-label", "XML mapping definition JSON", "oninput", new ChangeEventArgs { Value = draft });
             await renderer.DispatchButtonAsync(root, "Test");
             Assert.False(renderer.Hidden(root, "XML test mapping view"));
-            await renderer.DispatchButtonAsync(root, "Graphical");
+            await renderer.DispatchButtonAsync(root, "Design");
             Assert.Equal("Value", renderer.Value(root, "Find source paths"));
             Assert.True(renderer.HasButton(root, "Review removing selected XML connection"));
             await renderer.DispatchButtonAsync(root, "Source");
@@ -76,7 +76,7 @@ public sealed class XmlMappingInteractionTests
             Assert.Equal(original, settings["mappingJson"]);
             await renderer.DispatchButtonAsync(root, "Confirm change");
             Assert.Equal(replacement, settings["mappingJson"]);
-            await renderer.DispatchButtonAsync(root, "Graphical");
+            await renderer.DispatchButtonAsync(root, "Design");
             Assert.True(renderer.Hidden(root, "XML mapping JSON source view"));
             Assert.Equal("/In/Other", renderer.Value(root, "XML source path"));
             await renderer.DispatchButtonAsync(root, "Undo map edit");
@@ -274,6 +274,49 @@ public sealed class XmlMappingInteractionTests
     }
 
     [Fact]
+    public async Task SharedTree_DragConnectsNestedFieldsAndRejectsOccupiedOrUnsupportedTargets()
+    {
+        const string sourceSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Header"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/><xs:element name="Other" type="xs:string"/><xs:element name="Tags" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        const string targetSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Header"><xs:complexType><xs:sequence><xs:element name="Number" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 2, TargetRoot = "Out", SourceSchemas = [sourceSchema], TargetSchemas = [targetSchema], ValidateSource = false, ValidateTarget = false }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using var http = new HttpClient(new SchemaRequests()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new MappingRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.MountAsync(original);
+            async Task Drag(string source, string target)
+            {
+                await renderer.DispatchAsync(root, "aria-label", "Select source " + source, "ondragstart", new DragEventArgs());
+                await renderer.DispatchAsync(root, "aria-label", "Select target " + target, "ondrop", new DragEventArgs());
+            }
+            await Drag("/In/Header/Tags", "/Out/Header/Number");
+            Assert.Equal(original, renderer.Editor.Value);
+            await Drag("/In/Header/Id", "/Out/Header/Number");
+            var connected = renderer.Editor.Value;
+            var map = JsonSerializer.Deserialize<XmlMappingViewModel>(connected, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            Assert.Equal("/In/Header/Id", Assert.Single(map.Fields).SourcePath);
+            Assert.Equal("Header/Number", map.Fields[0].TargetPath);
+            var output = new Mulse.CompatibilityPack.XmlMappingEngine(connected).Transform("<In><Header><Id>123</Id></Header></In>", TestContext.Current.CancellationToken);
+            Assert.Equal("123", System.Xml.Linq.XDocument.Parse(output).Root!.Element("Header")!.Element("Number")!.Value);
+            await Drag("/In/Header/Other", "/Out/Header/Number");
+            Assert.Equal(connected, renderer.Editor.Value);
+            Assert.True(renderer.HasButton(root, "Review source replacement"));
+            await renderer.DispatchButtonAsync(root, "Undo map edit");
+            Assert.Equal(original, renderer.Editor.Value);
+            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Header/Id", "ondragstart", new DragEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Header/Number", "onclick", new MouseEventArgs());
+            await renderer.DispatchButtonAsync(root, "Add constant to selected target");
+            var constant = renderer.Editor.Value;
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Header/Number", "ondrop", new DragEventArgs());
+            Assert.Equal(constant, renderer.Editor.Value);
+            var constantMap = JsonSerializer.Deserialize<XmlMappingViewModel>(constant, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            Assert.Equal("", Assert.Single(constantMap.Fields).Constant);
+        });
+    }
+
+    [Fact]
     public async Task SharedTree_ConnectsSchemaFieldsBeyondFirstPageAndUndoRestoresMap()
     {
         static string Schema(string root, string prefix) => "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='" + root + "'><xs:complexType><xs:sequence>"
@@ -322,23 +365,68 @@ public sealed class XmlMappingInteractionTests
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var root = await renderer.MountAsync(original);
-            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Item", "onclick", new MouseEventArgs());
-            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Row", "onclick", new MouseEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Item", "ondragstart", new DragEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Row", "ondrop", new DragEventArgs());
             Assert.True(renderer.ButtonDisabled(root, "Connect fields"));
-            await renderer.DispatchButtonAsync(root, "Review repeating-record connection");
+            Assert.True(renderer.HasButton(root, "Confirm change"));
             Assert.Equal(original, renderer.Editor.Value);
+            await renderer.DispatchButtonAsync(root, "Cancel change");
+            Assert.Equal(original, renderer.Editor.Value);
+            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Item", "ondragstart", new DragEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Row", "ondrop", new DragEventArgs());
             await renderer.DispatchButtonAsync(root, "Confirm change");
             var repeatOnly = renderer.Editor.Value;
-            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Item/Value", "onclick", new MouseEventArgs());
-            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Row/Value", "onclick", new MouseEventArgs());
-            Assert.False(renderer.ButtonDisabled(root, "Connect fields"));
-            await renderer.DispatchButtonAsync(root, "Connect fields");
+            await renderer.DispatchAsync(root, "aria-label", "Select source /In/Item/Value", "ondragstart", new DragEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Row/Value", "ondrop", new DragEventArgs());
             var output = new Mulse.CompatibilityPack.XmlMappingEngine(renderer.Editor.Value).Transform("<In><Item><Value>A</Value></Item><Item><Value>B</Value></Item></In>", TestContext.Current.CancellationToken);
             Assert.Equal(["A", "B"], System.Xml.Linq.XDocument.Parse(output).Root!.Elements("Row").Select(row => row.Element("Value")!.Value));
             await renderer.DispatchButtonAsync(root, "Undo map edit");
             Assert.Equal(repeatOnly, renderer.Editor.Value);
             await renderer.DispatchButtonAsync(root, "Undo map edit");
             Assert.Equal(original, renderer.Editor.Value);
+        });
+    }
+
+    [Fact]
+    public async Task SharedTree_DragCreatesNestedRepeatsWithoutChangingExistingFields()
+    {
+        const string sourceSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Title" type="xs:string"/><xs:element name="Order" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Name" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        const string targetSchema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Title" type="xs:string"/><xs:element name="Invoice" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/><xs:element name="Line" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Name" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 2, TargetRoot = "Out", SourceSchemas = [sourceSchema], TargetSchemas = [targetSchema], ValidateSource = false, ValidateTarget = false, Fields = [new() { SourcePath = "/In/Title", TargetPath = "Title" }] }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using var http = new HttpClient(new SchemaRequests()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new MappingRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.MountAsync(original);
+            async Task Drag(string source, string target)
+            {
+                await renderer.DispatchAsync(root, "aria-label", "Select source " + source, "ondragstart", new DragEventArgs());
+                await renderer.DispatchAsync(root, "aria-label", "Select target " + target, "ondrop", new DragEventArgs());
+            }
+            await Drag("/In/Order/Item", "/Out/Invoice/Line");
+            Assert.Equal(original, renderer.Editor.Value);
+            Assert.False(renderer.HasButton(root, "Confirm change"));
+            await Drag("/In/Order", "/Out/Invoice");
+            Assert.True(renderer.HasButton(root, "Confirm change"));
+            await renderer.DispatchButtonAsync(root, "Confirm change");
+            await Drag("/In/Order/Id", "/Out/Invoice/Id");
+            var beforeNested = renderer.Editor.Value;
+            await Drag("/In/Order/Item", "/Out/Invoice/Line");
+            Assert.Equal(beforeNested, renderer.Editor.Value);
+            await renderer.DispatchButtonAsync(root, "Confirm change");
+            await Drag("/In/Order/Item/Name", "/Out/Invoice/Line/Name");
+            var output = new Mulse.CompatibilityPack.XmlMappingEngine(renderer.Editor.Value).Transform("<In><Title>Batch</Title><Order><Id>1</Id><Item><Name>A</Name></Item><Item><Name>B</Name></Item></Order><Order><Id>2</Id><Item><Name>C</Name></Item></Order></In>", TestContext.Current.CancellationToken);
+            var result = System.Xml.Linq.XDocument.Parse(output).Root!;
+            Assert.Equal("Batch", result.Element("Title")!.Value);
+            var invoices = result.Elements("Invoice").ToArray();
+            Assert.Equal(new[] { "1", "2" }, invoices.Select(invoice => invoice.Element("Id")!.Value));
+            Assert.Equal(new[] { "A", "B" }, invoices[0].Elements("Line").Select(line => line.Element("Name")!.Value));
+            Assert.Equal(new[] { "C" }, invoices[1].Elements("Line").Select(line => line.Element("Name")!.Value));
+            await renderer.DispatchButtonAsync(root, "Undo map edit");
+            await renderer.DispatchButtonAsync(root, "Undo map edit");
+            Assert.Equal(beforeNested, renderer.Editor.Value);
         });
     }
 

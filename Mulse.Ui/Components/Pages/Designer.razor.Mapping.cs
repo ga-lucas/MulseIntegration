@@ -22,7 +22,10 @@ public partial class Designer
         };
     }
     private IReadOnlyList<ParsedMappingSourceViewModel> ParsedMappingSources => ParseNodes
-        .Select(node => new ParsedMappingSourceViewModel(node.GraphId, node.ModuleId, node.Settings)).ToArray();
+        .Select(node => new ParsedMappingSourceViewModel(node.GraphId, node.ModuleId, node.Settings, node.Id)).ToArray();
+    private IReadOnlyList<ParsedDataUpstreamStepViewModel> ParsedMappingUpstream(FlowNode owner) => AugmentNodes
+        .TakeWhile(node => !ReferenceEquals(node, owner))
+        .Select(node => new ParsedDataUpstreamStepViewModel(node.ModuleId, node.Settings, node.Id)).ToArray();
 
     private void AddParsedDataMapping() => AddParsedDataMappingAt(null, null);
 

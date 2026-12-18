@@ -53,9 +53,12 @@ public sealed class ParsedDataConditionViewModel
     public string ValueJson { get; set; } = "null";
 }
 
-public sealed record ParsedMappingSourceViewModel(string Id, string Module, Dictionary<string, string> Settings);
+public sealed record ParsedMappingSourceViewModel(string Id, string Module, Dictionary<string, string> Settings, string OwnerId = "");
+public sealed record ParsedDataUpstreamStepViewModel(string Module, Dictionary<string, string> Settings, string Id = "");
+public sealed record ParsedDataUpstreamRequestViewModel(string SourceId, string TargetSourceId, IReadOnlyList<ParsedDataUpstreamStepViewModel> Steps, bool TargetHasCondition = false);
 public sealed record ParsedDataSampleRequestViewModel(string Text, string Format = "Auto", string RecordPath = "", string? ParserModule = null,
-    Dictionary<string, string>? ParserSettings = null, string? BinaryContent = null, string? FileName = null, string? ContentType = null, bool AllowTrustedPlugins = false);
+    Dictionary<string, string>? ParserSettings = null, string? BinaryContent = null, string? FileName = null, string? ContentType = null, bool AllowTrustedPlugins = false,
+    ParsedDataUpstreamRequestViewModel? Upstream = null);
 public sealed record ParsedDataInspectionViewModel(string ParsedData, IReadOnlyList<string> Fields, int RecordCount, IReadOnlyList<string>? Samples = null);
 public sealed record ParsedDataPreviewRequestViewModel(string MappingJson, string ParsedData, string Format = "Auto", string? ExpectedJson = null, bool AllowTrustedPlugins = false);
 public sealed record ParsedDataPreviewViewModel(string OutputJson, bool? MatchesExpected = null);
