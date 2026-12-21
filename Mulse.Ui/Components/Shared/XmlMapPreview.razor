@@ -7,7 +7,7 @@
 
 <details open="@Expanded">
     <summary>Test map with synthetic XML</summary>
-    <p class="field-hint">Samples and expected output are not saved. Fixtures are retained per map owner and renderer during this editor session; results are cleared when the owner changes. This never runs a flow or destination, reads Service files, or resolves config/secrets. A matching preview is not production equivalence.</p>
+    <p class="field-hint">Samples and expected output are not saved. Fixtures are retained per map owner and renderer during this editor session; results are cleared when the owner changes. Flow and execution values use a synthetic context. This never runs a flow or destination, reads Service files, or resolves config/secrets. A matching preview is not production equivalence.</p>
     <p class="field-hint">Single-input workspace pipelines allow only visual XML maps and inline XSLT. Each stage receives the previous output; only the final stage may return text/HTML. That preview tests one payload, not batch metadata, names/content types, plugin behavior or deliveries. All stages must succeed before any result is shown.</p>
     @if (IsSelection)
     {
@@ -317,7 +317,9 @@
         _workspaceModule = Module;
     }
     public string SampleFixture => _sample;
+    public string? SingleInputSampleFixture => _useMultiInput ? null : _sample;
     public string ExpectedFixture => _expected;
+    public int FixtureRevision => _revision;
     public string? FixtureError => _error;
     public Task SetProtocolSampleAsync(ChangeEventArgs args) { SetSampleInput(args); return InvokeAsync(StateHasChanged); }
     public Task SetProtocolExpectedAsync(ChangeEventArgs args) { SetExpectedInput(args); return InvokeAsync(StateHasChanged); }

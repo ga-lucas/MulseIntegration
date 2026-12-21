@@ -108,10 +108,19 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
     {
         await _page.GotoAsync("/?empty=1");
         await Expect(Button("Create empty XSLT map")).ToBeEnabledAsync();
+        await Button("Protocol").ClickAsync();
+        await _page.GetByLabel("Protocol XML expected output").FillAsync("<invoice:Invoice xmlns:invoice='urn:invoice'><invoice:Example>synthetic</invoice:Example></invoice:Invoice>");
+        await Button("Use expected XML root for a new map").ClickAsync();
+        await Expect(Status("Selected the expected XML root for the new-map form")).ToBeVisibleAsync();
+        await Button("Design").ClickAsync();
+        await Expect(_page.GetByLabel("Output root name", new() { Exact = true })).ToHaveValueAsync("Invoice");
+        await Expect(_page.GetByLabel("Output root namespace URI (optional)")).ToHaveValueAsync("urn:invoice");
+        await Button("Protocol").ClickAsync();
         await _page.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
         await _page.GetByLabel("XSLT target XSD").FillAsync(InvoiceSchema);
         await Button("Inspect target XSD").ClickAsync();
         await Button("Use target root /n1:Invoice for starter map").ClickAsync();
+        await Button("Design").ClickAsync();
         await Expect(_page.GetByLabel("Output root name", new() { Exact = true })).ToHaveValueAsync("Invoice");
         await Expect(_page.GetByLabel("Output root namespace URI (optional)")).ToHaveValueAsync("urn:invoice");
         await Button("Create empty XSLT map").ClickAsync();
@@ -121,6 +130,7 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
         await Expect(Button("Create empty XSLT map")).ToBeVisibleAsync();
         await Button("Create empty XSLT map").ClickAsync();
         await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await _page.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
         await Button("Find insertion parents").ClickAsync();
         await _page.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Index = 1 });
         await _page.GetByLabel("XSLT new element name").FillAsync("Extra");
@@ -132,12 +142,16 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
         await ApplyAsync();
         await Button("Analyze inline XSLT").ClickAsync();
         await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await Button("Protocol").ClickAsync();
         await _page.GetByLabel("XSLT source XSD").FillAsync(SourceSchema);
         await Button("Inspect source XSD").ClickAsync();
         await _page.GetByText("urn:input:Input").ClickAsync();
         await Button("Select source field /n1:Input/n1:Value").ClickAsync();
         await _page.GetByText("urn:invoice:Invoice").ClickAsync();
         await Button("Select target field /n1:Invoice/n1:Extra").ClickAsync();
+        await Button("Design").ClickAsync();
+        if (!await Button("Find connectable output fields").IsVisibleAsync())
+            await _page.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
         await Button("Find connectable output fields").ClickAsync();
         await _page.GetByLabel("XSLT connection target").SelectOptionAsync(new SelectOptionValue { Index = 1 });
         await Button("Propose field connection").ClickAsync();
@@ -146,6 +160,87 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
         var connected = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!);
         Assert.Equal("created-map-value", connected.Root!.Element(XName.Get("Extra", "urn:invoice"))!.Value);
         Assert.DoesNotContain("urn:input", connected.ToString(), StringComparison.Ordinal);
+        await ApplyAsync();
+        await UndoAsync();
+    }
+
+    [Fact]
+    public async Task EmptyMap_ReviewSampleStructureAndConnectNestedField()
+    {
+        await _page.GotoAsync("/?empty=1");
+        await Button("Protocol").ClickAsync();
+        await _page.GetByLabel("Protocol XML test input").FillAsync("<Input><Value>runtime</Value></Input>");
+        await Button("Discover source fields from Test input").ClickAsync();
+        await _page.GetByLabel("Protocol XML expected output").FillAsync("<Invoice><Customer><Name>sample-only-value</Name></Customer><Total>123</Total></Invoice>");
+        await Button("Review empty output structure from expected XML").ClickAsync();
+        await Expect(Region("Reviewed XSLT starter structure")).ToContainTextAsync("<Customer>");
+        await Expect(Region("Reviewed XSLT starter structure")).Not.ToContainTextAsync("sample-only-value");
+        await Button("Discard reviewed structure").ClickAsync();
+        await Expect(Region("Reviewed XSLT starter structure")).ToHaveCountAsync(0);
+        await Button("Review empty output structure from expected XML").ClickAsync();
+        await Button("Create XSLT map from reviewed structure").ClickAsync();
+        await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await Button("Select source /Input/Value").ClickAsync();
+        await Button("Select target /Invoice/Customer/Name").ClickAsync();
+        await Button("Review selected connection").ClickAsync();
+        await CompareAndApproveAsync("<Input><Value>runtime</Value></Input>");
+        var output = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!);
+        Assert.Equal("runtime", output.Root!.Element("Customer")!.Element("Name")!.Value);
+        Assert.Equal("", output.Root.Element("Total")!.Value);
+        await ApplyAsync();
+        await UndoAsync();
+    }
+
+    [Fact]
+    public async Task EmptyMap_RepeatedSampleReviewsSingleShapeThenConfiguresRepeat()
+    {
+        const string input = "<Input><Item><Value>first</Value></Item><Item><Value>second</Value></Item></Input>";
+        await _page.GotoAsync("/?empty=1");
+        await Button("Protocol").ClickAsync();
+        await _page.GetByLabel("Protocol XML test input").FillAsync(input);
+        await Button("Discover source fields from Test input").ClickAsync();
+        await _page.GetByLabel("Protocol XML expected output").FillAsync("<Result><Row code='sample-code'><Value>sample1</Value></Row><Row code='other'><Value>sample2</Value></Row></Result>");
+        await Button("Review empty output structure from expected XML").ClickAsync();
+        var review = Region("Reviewed XSLT starter structure");
+        await Expect(review).ToContainTextAsync("No repeat is created");
+        await Expect(review).ToContainTextAsync("/Result/Row");
+        await Expect(review).Not.ToContainTextAsync("sample1");
+        await Button("Create single-output structure (no repeats)").ClickAsync();
+        await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await _page.GetByLabel("XSLT connection to create").SelectOptionAsync("repeat");
+        await Button("Select source /Input/Item").DragToAsync(Button("Select target /Result/Row"));
+        await CompareAndApproveAsync(input);
+        var blank = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!);
+        Assert.Equal(2, blank.Root!.Elements("Row").Count());
+        Assert.All(blank.Root.Elements("Row"), row => { Assert.Equal("", row.Element("Value")!.Value); Assert.Equal("", row.Attribute("code")!.Value); });
+        await ApplyAsync();
+        await Button("Select source /Input/Item/Value").DragToAsync(Button("Select target /Result/Row/Value"));
+        await CompareAndApproveAsync(input);
+        var output = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!);
+        Assert.Equal(new[] { "first", "second" }, output.Root!.Elements("Row").Select(row => row.Element("Value")!.Value));
+        await ApplyAsync();
+    }
+
+    [Fact]
+    public async Task EmptyMap_SampleAttributesAreEmptyEditableLiterals()
+    {
+        await _page.GotoAsync("/?empty=1");
+        await Button("Protocol").ClickAsync();
+        await _page.GetByLabel("Protocol XML expected output").FillAsync("<Invoice code='sample-secret'><Customer id='sample-id'><Name>sample-name</Name></Customer></Invoice>");
+        await Button("Review empty output structure from expected XML").ClickAsync();
+        var review = Region("Reviewed XSLT starter structure");
+        await Expect(review).ToContainTextAsync("Attributes are empty literals, not source connections");
+        await Expect(review).Not.ToContainTextAsync("sample-secret");
+        await Button("Create XSLT map from reviewed structure").ClickAsync();
+        await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await Button("Select target /Invoice/@code").ClickAsync();
+        await _page.Locator("[aria-label^='Canvas XSLT field']").FillAsync("constant");
+        await Button("Build proposed XSLT").ClickAsync();
+        await CompareAndApproveAsync("<Input/>");
+        var output = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!);
+        Assert.Equal("constant", output.Root!.Attribute("code")!.Value);
+        Assert.Equal("", output.Root.Element("Customer")!.Attribute("id")!.Value);
+        Assert.Equal("", output.Root.Element("Customer")!.Element("Name")!.Value);
         await ApplyAsync();
         await UndoAsync();
     }
@@ -233,7 +328,10 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task RootAppend_ReviewApplyAndUndo()
     {
-        await OpenEditorAsync();
+        await _page.GotoAsync("/");
+        await Button("Analyze inline XSLT").ClickAsync();
+        await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await _page.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
         await Button("Find insertion parents").ClickAsync();
         await _page.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Index = 1 });
         await _page.GetByLabel("XSLT new element name").FillAsync("Extra");
@@ -241,6 +339,49 @@ public sealed class MappingWorkflowTests : IAsyncLifetime
         await Expect(Region("Proposed XSLT source")).ToContainTextAsync("<Extra");
         await CompareAndApproveAsync("<Input/>");
         await Expect(Region("Proposed sample output")).ToContainTextAsync("<Extra");
+        await ApplyAsync();
+        await UndoAsync();
+    }
+
+    [Fact]
+    public async Task EmptyAttribute_CreateReviewConnectAndUndo()
+    {
+        await _page.GotoAsync("/?empty=1");
+        await Button("Create empty XSLT map").ClickAsync();
+        await Expect(_page.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+        await _page.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
+        await Button("Find insertion parents").ClickAsync();
+        await _page.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Index = 1 });
+        await _page.GetByLabel("XSLT new output type").SelectOptionAsync("Attribute");
+        await _page.GetByLabel("XSLT new attribute name").FillAsync("code");
+        await Button("Propose empty attribute").ClickAsync();
+        await Expect(Region("Proposed XSLT source")).ToContainTextAsync("code=\"\"");
+        await CompareAndApproveAsync("<Input><Code>mapped</Code></Input>");
+        Assert.Equal("", (string?)XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!).Root!.Attribute("code"));
+        await ApplyAsync();
+        await Button("Select target /Result/@code").ClickAsync();
+        await _page.Locator("[aria-label^='Source XPath for empty output']").FillAsync("/Input/Code");
+        await Button("Review manual connection").ClickAsync();
+        await CompareAndApproveAsync("<Input><Code>mapped</Code></Input>");
+        Assert.Equal("mapped", (string?)XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!).Root!.Attribute("code"));
+        await ApplyAsync();
+        await Button("Select target /Result").ClickAsync();
+        await Button("Add child output to selected target").ClickAsync();
+        var append = Region("Add child output");
+        await append.GetByLabel("XSLT new element name").FillAsync("Note");
+        await append.GetByRole(AriaRole.Button, new() { Name = "Propose empty element", Exact = true }).ClickAsync();
+        await CompareAndApproveAsync("<Input><Code>mapped</Code></Input>");
+        var extended = XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!).Root!;
+        Assert.Equal("mapped", (string?)extended.Attribute("code"));
+        Assert.NotNull(extended.Element("Note"));
+        await ApplyAsync();
+        await UndoAsync();
+        await Button("Select target /Result/@code").ClickAsync();
+        await Button("Review removing this attribute").ClickAsync();
+        await Button("Cancel attribute removal").ClickAsync();
+        await Button("Review removing this attribute").ClickAsync();
+        await CompareAndApproveAsync("<Input><Code>mapped</Code></Input>");
+        Assert.Null(XDocument.Parse((await Region("Proposed sample output").TextContentAsync())!).Root!.Attribute("code"));
         await ApplyAsync();
         await UndoAsync();
     }

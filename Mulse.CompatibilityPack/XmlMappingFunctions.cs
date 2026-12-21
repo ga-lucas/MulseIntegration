@@ -1,8 +1,11 @@
 using System.Globalization;
 using System.Text;
 using System.Xml.XPath;
+using Mulse.Modules.Execution;
 
 namespace Mulse.CompatibilityPack;
+
+internal sealed class XmlMappingContextUnavailableException() : InvalidOperationException("This XML mapping value requires an execution context.");
 
 /// <summary>
 /// XSLT extension object behind <see cref="Mulse.CompatibilityPack.Mapping.XmlMappingFunction"/>. The bodies are ports of the helper
@@ -10,8 +13,10 @@ namespace Mulse.CompatibilityPack;
 /// such as non-numeric counts, thousands separators and ordinal string comparison behave the same. Method names are the
 /// XSLT function names and must stay public; overloads are not allowed.
 /// </summary>
-public sealed class XmlMappingFunctions(TimeProvider timeProvider)
+public sealed class XmlMappingFunctions(TimeProvider timeProvider, FlowExecutionContext? executionContext)
 {
+    public XmlMappingFunctions(TimeProvider timeProvider) : this(timeProvider, null) { }
+
     public const string Namespace = "urn:mulse:xml-mapping-functions";
     private const NumberStyles Numeric = NumberStyles.AllowThousands | NumberStyles.Float;
 
@@ -57,6 +62,14 @@ public sealed class XmlMappingFunctions(TimeProvider timeProvider)
         var now = timeProvider.GetLocalNow();
         return now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T" + now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
     }
+
+    public string UtcDate() => timeProvider.GetUtcNow().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public string UtcTime() => timeProvider.GetUtcNow().ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    public string UtcDateTime() => timeProvider.GetUtcNow().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    public string FlowId() => Context.FlowId;
+    public string ExecutionId() => Context.ExecutionId;
+    public string ExecutionStartUtc() => Context.StartedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    private FlowExecutionContext Context => executionContext ?? throw new XmlMappingContextUnavailableException();
 
     // Both numeric: numeric comparison; otherwise ordinal string comparison.
     public bool LogicalGt(string val1, string val2)

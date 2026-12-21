@@ -85,6 +85,8 @@
             <button type="button" class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
             <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
             <label>Expected JSON output (optional) <textarea class="mapping-input" aria-label="Protocol expected output" rows="6" value="@_expected" @oninput="ExpectedChanged"></textarea></label>
+            <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(_expected)" @onclick="InspectExpectedTargetAsync">Discover output fields from expected output</button>
+            <p class="field-hint">Discovery uses a snapshot of the expected output for the root mapping. Discover again after changing it; these fields are hints, not validation.</p>
             <details><summary>Discover from target sample</summary>
                 <textarea aria-label="Target structured sample" class="mapping-input" rows="6" value="@_targetSample" @oninput="SetTargetSample"></textarea>
                 <button type="button" class="secondary-button" @onclick="InspectTargetAsync">Discover output fields</button>
@@ -102,18 +104,164 @@
             <p>Drag a source to a target, or select both and connect. Use objects or repeats for nested data.</p>
             <button type="button" class="secondary-button" @onclick="() => _view = MapView.Protocol">Set up inputs and examples</button>
         </section>
-        <div class="map-options" role="group" aria-label="Add tree paths">
-            <label>New source path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-input", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-input", $"New input in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
-            <button type="button" class="secondary-button" @onclick="AddInput">Add source path</button>
-            <label>New target path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
-            <button type="button" class="secondary-button" @onclick="AddOutput">Add target path</button>
-        </div>
+        <details>
+            <summary>Create an output</summary>
+            <p class="field-hint">Add an empty value, add an object with editable fields, or choose another value. A new editable object is created even when its current input is null; child input fields still follow their missing-value policies. Choosing a target may add its path to the map draft; it produces no output until connected.</p>
+            <label>Output field name <input class="mapping-input" aria-label="New empty output name" maxlength="4095" value='@InputText(CurrentScopeOwner, "new-empty-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-empty-output", $"New output in {ScopeLabel}", e.Value?.ToString())' /></label>
+            <label>Empty value
+                <select class="selector" aria-label="New output empty value" @bind="_newOutputType">
+                    <option value="Text">Empty text</option><option value="Null">Null</option><option value="Array">Empty array</option><option value="Object">Empty object</option>
+                </select>
+            </label>
+            <button type="button" class="secondary-button" @onclick="AddEmptyOutput">Add @NewOutputTypeLabel output</button>
+            <button type="button" class="secondary-button" @onclick="AddOutputObject">Add object and edit its fields</button>
+            <button type="button" class="secondary-button" @onclick="SelectNamedOutput">Choose a value for this output</button>
+        </details>
+        <details>
+            <summary>Add paths manually</summary>
+            <div class="map-options" role="group" aria-label="Add tree paths">
+                <label>New source path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-input", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-input", $"New input in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
+                <button type="button" class="secondary-button" @onclick="AddInput">Add source path</button>
+                <label>New target path <input class="mapping-input" value='@InputText(CurrentScopeOwner, "new-output", string.Empty)' @oninput='e => UpdateInput(CurrentScopeOwner, "new-output", $"New output in {ScopeLabel}", e.Value?.ToString())' placeholder="Name or /path" /></label>
+                <button type="button" class="secondary-button" @onclick="AddOutput">Add target path</button>
+            </div>
+        </details>
+        <label>Connection to create
+            <select class="selector" aria-label="Connection to create" disabled="@(_busy || _loadFailed)" @bind="_connectionKind" @bind:after="ConnectionKindChanged">
+                <option value="Field">Copy field or value</option>
+                <option value="Object">Map an object with child fields</option>
+                <option value="Array">Repeat over an array</option>
+            </select>
+        </label>
+        <p class="field-hint">For an object or repeat, choose its kind, then drag or select its source and target. Add child mappings in the new scope. Sample paths are hints, not type validation.</p>
         <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="VisibleOutputFields" Fields="CurrentFields"
-                           SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" Disabled="@(_busy || _loadFailed)"
+                           SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" RevealOutput="@_revealNamedOutput" Disabled="@(_busy || _loadFailed)"
                            InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
                            DragScope="@CurrentScopeOwner" DragRevision="@_revision" DragSourceIdentity="@_sourceHints" DragTargetIdentity="@TargetHints"
                            PathsDropped="DropCanvasPaths" DropRejected="RejectCanvasDrop"
-                           Connect="Connect" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
+                           Connect="ConnectCanvas" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
+        @if (_selectedOutput is not null && _selectedMapping is null && TransformModules.Any(module => module.Id == "runtime-value-transform"))
+        {
+            <details aria-label="Add parsed-data runtime value">
+                <summary>Add a runtime value</summary>
+                <label>Runtime value for @_selectedOutput
+                    <select class="selector" aria-label="Parsed-data runtime value" @bind="_runtimeValue">
+                        <option value="">Choose a runtime value</option>
+                        <option value="utc-date-time">Current date and time (UTC)</option>
+                        <option value="utc-date">Current date (UTC)</option>
+                        <option value="utc-time">Current time (UTC)</option>
+                        <option value="flow-id">Flow ID</option>
+                        <option value="execution-id">Execution ID</option>
+                        <option value="execution-start-utc">Execution start (UTC)</option>
+                        <option value="new-guid">New unique ID (GUID)</option>
+                    </select>
+                </label>
+                <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || string.IsNullOrEmpty(_runtimeValue))" @onclick="AddRuntimeValue">Add runtime value</button>
+                <p class="field-hint">Evaluated for each mapped value. Preview uses a synthetic execution context; current time and IDs can differ on retries. Transform preview requires explicit trust.</p>
+            </details>
+        }
+        @if (_selectedOutput is not null && _selectedMapping is null && TransformModules.Any(module => module.Id == "stored-value-transform"))
+        {
+            <details>
+                <summary>Add a stored application value</summary>
+                <p>Only names are shown here. The selected value will be included in the output, including if it contains a secret. Do not select sensitive values unless the output destination is authorized to receive them. Synthetic preview cannot resolve stored values.</p>
+                <label>Stored value for @_selectedOutput
+                    <select class="selector" aria-label="Stored application value" @bind="_storedReference">
+                        <option value="">Choose a stored value</option>
+                        @foreach (var reference in AvailableStoredReferences) { <option value="@reference">@reference</option> }
+                    </select>
+                </label>
+                <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || string.IsNullOrEmpty(_storedReference))" @onclick="ReviewStoredValue">Review adding stored value</button>
+                @if (!AvailableStoredReferences.Any()) { <p>No eligible stored values. <a href="/config-values">Manage stored values</a>.</p> }
+            </details>
+            <details>
+                <summary>Add an environment variable</summary>
+                <p>Only names explicitly allowed by the service host can be selected. The value is written to the output, including any secret; synthetic preview cannot read it.</p>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="LoadEnvironmentNamesAsync">Load allowed names</button>
+                @if (_environmentLoaded)
+                {
+                    @if (_environmentNames.Count == 0) { <p>No names are allowed by this host. Ask the host administrator to configure the mapping environment allowlist.</p> }
+                    else
+                    {
+                        <label>Environment variable for @_selectedOutput
+                            <select class="selector" aria-label="Mapping environment variable" @bind="_environmentReference">
+                                <option value="">Choose an allowed variable</option>
+                                @foreach (var name in _environmentNames) { <option value="@name">@name</option> }
+                            </select>
+                        </label>
+                        <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || string.IsNullOrEmpty(_environmentReference))" @onclick="ReviewEnvironmentValue">Review adding environment variable</button>
+                    }
+                }
+            </details>
+        }
+        @foreach (var constant in CurrentFields.Where(field => field.Kind == "Constant"))
+        {
+            <section @key="constant" aria-label="Selected parsed-data constant" hidden="@(!ReferenceEquals(_selectedMapping, constant))">
+                <h4>Value for @constant.TargetPath</h4>
+                <p class="field-hint">Empty text, null, empty arrays and empty objects are distinct values. This constant is written for each mapped record unless its conditions say otherwise.</p>
+                <ParsedMappingValueInput Label="Mapping constant" Value="@constant.ConstantJson" ValueChanged="value => { constant.ConstantJson = value; Persist(); }" />
+                <button type="button" class="secondary-button" @onclick="OpenCanvasDetails">Open connection settings</button>
+            </section>
+        }
+        @if (_selectedMapping is { Kind: "Transform", TransformModule: "runtime-value-transform" } runtimeMapping
+            && runtimeMapping.TransformInputs.Count == 0 && runtimeMapping.TransformSettings.Count == 1
+            && runtimeMapping.TransformSettings.TryGetValue("value", out var runtimeName))
+        {
+            <section aria-label="Selected parsed-data runtime value">
+                <h4>Value for @runtimeMapping.TargetPath</h4>
+                <p>@RuntimeValueLabel(runtimeName)</p>
+                <button type="button" class="secondary-button" @onclick="OpenCanvasDetails">Open connection settings</button>
+            </section>
+        }
+        @if (_selectedMapping is { Kind: "Transform", TransformModule: "stored-value-transform" } storedMapping
+            && storedMapping.TransformInputs.Count == 0 && storedMapping.TransformSettings.TryGetValue("reference", out var storedName))
+        {
+            <section aria-label="Selected parsed-data stored value">
+                <h4>Value for @storedMapping.TargetPath</h4>
+                <p>@(storedMapping.TransformSettings.GetValueOrDefault("source") == "environment" ? "Environment variable" : "Stored application value"): @storedName. Its contents will be included in the output; preview does not resolve it.</p>
+                <button type="button" class="secondary-button" @onclick="OpenCanvasDetails">Open connection settings</button>
+            </section>
+        }
+        @if (_selectedMapping is { Kind: "Field" } selectedField && CurrentFields.Contains(selectedField))
+        {
+            var scope = CurrentScopeOwner;
+            <section aria-label="Selected parsed-data connection transforms">
+                <h4>Transform @selectedField.TargetPath</h4>
+                <p class="field-hint">These steps run in order after the field is read. They invoke installed transform modules; preview requires explicit trust. Missing or conditional outputs retain this map's existing behavior.</p>
+                @if (selectedField.TransformChain.Count > 0)
+                {
+                    <ol>
+                        @foreach (var step in selectedField.TransformChain)
+                        {
+                            var position = selectedField.TransformChain.IndexOf(step) + 1;
+                            <li @key="step">
+                                <span>@SimpleTransformLabel(step)</span>
+                                <button type="button" class="secondary-button" aria-label="Move transform @position up" disabled="@(_busy || _loadFailed || position == 1)" @onclick="() => MoveSelectedTransform(selectedField, scope, step, -1)">Move up</button>
+                                <button type="button" class="secondary-button" aria-label="Move transform @position down" disabled="@(_busy || _loadFailed || position == selectedField.TransformChain.Count)" @onclick="() => MoveSelectedTransform(selectedField, scope, step, 1)">Move down</button>
+                                <button type="button" class="secondary-button" aria-label="Review removing transform @position" disabled="@(_busy || _loadFailed)" @onclick="() => RequestRemoveSelectedTransform(selectedField, scope, step)">Remove</button>
+                            </li>
+                        }
+                    </ol>
+                    <button type="button" class="secondary-button" @onclick="OpenCanvasDetails">Open connection settings</button>
+                }
+                <label>Add a simple transform
+                    <select class="selector" aria-label="Choose parsed-data transform" @bind="_simpleTransform">
+                        <option value="">Choose a transform</option>
+                        @foreach (var transform in SimpleTransforms) { <option value="@transform.Id">@transform.DisplayName</option> }
+                    </select>
+                </label>
+                <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || string.IsNullOrEmpty(_simpleTransform) || selectedField.TransformChain.Count >= 16)" @onclick="() => AddSimpleTransform(selectedField, scope, _simpleTransform)">Add selected parsed-data transform</button>
+                @if (TransformModules.Any(module => module.Id == "concat-transform"))
+                {
+                    <label>Literal text to add
+                        <input class="mapping-input" maxlength="4096" aria-label="Parsed-data literal transform text" value='@InputText(selectedField, "simple-literal", "")' @oninput='e => UpdateInput(selectedField, "simple-literal", $"Literal transform text for {selectedField.TargetPath}", e.Value?.ToString())' />
+                    </label>
+                    <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || selectedField.TransformChain.Count >= 16 || Inputs.Get(InputKey(selectedField, "simple-literal")) is null)" @onclick='() => AddLiteralTransform(selectedField, scope, true)'>Add prefix</button>
+                    <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || selectedField.TransformChain.Count >= 16 || Inputs.Get(InputKey(selectedField, "simple-literal")) is null)" @onclick='() => AddLiteralTransform(selectedField, scope, false)'>Add suffix</button>
+                    <p class="field-hint">Uses the installed concatenate module: values are converted to text and null is skipped, so a null value produces the literal text. Missing or unmatched fields keep their configured behavior.</p>
+                }
+            </section>
+        }
         <p class="field-hint">This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
         <details open="@_showDetails">
         <summary>Tree and connection settings</summary>
@@ -154,7 +302,7 @@
                         <button class="field-node" draggable="true" aria-pressed="@(_selectedMapping == field)" @onclick="() => SelectMapping(field)" @ondragstart="() => BeginMappingDrag(field)" @ondragend="ClearDrag">Select mapping: @Display(field.SourcePath) &#8594; @field.TargetPath</button>
                         <label>Reads from <select class="selector" @bind="field.Kind" @bind:after="() => KindChanged(field)"><option value="Field">Input field</option><option value="Constant">Constant</option><option value="Transform">Transform</option><option value="Object">Object template</option><option value="Array">Repeating array</option></select></label>
                         @if (field.Kind == "Constant")
-                        { <ParsedMappingValueInput Label="Mapping constant" Value="@field.ConstantJson" ValueChanged="value => { field.ConstantJson = value; Persist(); }" /> }
+                        { <p class="field-hint">Select this mapping to edit its constant beside the canvas.</p> }
                         else if (field.Kind == "Transform")
                         {
                             <ParsedMappingTransformEditor Module="@field.TransformModule" ModuleChanged="value => field.TransformModule = value" Settings="field.TransformSettings" Inputs="field.TransformInputs"
@@ -166,7 +314,12 @@
                             <input class="mapping-input" aria-label="Mapping input path" value='@InputText(field, "source", field.SourcePath)' @oninput='e => UpdateInput(field, "source", $"Input path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(field, "source", e.Value?.ToString(), text => field.SourcePath = text)' placeholder="/input (empty for whole record/item)" />
                             @if (field.Kind is "Object" or "Array")
                             {
-                                <p>@(field.Kind == "Array" ? "Maps each source array item to an object. Empty arrays stay empty; null stays null." : "Builds an object using child mappings against the selected input. Null stays null.")</p>
+                                <p>@(field.Kind == "Array" ? "Maps each source array item to an object. Empty arrays stay empty; null stays null." : "Builds an object using child mappings against the selected input.")</p>
+                                @if (field.Kind == "Object")
+                                {
+                                    <label><input type="checkbox" @bind="field.EmitObjectOnNull" @bind:after="Persist" /> Create an object when input is null</label>
+                                    <p class="field-hint">When enabled, child mappings still use the null input and their own missing-value policies. A missing input set to Omit remains omitted.</p>
+                                }
                                 <button class="secondary-button" @onclick="() => OpenChildren(field)">Edit child mappings (@field.Fields.Count)</button>
                             }
                         }
@@ -263,7 +416,20 @@
             <label>Expected output JSON (optional, not saved)
                 <textarea class="mapping-input" aria-label="Parsed-data expected output" rows="7" value="@_expected" @oninput="ExpectedChanged"></textarea>
             </label>
+            <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(_expected)" @onclick="InspectExpectedTargetAsync">Discover output fields from expected output</button>
+            <p class="field-hint">Discovery uses a snapshot for the root mapping. Discover again after changing the example; fields are hints, not validation.</p>
             <p class="field-hint">This preview is local synthetic evidence, not a sandbox. Comparison uses JSON structure, not text formatting or object-property order. A match does not prove production equivalence.</p>
+            @if (HasConfiguredValue(_map.Fields))
+            {
+                <label class="field-label"><input type="checkbox" @bind="_useSyntheticConfiguredValues" @bind:after="SyntheticConfiguredValueChanged" /> Use synthetic text for stored and environment values in this preview</label>
+                @if (_useSyntheticConfiguredValues)
+                {
+                    <label>Synthetic text (same for each configured value, never saved)
+                        <input class="mapping-input" aria-label="Synthetic configured-value text" maxlength="4096" value="@_syntheticConfiguredValue" @oninput="SetSyntheticConfiguredValue" />
+                    </label>
+                    <p class="field-hint">The preview substitutes this text for direct configured-value fields; it does not read the store or environment and does not check whether the real values exist or are allowed. Advanced transform-chain uses are not substituted.</p>
+                }
+            }
             @if (_parsed is not null)
             {
                 <details><summary>Parsed sample</summary><pre>@_parsed</pre></details>
@@ -438,8 +604,29 @@
         _allowTrustedPlugins = false;
         _targetHints.Clear();
     }
-    private IReadOnlyList<string> TargetHints => _targetHints.GetValueOrDefault(CurrentScopeOwner)
-        ?? _targetHintsByScope.GetValueOrDefault(CurrentScopePath) ?? [];
+    private IReadOnlyList<string> _visibleTargetHints = [];
+    private IReadOnlyList<string> TargetHints
+    {
+        get
+        {
+            var scopePath = "";
+            IReadOnlyList<string> current = _targetHints.GetValueOrDefault(_map) ?? _targetHintsByScope.GetValueOrDefault(scopePath) ?? [];
+            foreach (var template in _scopes)
+            {
+                var projected = current.Where(path => path.StartsWith(template.TargetPath + "/", StringComparison.Ordinal))
+                    .Select(path => path[template.TargetPath.Length..]);
+                if (template.Kind == "Array")
+                    projected = projected.Select(path => path.IndexOf('/', 1) is var slash && slash > 1
+                        && int.TryParse(path.AsSpan(1, slash - 1), out var index) && index >= 0 ? path[slash..] : "")
+                        .Where(path => path.Length > 0);
+                scopePath += (scopePath.Length == 0 ? "" : "/") + $"{template.Kind}:{template.TargetPath}";
+                var local = _targetHints.GetValueOrDefault(template) ?? _targetHintsByScope.GetValueOrDefault(scopePath) ?? [];
+                current = local.Concat(projected).Distinct(StringComparer.Ordinal).ToArray();
+            }
+            if (!_visibleTargetHints.SequenceEqual(current, StringComparer.Ordinal)) _visibleTargetHints = current.ToArray();
+            return _visibleTargetHints;
+        }
+    }
     private readonly PendingMappingInputs _localInputs = new();
     private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
     private PendingMappingInputs? _subscribedInputs;
@@ -488,8 +675,40 @@
     private IReadOnlyList<string> _samples = [];
     private IReadOnlyList<string> _sourceHints = [];
     private readonly Dictionary<object, IReadOnlyList<string>> _targetHints = new(ReferenceEqualityComparer.Instance);
-    private int _sampleIndex, _revision, _operationRevision;
+    private int _sampleIndex, _revision, _operationRevision, _revealNamedOutputRevision;
+    private (string Path, int Revision)? _revealNamedOutput;
     private bool _busy, _loadFailed, _showDetails, _allowTrustedPlugins;
+    private bool _useSyntheticConfiguredValues;
+    private string _syntheticConfiguredValue = string.Empty;
+    private string _simpleTransform = string.Empty;
+    private string _newOutputType = "Text";
+    private string _runtimeValue = string.Empty;
+    private string _storedReference = string.Empty;
+    private string _environmentReference = string.Empty;
+    private IReadOnlyList<string> _environmentNames = [];
+    private bool _environmentLoaded;
+    private IEnumerable<string> AvailableStoredReferences => References.Where(reference => !string.IsNullOrWhiteSpace(reference) && reference.Length <= 512 && !reference.Contains("{{", StringComparison.Ordinal))
+        .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase);
+    private string _connectionKind = "Field";
+    private static readonly string[] SimpleTransformIds = ["trim-transform", "uppercase-transform", "lowercase-transform"];
+    private IEnumerable<ModuleViewModel> SimpleTransforms => TransformModules.Where(module => SimpleTransformIds.Contains(module.Id, StringComparer.OrdinalIgnoreCase));
+    private static string RuntimeValueLabel(string value) => value switch
+    {
+        "utc-date-time" => "Current date and time (UTC)", "utc-date" => "Current date (UTC)", "utc-time" => "Current time (UTC)",
+        "flow-id" => "Flow ID", "execution-id" => "Execution ID", "execution-start-utc" => "Execution start (UTC)",
+        "new-guid" => "New unique ID (GUID)", _ => $"Unsupported runtime value: {value}"
+    };
+    private string SimpleTransformLabel(ParsedDataTransformStepViewModel step)
+    {
+        if (step.Module == "concat-transform" && step.Settings.Count == 0 && step.Inputs.Count == 2)
+        {
+            var first = step.Inputs[0];
+            var second = step.Inputs[1];
+            if (first.Kind == "Constant" && first.ConstantJson.StartsWith('"') && second.Kind == "Previous") return $"Prefix {first.ConstantJson}";
+            if (first.Kind == "Previous" && second.Kind == "Constant" && second.ConstantJson.StartsWith('"')) return $"Suffix {second.ConstantJson}";
+        }
+        return TransformModules.FirstOrDefault(module => module.Id == step.Module)?.DisplayName ?? step.Module;
+    }
     private sealed record ScopeIdentity(string Kind, string TargetPath, string SourcePath, string SourceScope);
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
@@ -529,6 +748,8 @@
         if (ownerChanged)
         {
             _allowTrustedPlugins = false;
+            _useSyntheticConfiguredValues = false;
+            _syntheticConfiguredValue = string.Empty;
             if (MappingWorkspace is null)
             {
                 InvalidateSample();
@@ -603,7 +824,7 @@
         }
         return true;
     }
-    private void ClearSelection() { _selectedMapping = null; _selectedInput = _selectedOutput = null; ClearDrag(); }
+    private void ClearSelection() { _selectedMapping = null; _selectedInput = _selectedOutput = null; _connectionKind = "Field"; _runtimeValue = _storedReference = _environmentReference = string.Empty; ClearDrag(); }
     private void OpenChildren(ParsedDataFieldViewModel field)
     {
         if (field.Kind is not ("Object" or "Array")) { _error = "Choose an Object template or Repeating array first."; return; }
@@ -801,28 +1022,188 @@
     private void SelectMapping(ParsedDataFieldViewModel field)
     {
         CancelChange();
+        if (!ReferenceEquals(_selectedMapping, field)) _simpleTransform = string.Empty;
         _selectedMapping = field; _selectedInput = field.SourcePath; _selectedOutput = field.TargetPath;
     }
     private void SelectCanvasInput(string path) { CancelChange(); _selectedMapping = null; _selectedInput = path; _error = null; }
-    private void SelectCanvasOutput(string path) { CancelChange(); _selectedMapping = null; _selectedOutput = path; _error = null; }
+    private void SelectCanvasOutput(string path) { CancelChange(); if (_selectedOutput != path) _runtimeValue = _storedReference = _environmentReference = string.Empty; _selectedMapping = null; _selectedOutput = path; _error = null; }
     private void RejectCanvasDrop() => _error = "The map, scope or discovered paths changed during the drag. Select the fields again; the map is unchanged.";
+    private void ConnectionKindChanged() => _revision++;
+    private void ConnectCanvas()
+    {
+        if (_connectionKind == "Field") { Connect(); return; }
+        if (_selectedInput is null || _selectedOutput is null) { _error = "Select a source and target first."; return; }
+        if (CreateCanvasTemplate(_connectionKind, _selectedInput, _selectedOutput, false)) _connectionKind = "Field";
+    }
     private void DropCanvasPaths((string Source, string Target) paths)
     {
         if (!CurrentOwner()) { RejectCanvasDrop(); return; }
+        if (_connectionKind != "Field")
+        {
+            if (CreateCanvasTemplate(_connectionKind, paths.Source, paths.Target, false)) _connectionKind = "Field";
+            return;
+        }
         SelectCanvasInput(paths.Source);
         SelectCanvasOutput(paths.Target);
         Connect();
     }
+    private void AddRuntimeValue()
+    {
+        if (_runtimeValue is not ("utc-date-time" or "utc-date" or "utc-time" or "flow-id" or "execution-id" or "execution-start-utc" or "new-guid")
+            || _selectedOutput is null || _selectedMapping is not null || !TransformModules.Any(module => module.Id == "runtime-value-transform"))
+        { _error = "Select an available target and a supported runtime value."; return; }
+        if (CreateCanvasTemplate("Transform", "", _selectedOutput, false, _runtimeValue)) _runtimeValue = string.Empty;
+    }
+    private void ReviewStoredValue()
+    {
+        var target = _selectedOutput;
+        var reference = _storedReference;
+        var scope = CurrentScopeOwner;
+        if (_busy || _loadFailed || !CurrentOwner() || _pendingChange is not null || Inputs.HasEntries)
+        { _error = "Confirm, apply or discard pending mapping input and reopen a changed owner before adding a stored value."; return; }
+        if (target is null || _selectedMapping is not null || !AvailableStoredReferences.Contains(reference, StringComparer.Ordinal)
+            || !TransformModules.Any(module => module.Id == "stored-value-transform"))
+        { _error = "Select an available target and stored application value."; return; }
+        RequestChange($"Write the stored application value '{reference}' to {target}? The output will contain its contents, including any secret.", () =>
+        {
+            if (!ReferenceEquals(scope, CurrentScopeOwner) || _selectedOutput != target || _selectedMapping is not null
+                || !AvailableStoredReferences.Contains(reference, StringComparer.Ordinal) || !TransformModules.Any(module => module.Id == "stored-value-transform"))
+            { _error = "The selected target, scope or stored value changed; review the action again."; return; }
+            if (CreateCanvasTemplate("Transform", "", target, false, storedReference: reference)) _storedReference = string.Empty;
+        });
+    }
+    private async Task LoadEnvironmentNamesAsync()
+    {
+        if (_busy || _loadFailed || !CurrentOwner()) { _error = "The mapping owner changed; reopen the mapping before loading environment names."; return; }
+        var operation = ++_operationRevision;
+        var revision = _revision;
+        _busy = true;
+        _environmentLoaded = false;
+        _environmentReference = string.Empty;
+        try
+        {
+            var names = await ApiClient.GetMappingEnvironmentNamesAsync(default);
+            if (operation != _operationRevision || revision != _revision || !CurrentOwner()) return;
+            _environmentNames = names;
+            _environmentLoaded = true;
+            _error = null;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException or TaskCanceledException)
+        {
+            if (operation == _operationRevision && revision == _revision) _error = $"Unable to load allowed environment names: {exception.Message}";
+        }
+        finally { if (operation == _operationRevision) _busy = false; }
+    }
+    private void ReviewEnvironmentValue()
+    {
+        var target = _selectedOutput;
+        var reference = _environmentReference;
+        var scope = CurrentScopeOwner;
+        if (_busy || _loadFailed || !CurrentOwner() || _pendingChange is not null || Inputs.HasEntries)
+        { _error = "Confirm, apply or discard pending mapping input and reopen a changed owner before adding an environment value."; return; }
+        if (target is null || _selectedMapping is not null || !_environmentLoaded || !_environmentNames.Contains(reference, StringComparer.Ordinal)
+            || !TransformModules.Any(module => module.Id == "stored-value-transform"))
+        { _error = "Select an available target and a host-allowed environment variable."; return; }
+        RequestChange($"Write environment variable '{reference}' to {target}? The output will contain its contents, including any secret.", () =>
+        {
+            if (!ReferenceEquals(scope, CurrentScopeOwner) || _selectedOutput != target || _selectedMapping is not null
+                || !_environmentLoaded || !_environmentNames.Contains(reference, StringComparer.Ordinal) || !TransformModules.Any(module => module.Id == "stored-value-transform"))
+            { _error = "The selected target, scope or environment variable changed; review the action again."; return; }
+            if (CreateCanvasTemplate("Transform", "", target, false, storedReference: reference, environment: true)) _environmentReference = string.Empty;
+        });
+    }
+    private string NewOutputTypeLabel => _newOutputType switch { "Text" => "empty text", "Null" => "null", "Array" => "empty array", "Object" => "empty object", _ => "empty value" };
+    private void AddEmptyOutput() => AddNamedOutput(false);
+    private void AddOutputObject() => AddNamedOutput(true);
+    private void AddNamedOutput(bool objectOutput)
+    {
+        if (!TryNamedOutput(out var key, out var target)) return;
+        var constant = _newOutputType switch { "Text" => "\"\"", "Null" => "null", "Array" => "[]", "Object" => "{}", _ => null };
+        if (!objectOutput && constant is null) { _error = "Choose a supported empty value."; return; }
+        if (CreateCanvasTemplate(objectOutput ? "Object" : "Constant", "", target, false, consumedInput: key, constantJson: objectOutput ? null : constant, emitObjectOnNull: objectOutput))
+        {
+            _newOutputType = "Text";
+            if (objectOutput && _selectedMapping is { } field) OpenChildren(field);
+            else _revealNamedOutput = (target, ++_revealNamedOutputRevision);
+        }
+    }
+    private void SelectNamedOutput()
+    {
+        if (!TryNamedOutput(out var key, out var target)) return;
+        if (_busy || _loadFailed || !CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
+        if (_pendingChange is not null || Inputs.Entries.Any(entry => !ReferenceEquals(entry.Key, key))) { _error = "Confirm, apply or discard pending mapping input before selecting an output."; return; }
+        if (TargetInUse(target)) { _error = "That output is already mapped or overlaps an existing mapping. Edit or remove its connection first."; return; }
+        if (!VisibleOutputFields.Contains(target, StringComparer.Ordinal))
+        {
+            if (!CanAdd(CurrentOutputFields.Count)) return;
+            CurrentOutputFields.Add(target);
+            if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+            {
+                CurrentOutputFields.Remove(target);
+                _error = "Adding this output would exceed the 262144-character mapping limit.";
+                return;
+            }
+            Inputs.Remove(key);
+            SelectCanvasOutput(target);
+            Persist();
+        }
+        else
+        {
+            Inputs.Remove(key);
+            SelectCanvasOutput(target);
+        }
+        _revealNamedOutput = (target, ++_revealNamedOutputRevision);
+    }
+    private bool TryNamedOutput(out object key, out string target)
+    {
+        key = InputKey(CurrentScopeOwner, "new-empty-output");
+        var name = Inputs.Get(key);
+        target = string.Empty;
+        if (string.IsNullOrWhiteSpace(name)) { _error = "Enter an output field name."; return false; }
+        target = "/" + name.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+        if (target.Length > 4096 || _scopes.Sum(scope => scope.TargetPath.Count(character => character == '/') + (scope.Kind == "Array" ? 1 : 0)) + 1 > 32)
+        { _error = "The output name or nested output path exceeds the mapping limit."; return false; }
+        return true;
+    }
     private void AddCanvasConstant() => AddCanvasTemplate("Constant");
     private void AddCanvasTemplate(string kind)
     {
-        if (kind is not ("Constant" or "Object" or "Array")) { _error = "Choose a constant, object or repeating array."; return; }
-        if (!CanAddMapping()) return;
         var defaultTarget = kind switch { "Constant" => "/constant", "Object" => "/object", _ => "/items" };
-        var target = _selectedOutput ?? AvailableTarget(defaultTarget);
-        if (TargetInUse(target)) { _error = "That output is already mapped or overlaps an existing mapping. Edit or remove its connection first."; return; }
-        var field = new ParsedDataFieldViewModel { Kind = kind, SourcePath = kind == "Constant" ? "" : _selectedInput ?? "", TargetPath = target };
-        CurrentFields.Add(field); SelectMapping(field); _error = null; _showDetails = true; Persist();
+        CreateCanvasTemplate(kind, kind == "Constant" ? "" : _selectedInput ?? "", _selectedOutput ?? AvailableTarget(defaultTarget), kind != "Constant");
+    }
+    private bool CreateCanvasTemplate(string kind, string source, string target, bool openDetails, string? runtimeValue = null, string? storedReference = null, bool environment = false, object? consumedInput = null, string? constantJson = null, bool emitObjectOnNull = false)
+    {
+        if (_busy || _loadFailed || !CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing."; return false; }
+        if (_pendingChange is not null || Inputs.Entries.Any(entry => !ReferenceEquals(entry.Key, consumedInput))) { _error = "Confirm, apply or discard pending mapping input before adding a connection."; return false; }
+        if (kind is not ("Constant" or "Object" or "Array") && !(kind == "Transform" && (runtimeValue is not null || storedReference is not null))) { _error = "Choose a supported value, object or repeating array."; return false; }
+        if (!openDetails && kind is ("Object" or "Array") && _scopes.Count >= 7) { _error = "Mappings support at most 8 template levels."; return false; }
+        if (!CanAddMapping()) return false;
+        if (TargetInUse(target)) { _error = "That output is already mapped or overlaps an existing mapping. Edit or remove its connection first."; return false; }
+        var field = new ParsedDataFieldViewModel { Kind = kind, SourcePath = source, TargetPath = target, EmitObjectOnNull = emitObjectOnNull };
+        if (constantJson is not null) field.ConstantJson = constantJson;
+        if (runtimeValue is not null)
+        {
+            field.TransformModule = "runtime-value-transform";
+            field.TransformSettings["value"] = runtimeValue;
+        }
+        else if (storedReference is not null)
+        {
+            field.TransformModule = "stored-value-transform";
+            field.TransformSettings["reference"] = storedReference;
+            if (environment) field.TransformSettings["source"] = "environment";
+        }
+        CurrentFields.Add(field);
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        {
+            CurrentFields.Remove(field);
+            _error = "Adding this connection would exceed the 262144-character mapping limit.";
+            return false;
+        }
+        if (consumedInput is not null) Inputs.Remove(consumedInput);
+        SelectMapping(field); _error = null;
+        if (openDetails) _showDetails = true;
+        Persist();
+        return true;
     }
     private void OpenCanvasDetails() => _showDetails = true;
     private void RequestRemoveSelected()
@@ -863,6 +1244,78 @@
     {
         if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
         field.TransformChain.Add(new()); _error = null; Persist();
+    }
+    private void AddSimpleTransform(ParsedDataFieldViewModel field, object scope, string module)
+    {
+        if (_busy || _loadFailed || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(_selectedMapping, field) || !CurrentFields.Contains(field) || field.Kind != "Field")
+        { _error = "The mapping owner, scope or selected field changed; select the field again."; return; }
+        if (_pendingChange is not null || Inputs.HasEntries)
+        { _error = "Confirm, apply or discard pending mapping input before adding a transform."; return; }
+        var selected = SimpleTransforms.FirstOrDefault(item => string.Equals(item.Id, module, StringComparison.Ordinal));
+        if (selected is null) { _error = "Select an available simple transform."; return; }
+        if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
+        field.TransformChain.Add(new() { Module = selected.Id });
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        {
+            field.TransformChain.RemoveAt(field.TransformChain.Count - 1);
+            _error = "Adding this transform would exceed the 262144-character mapping limit.";
+            return;
+        }
+        _simpleTransform = string.Empty;
+        _error = null;
+        Persist();
+    }
+    private void AddLiteralTransform(ParsedDataFieldViewModel field, object scope, bool prefix)
+    {
+        if (_busy || _loadFailed || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(_selectedMapping, field) || !CurrentFields.Contains(field) || field.Kind != "Field")
+        { _error = "The mapping owner, scope or selected field changed; select the field again."; return; }
+        var key = InputKey(field, "simple-literal");
+        var literal = Inputs.Get(key);
+        if (_pendingChange is not null || Inputs.Entries.Any(entry => !ReferenceEquals(entry.Key, key)))
+        { _error = "Confirm, apply or discard other pending mapping input before adding a transform."; return; }
+        if (literal is null || literal.Length > 4096) { _error = "Enter literal text of at most 4096 characters."; return; }
+        if (!TransformModules.Any(module => module.Id == "concat-transform")) { _error = "The concatenate transform is not available."; return; }
+        if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
+        var constant = new ParsedDataTransformInputViewModel { Kind = "Constant", ConstantJson = JsonSerializer.Serialize(literal) };
+        var previous = new ParsedDataTransformInputViewModel { Kind = "Previous" };
+        var step = new ParsedDataTransformStepViewModel { Module = "concat-transform", Inputs = prefix ? [constant, previous] : [previous, constant] };
+        field.TransformChain.Add(step);
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        {
+            field.TransformChain.RemoveAt(field.TransformChain.Count - 1);
+            _error = "Adding this transform would exceed the 262144-character mapping limit.";
+            return;
+        }
+        Inputs.Remove(key);
+        _error = null;
+        Persist();
+    }
+    private bool CanEditSelectedTransform(ParsedDataFieldViewModel field, object scope, ParsedDataTransformStepViewModel step)
+    {
+        if (_busy || _loadFailed || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(_selectedMapping, field) || !CurrentFields.Contains(field) || field.Kind != "Field" || !field.TransformChain.Contains(step))
+        { _error = "The mapping owner, scope, selected field or transform changed; select the field again."; return false; }
+        if (_pendingChange is not null || Inputs.HasEntries)
+        { _error = "Confirm, apply or discard pending mapping input before editing a transform."; return false; }
+        return true;
+    }
+    private void MoveSelectedTransform(ParsedDataFieldViewModel field, object scope, ParsedDataTransformStepViewModel step, int offset)
+    {
+        if (!CanEditSelectedTransform(field, scope, step) || offset is not (-1 or 1)) return;
+        MoveChainStep(field, step, offset);
+    }
+    private void RequestRemoveSelectedTransform(ParsedDataFieldViewModel field, object scope, ParsedDataTransformStepViewModel step)
+    {
+        if (!CanEditSelectedTransform(field, scope, step)) return;
+        RequestChange($"Remove a transform step from {field.TargetPath}? Output may change.", () =>
+        {
+            if (!CanEditSelectedTransform(field, scope, step)) return;
+            field.TransformChain.Remove(step);
+            _error = null;
+            Persist();
+        });
     }
     private void MoveChainStep(ParsedDataFieldViewModel field, ParsedDataTransformStepViewModel step, int offset)
     {
@@ -957,7 +1410,7 @@
     {
         var value = args.Value?.ToString() ?? string.Empty;
         if (value.Length > MappingWorkspaceSession.MaxArtifactCharacters)
-        { _error = $"Expected output cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters."; return; }
+        { _revision++; _error = $"Expected output cannot exceed {MappingWorkspaceSession.MaxArtifactCharacters:N0} characters."; return; }
         _expected = value; _preview = null; _previewMatches = null; _revision++; RecordWorkspaceMutation();
     }
     private void SelectSample(ChangeEventArgs args)
@@ -1088,27 +1541,70 @@
         }
         finally { if (operation == _operationRevision) _busy = false; }
     }
-    private async Task InspectTargetAsync()
+    private Task InspectTargetAsync() => InspectTargetSampleAsync(false);
+    private Task InspectExpectedTargetAsync() => InspectTargetSampleAsync(true);
+    private async Task InspectTargetSampleAsync(bool expected)
     {
         var operation = ++_operationRevision;
-        _busy = true; _error = null;
+        _busy = true; _error = null; _notice = null;
         var revision = _revision;
-        var sample = _targetSample;
+        var sample = expected ? _expected : _targetSample;
+        var owner = expected ? _map : CurrentScopeOwner;
+        var scope = expected ? string.Empty : CurrentScopePath;
+        var outputFields = expected ? _map.OutputFields : CurrentOutputFields;
         var workspaceTicket = MappingWorkspace is not null && _workspaceScope is not null
             ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "InspectTarget", WorkspaceSnapshot) : null;
         try
         {
-            var result = await ApiClient.InspectParsedDataAsync(new(sample), default);
-            if (operation != _operationRevision || revision != _revision || sample != _targetSample
+            var result = await ApiClient.InspectParsedDataAsync(new(sample, expected ? "Json" : "Auto"), default);
+            if (operation != _operationRevision || revision != _revision || sample != (expected ? _expected : _targetSample)
                 || workspaceTicket is not null && MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) != true) return;
             var hints = result.Fields.Where(path => path.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
-            if (CurrentOutputFields.Concat(hints).Distinct(StringComparer.Ordinal).Count() > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
-            _targetHints[CurrentScopeOwner] = hints;
-            _targetHintsByScope[CurrentScopePath] = hints;
+            if (outputFields.Concat(hints).Distinct(StringComparer.Ordinal).Count() > 256) throw new InvalidOperationException("Combined output fields exceed 256 paths.");
+            _targetHints[owner] = hints;
+            _targetHintsByScope[scope] = hints;
+            if (expected) _notice = "Discovered root output fields from the expected output. These are transient hints; discover again if the example changes.";
             RecordWorkspaceMutation();
         }
-        catch (Exception ex) { if (operation == _operationRevision && revision == _revision && sample == _targetSample) { _error = $"Unable to discover output fields: {ex.Message}"; PersistWorkspaceState(); } }
+        catch (Exception ex) { if (operation == _operationRevision && revision == _revision && sample == (expected ? _expected : _targetSample)
+            && (workspaceTicket is null || MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) == true)) { _error = $"Unable to discover output fields: {ex.Message}"; PersistWorkspaceState(); } }
         finally { if (operation == _operationRevision) _busy = false; }
+    }
+    private static bool HasConfiguredValue(IEnumerable<ParsedDataFieldViewModel> fields)
+        => fields.Any(field => field.Kind == "Transform" && string.Equals(field.TransformModule, "stored-value-transform", StringComparison.OrdinalIgnoreCase)
+            || field.TransformChain.Any(step => string.Equals(step.Module, "stored-value-transform", StringComparison.OrdinalIgnoreCase))
+            || HasConfiguredValue(field.Fields));
+    private void SyntheticConfiguredValueChanged() { _revision++; _preview = null; _previewMatches = null; }
+    private void SetSyntheticConfiguredValue(ChangeEventArgs args)
+    {
+        _syntheticConfiguredValue = args.Value?.ToString() ?? string.Empty;
+        SyntheticConfiguredValueChanged();
+    }
+    private string SyntheticConfiguredMapping(string mapping)
+    {
+        if (_syntheticConfiguredValue.Length > 4096) throw new InvalidOperationException("Synthetic configured-value text is limited to 4096 characters.");
+        var copy = JsonSerializer.Deserialize<ParsedDataMapViewModel>(mapping, Options) ?? throw new InvalidOperationException("The mapping is not available for synthetic preview.");
+        void Substitute(IEnumerable<ParsedDataFieldViewModel> fields)
+        {
+            foreach (var field in fields)
+            {
+                if (field.TransformChain.Any(step => string.Equals(step.Module, "stored-value-transform", StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("Synthetic configured values are not supported inside transform chains. Use a separate synthetic mapping.");
+                if (field.Kind == "Transform" && string.Equals(field.TransformModule, "stored-value-transform", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (field.TransformInputs.Count != 0 || !field.TransformSettings.TryGetValue("reference", out var reference) || string.IsNullOrWhiteSpace(reference)
+                        || field.TransformSettings.GetValueOrDefault("source", "stored") is not ("stored" or "environment"))
+                        throw new InvalidOperationException("This configured-value connection is not supported for synthetic preview.");
+                    field.Kind = "Constant";
+                    field.ConstantJson = JsonSerializer.Serialize(_syntheticConfiguredValue);
+                    field.TransformModule = string.Empty;
+                    field.TransformSettings.Clear();
+                }
+                Substitute(field.Fields);
+            }
+        }
+        Substitute(copy.Fields);
+        return JsonSerializer.Serialize(copy, Options);
     }
     private async Task PreviewAsync()
     {
@@ -1122,7 +1618,8 @@
         try
         {
             if (sample is null) throw new InvalidOperationException("Discover a sample before previewing.");
-            var result = await ApiClient.PreviewParsedDataMappingAsync(new(mapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected, _allowTrustedPlugins), default);
+            var previewMapping = _useSyntheticConfiguredValues ? SyntheticConfiguredMapping(mapping) : mapping;
+            var result = await ApiClient.PreviewParsedDataMappingAsync(new(previewMapping, sample, "Json", string.IsNullOrWhiteSpace(_expected) ? null : _expected, _allowTrustedPlugins), default);
             if (operation == _operationRevision && revision == _revision && mapping == Settings.GetValueOrDefault("mappingJson") && sample == _parsed
                 && (workspaceTicket is null || MappingWorkspace?.IsCurrent(workspaceTicket, WorkspaceSnapshot) == true))
             {

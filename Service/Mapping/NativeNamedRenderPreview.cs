@@ -1,4 +1,5 @@
 using Mulse.Modules.Abstractions;
+using Mulse.Modules.BuiltIn.Render;
 using Mulse.Modules.ControlFlow;
 using Mulse.Modules.Mapping;
 using Service.ConfigValues;
@@ -77,22 +78,25 @@ public static class NativeNamedRenderPreview
         }
         var payloads = node.InputMessages.Select(name => suppliedMessages[name]).ToArray();
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        using var budget = new MappingRuntimePreview.ScenarioBudget(cancellationToken);
+        var input = new IntegrationBatch(payloads);
+        budget.CheckBatch(input, "named renderer input");
         var context = new FlowExecutionContext("native-named-render-preview", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
+        var tracing = new MappingRuntimePreview.TracingRenderInvoker(renderers, "", replaceFormatsOnEachCall: true, captureFormats: false, budget);
         IntegrationBatch output;
         try
         {
-            output = await renderers.RenderAsync(node.Module, context, new IntegrationBatch(payloads), node.Settings, deadline.Token).ConfigureAwait(false);
+            output = node.Module == RenderPipelineDefinition.ModuleId
+                ? await new RenderPipelineModule(tracing).RenderAsync(context, input,
+                    new ModuleStepDefinition { Module = node.Module, Settings = node.Settings }, budget.Token).ConfigureAwait(false)
+                : await tracing.RenderAsync(node.Module, context, input, node.Settings, budget.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (budget.DeadlineExceeded)
         {
-            throw new ArgumentException("Named-message renderer preview exceeded its 15-second cooperative deadline; no hard timeout or process isolation is provided.");
+            throw budget.CreateDeadlineException();
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (deadline.IsCancellationRequested)
-            throw new ArgumentException("Named-message renderer preview exceeded its 15-second cooperative deadline; no hard timeout or process isolation is provided.");
+        budget.ThrowIfStopped();
         if (output.Count != 1)
             throw new ArgumentException("The native durable executor requires a named renderer to return exactly one payload; no named output was accepted.");
         var result = output.Payloads[0];

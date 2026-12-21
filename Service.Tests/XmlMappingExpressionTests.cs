@@ -23,7 +23,7 @@ public sealed class XmlMappingExpressionTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
-        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.CreateCustomTimeZone("test-offset", TimeSpan.FromHours(-8), "test-offset", "test-offset");
     }
 
     [Theory]
@@ -120,8 +120,42 @@ public sealed class XmlMappingExpressionTests
     public void CurrentDateFunctions_UseTheInjectedLocalClock()
     {
         var clock = new FixedClock(new DateTimeOffset(2024, 3, 5, 7, 8, 9, TimeSpan.Zero));
-        Assert.Equal("2024-03-05", Run(Fn(XmlMappingFunction.DateCurrentDate), time: clock));
-        Assert.Equal("2024-03-05T07:08:09", Run(Fn(XmlMappingFunction.DateCurrentDateTime), time: clock));
+        Assert.Equal("2024-03-04", Run(Fn(XmlMappingFunction.DateCurrentDate), time: clock));
+        Assert.Equal("2024-03-04T23:08:09", Run(Fn(XmlMappingFunction.DateCurrentDateTime), time: clock));
+        Assert.Equal("2024-03-05", Run(Fn(XmlMappingFunction.UtcDate), time: clock));
+        Assert.Equal("07:08:09Z", Run(Fn(XmlMappingFunction.UtcTime), time: clock));
+        Assert.Equal("2024-03-05T07:08:09Z", Run(Fn(XmlMappingFunction.UtcDateTime), time: clock));
+    }
+
+    [Theory]
+    [InlineData(XmlMappingFunction.FlowId, "flow<&")]
+    [InlineData(XmlMappingFunction.ExecutionId, "execution-17")]
+    [InlineData(XmlMappingFunction.ExecutionStartUtc, "2024-03-05T07:08:09.0000000+00:00")]
+    public void ExecutionValues_UseSuppliedContextAndRequireIt(XmlMappingFunction function, string expected)
+    {
+        var context = new Mulse.Modules.Execution.FlowExecutionContext("flow<&", "execution-17", new DateTimeOffset(2024, 3, 5, 2, 8, 9, TimeSpan.FromHours(-5)));
+        var json = XmlMappingTests.Json(Map(Fn(function)));
+        var engine = new XmlMappingEngine(json, timeProvider: null, allowStubs: false, executionContext: context);
+        Assert.Equal(expected, XDocument.Parse(engine.Transform("<Input/>", TestContext.Current.CancellationToken)).Root!.Element("Result")!.Value);
+        var exception = Assert.Throws<ArgumentException>(() => new XmlMappingEngine(json).Transform("<Input/>", TestContext.Current.CancellationToken));
+        Assert.Contains("execution context", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ExecutionValues_AreStableAcrossNestedRepeats()
+    {
+        var map = new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "Output",
+            Repeats = [new() { SourcePath = "/Input/Row", TargetPath = "Row" }, new() { SourcePath = "/Input/Row/Item", TargetPath = "Row/Item" }],
+            Fields = [new() { TargetPath = "Row/Item/Execution", Expression = Fn(XmlMappingFunction.ExecutionId) }]
+        };
+        var context = new Mulse.Modules.Execution.FlowExecutionContext("flow", "execution-17", DateTimeOffset.UnixEpoch);
+        var output = new XmlMappingEngine(XmlMappingTests.Json(map), timeProvider: null, allowStubs: false, executionContext: context)
+            .Transform("<Input><Row><Item/><Item/></Row><Row><Item/></Row></Input>", TestContext.Current.CancellationToken);
+        var items = XDocument.Parse(output).Descendants("Item").ToArray();
+        Assert.Equal(3, items.Length);
+        Assert.All(items, item => Assert.Equal("execution-17", item.Element("Execution")!.Value));
     }
 
     [Theory]
@@ -396,6 +430,31 @@ public sealed class XmlMappingExpressionTests
         Assert.Contains(XmlMappingFunctions.Namespace, used);
         var plain = new XmlMappingEngine(XmlMappingTests.Json(new XmlMappingDefinition { TargetRoot = "O", Fields = [new() { Constant = "x", TargetPath = "A" }] })).Xslt;
         Assert.DoesNotContain(XmlMappingFunctions.Namespace, plain);
+    }
+
+    [Fact]
+    public void ContextSupport_PreservesExistingPublicConstructorSignatures()
+    {
+        Assert.NotNull(typeof(XmlMappingEngine).GetConstructor([typeof(string), typeof(TimeProvider), typeof(bool)]));
+        Assert.NotNull(typeof(XmlMappingFunctions).GetConstructor([typeof(TimeProvider)]));
+    }
+
+    [Fact]
+    public void GeneratedStylesheet_UsesExplicitContextExtensionObject()
+    {
+        var json = XmlMappingTests.Json(Map(Fn(XmlMappingFunction.ExecutionId)));
+        var context = new Mulse.Modules.Execution.FlowExecutionContext("flow", "run<&", DateTimeOffset.UnixEpoch);
+        var engine = new XmlMappingEngine(json, timeProvider: null, allowStubs: false, executionContext: context);
+        var transform = new System.Xml.Xsl.XslCompiledTransform();
+        using var stylesheet = System.Xml.XmlReader.Create(new StringReader(engine.Xslt));
+        transform.Load(stylesheet);
+        var arguments = new System.Xml.Xsl.XsltArgumentList();
+        arguments.AddExtensionObject(XmlMappingFunctions.Namespace, new XmlMappingFunctions(TimeProvider.System, context));
+        using var input = System.Xml.XmlReader.Create(new StringReader("<Input/>"));
+        using var output = new StringWriter();
+        transform.Transform(input, arguments, output);
+        Assert.True(XNode.DeepEquals(XDocument.Parse(engine.Transform("<Input/>", TestContext.Current.CancellationToken)), XDocument.Parse(output.ToString())));
+        Assert.Equal("run<&", XDocument.Parse(output.ToString()).Root!.Element("Result")!.Value);
     }
 
     [Fact]

@@ -26,6 +26,8 @@ public sealed class ParsedDataFieldMap
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInput> TransformInputs { get; set; } = [];
     public string SourceScope { get; set; } = "Current";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EmitObjectOnNull { get; set; }
     public List<ParsedDataFieldMap> Fields { get; set; } = [];
     public List<string> InputFields { get; set; } = [];
     public List<string> OutputFields { get; set; } = [];
@@ -312,7 +314,7 @@ public static class ParsedDataMapping
         else
         {
             if (!ReadValue(scope, field.Kind, field.SourceScope, field.SourcePath, field.ConstantJson, null, field.Missing, location, out value)) return (false, null);
-            if (field.Kind == "Object" && value is not null)
+            if (field.Kind == "Object" && (value is not null || field.EmitObjectOnNull))
                 value = await MapObjectAsync(field.Fields, scope.Child(value), state, location).ConfigureAwait(false);
             else if (field.Kind == "Array" && value is not null)
             {

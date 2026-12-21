@@ -25,6 +25,121 @@ public sealed class XsltStructuralProposalApiTests
     private const string Schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='Item' type='xs:string' minOccurs='0'/><xs:element name='Added' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
 
     [Fact]
+    public void RepeatHandles_BindOperationOwnerRevisionSourceAndPath()
+    {
+        var provider = new EphemeralDataProtectionProvider();
+        var service = new XsltStructuralProposal(provider);
+        var analysis = service.Analyze(new(Source, "draft/a", 5, SourcePath: "/Input/Item", StaticRootRepeatOnly: true), Token);
+        var target = Assert.Single(analysis.Parents, item => item.Path == "/Result/Item[2]");
+        var request = new XsltStructuralRepeatRequest(Source, "draft/a", 5, analysis.AnalysisId, target.Handle, "/Input/Item");
+        var proposed = XDocument.Parse(service.Repeat(request, Token).ProposedXslt);
+        Assert.Single(proposed.Descendants(XName.Get("for-each", "http://www.w3.org/1999/XSL/Transform")));
+        foreach (var stale in new[]
+        {
+            request with { Owner = "draft/b" }, request with { Revision = 6 }, request with { Xslt = Source + " " },
+            request with { AnalysisId = Guid.NewGuid() }, request with { SourcePath = "/Input/Other" },
+            request with { ElementHandle = "forged" }
+        })
+            Assert.Throws<ArgumentException>(() => service.Repeat(stale, Token));
+        Assert.Throws<ArgumentException>(() => service.Analyze(new(Source, "draft/a", 5, Schema, SourcePath: "/Input/Item", StaticRootRepeatOnly: true), Token));
+        Assert.Throws<ArgumentException>(() => service.Analyze(new(Source, "draft/a", 5, SourcePath: "/Input/@Item", StaticRootRepeatOnly: true), Token));
+        var ordinary = service.Analyze(new(Source, "draft/a", 5), Token);
+        var ordinaryTarget = ordinary.Parents.First(item => item.Name == "Item");
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { AnalysisId = ordinary.AnalysisId, ElementHandle = ordinaryTarget.Handle }, Token));
+        Assert.Throws<ArgumentException>(() => service.Append(new(Source, "draft/a", 5, analysis.AnalysisId, target.Handle, "Added"), Token));
+        Assert.Throws<ArgumentException>(() => new XsltStructuralProposal(new EphemeralDataProtectionProvider()).Repeat(request, Token));
+        var protector = provider.CreateProtector("Mulse.Xslt.StructuralParent.v1").ToTimeLimitedDataProtector();
+        var expired = protector.Protect(protector.Unprotect(target.Handle), DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { ElementHandle = expired }, Token));
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => service.Repeat(request, cancelled.Token));
+    }
+
+    [Fact]
+    public void RepeatHandles_BindEmptyLiteralAttributeToExactSource()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><Row code=''><Value/></Row></Result></xsl:template></xsl:stylesheet>";
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var analysis = service.Analyze(new(source, "owner", 1, SourcePath: "/Input/Item", StaticRootRepeatOnly: true), Token);
+        var row = Assert.Single(analysis.Parents, item => item.Name == "Row");
+        var request = new XsltStructuralRepeatRequest(source, "owner", 1, analysis.AnalysisId, row.Handle, "/Input/Item");
+        var result = XDocument.Parse(service.Repeat(request, Token).ProposedXslt);
+        Assert.Equal("", result.Descendants("Row").Single().Attribute("code")!.Value);
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { Xslt = source.Replace("code=''", "code='changed'", StringComparison.Ordinal) }, Token));
+    }
+
+    [Fact]
+    public void RepeatHandles_BindNamespaceDeclarationsAndRejectInvalidBindings()
+    {
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var bindings = new Dictionary<string, string> { ["src1"] = "urn:input" };
+        var analysis = service.Analyze(new(Source, "owner", 1, SourcePath: "/src1:Input/src1:Item", StaticRootRepeatOnly: true, RepeatNamespaces: bindings), Token);
+        var target = analysis.Parents.First(item => item.Name == "Item");
+        var request = new XsltStructuralRepeatRequest(Source, "owner", 1, analysis.AnalysisId, target.Handle, "/src1:Input/src1:Item", bindings);
+        Assert.Contains("exclude-result-prefixes=\"src1\"", service.Repeat(request, Token).ProposedXslt);
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { RepeatNamespaces = new Dictionary<string, string> { ["src1"] = "urn:other" } }, Token));
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { RepeatNamespaces = null }, Token));
+        Assert.Throws<ArgumentException>(() => service.Analyze(new(Source, "owner", 1, SourcePath: "/src1:Input", StaticRootRepeatOnly: true, RepeatNamespaces: new Dictionary<string, string> { ["unused"] = "urn:input" }), Token));
+        Assert.Throws<ArgumentException>(() => service.Analyze(new(Source, "owner", 1, RepeatNamespaces: bindings), Token));
+    }
+
+    [Fact]
+    public void NestedRepeatHandles_BindRelativePathAndRejectAbsoluteLoopEscape()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><xsl:for-each select='/Input/Group'><Group><Row/></Group></xsl:for-each></Result></xsl:template></xsl:stylesheet>";
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var analysis = service.Analyze(new(source, "owner", 1, SourcePath: "Item", StaticRootRepeatOnly: true), Token);
+        var row = Assert.Single(analysis.Parents, item => item.Name == "Row");
+        var request = new XsltStructuralRepeatRequest(source, "owner", 1, analysis.AnalysisId, row.Handle, "Item");
+        var result = XDocument.Parse(service.Repeat(request, Token).ProposedXslt);
+        Assert.Equal("Item", (string?)result.Descendants("Row").Single().Parent!.Attribute("select"));
+        Assert.Throws<ArgumentException>(() => service.Repeat(request with { SourcePath = "Other" }, Token));
+        var absolute = service.Analyze(new(source, "owner", 1, SourcePath: "/Input/Group/Item", StaticRootRepeatOnly: true), Token);
+        var absoluteRow = Assert.Single(absolute.Parents, item => item.Name == "Row");
+        Assert.Throws<ArgumentException>(() => service.Repeat(new(source, "owner", 1, absolute.AnalysisId, absoluteRow.Handle, "/Input/Group/Item"), Token));
+    }
+
+    [Fact]
+    public void NestedAppendHandles_RejectSchemaChangesAndStaleOwners()
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Result><xsl:for-each select='/Input/Item'><Row/></xsl:for-each></Result></xsl:template></xsl:stylesheet>";
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var analysis = service.Analyze(new(source, "owner", 1, StaticRootOnly: true), Token);
+        var row = Assert.Single(analysis.Parents, item => item.Name == "Row");
+        var request = new XsltStructuralAppendRequest(source, "owner", 1, analysis.AnalysisId, row.Handle, "Added", StaticRootOnly: true);
+        var proposal = XDocument.Parse(service.Append(request, Token).ProposedXslt);
+        Assert.Single(proposal.Descendants("Row").Single().Elements("Added"));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { Owner = "other" }, Token));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { TargetSchema = Schema }, Token));
+        var schemaAnalysis = service.Analyze(new(source, "owner", 1, Schema, StaticRootOnly: true), Token);
+        Assert.DoesNotContain(schemaAnalysis.Parents, item => item.Name == "Row");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \t\n ")]
+    [InlineData("Text & <literal> é")]
+    public async Task AppendLiteral_PreservesExactTextInsideRepeatAndRejectsInvalidInput(string literal)
+    {
+        const string source = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><xsl:for-each select='/Input/Item'><Row/></xsl:for-each></Result></xsl:template></xsl:stylesheet>";
+        var service = new XsltStructuralProposal(new EphemeralDataProtectionProvider());
+        var analysis = service.Analyze(new(source, "owner", 1, StaticRootOnly: true), Token);
+        var row = Assert.Single(analysis.Parents, item => item.Name == "Row");
+        var request = new XsltStructuralAppendRequest(source, "owner", 1, analysis.AnalysisId, row.Handle, "Value", StaticRootOnly: true, LiteralText: literal);
+        var proposal = service.Append(request, Token).ProposedXslt;
+        var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Item/><Item/></Input>"), "application/xml", new Dictionary<string, string>())]);
+        var output = await new XsltRenderModule().RenderAsync(new("test", "literal-output", DateTimeOffset.UtcNow), batch,
+            new() { Module = "xslt-render", Settings = new() { ["xsltText"] = proposal } }, Token);
+        var rows = XDocument.Parse(Assert.Single(output.Payloads).GetText(), LoadOptions.PreserveWhitespace).Root!.Elements("Row");
+        Assert.Equal(new[] { literal, literal }, rows.Select(item => item.Element("Value")!.Value));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { LiteralText = "invalid\0text" }, Token));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { LiteralText = "line\rbreak" }, Token));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { LiteralText = new string('x', 65_537) }, Token));
+        Assert.Throws<ArgumentException>(() => service.Append(request with { Revision = 2 }, Token));
+    }
+
+    [Fact]
     public void ConnectionAnalysis_OnlyReturnsExactExpandedSchemaPathAndKeepsDuplicatesDistinct()
     {
         const string inputSchema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Input'><xs:complexType><xs:sequence><xs:element name='Value' type='xs:string'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
@@ -89,9 +204,9 @@ public sealed class XsltStructuralProposalApiTests
             var client = new MulseApiClient(http);
             var typedAnalysis = await client.AnalyzeXsltStructureAsync(new(Source, "draft/a", 5), Token);
             var typedParent = Assert.Single(typedAnalysis.Parents, item => item.Name == "Result");
-            var typedRequest = new XsltStructuralAppendRequestViewModel(Source, "draft/a", 5, typedAnalysis.AnalysisId, typedParent.Handle, "Added");
+            var typedRequest = new XsltStructuralAppendRequestViewModel(Source, "draft/a", 5, typedAnalysis.AnalysisId, typedParent.Handle, "Added", LiteralText: "literal & text");
             var typedProposal = await client.ProposeXsltAppendAsync(typedRequest, Token);
-            Assert.Single(XDocument.Parse(typedProposal.ProposedXslt).Descendants("Result").Single().Elements("Added"));
+            Assert.Equal("literal & text", XDocument.Parse(typedProposal.ProposedXslt).Descendants("Result").Single().Element("Added")!.Value);
             await Assert.ThrowsAsync<InvalidOperationException>(() => client.ProposeXsltAppendAsync(typedRequest with { Revision = 6 }, Token));
 
             using var otherResponse = await http.PostAsJsonAsync(analyzeUrl, new XsltStructuralAnalysisRequest(Source, "draft/a", 5), Token);
@@ -208,6 +323,25 @@ public sealed class XsltStructuralProposalApiTests
             var typedB = Assert.Single(typedReorderAnalysis.Parents, item => item.Name == "B");
             var typedReorder = await client.ProposeXsltReorderAsync(new(reorderSource, "draft/a", 14, typedReorderAnalysis.AnalysisId, typedB.Handle, typedA.Handle), Token);
             Assert.Equal(new[] { "B", "A" }, XDocument.Parse(typedReorder.ProposedXslt).Descendants("Result").Single().Elements().Select(item => item.Name.LocalName));
+
+            using var repeatAnalysisResponse = await http.PostAsJsonAsync(analyzeUrl,
+                new XsltStructuralAnalysisRequest(Source, "draft/a", 15, SourcePath: "/Input/Item", StaticRootRepeatOnly: true), Token);
+            Assert.Equal(HttpStatusCode.OK, repeatAnalysisResponse.StatusCode);
+            var repeatAnalysis = Assert.IsType<XsltStructuralAnalysisResponse>(await repeatAnalysisResponse.Content.ReadFromJsonAsync<XsltStructuralAnalysisResponse>(Token));
+            var repeatTarget = Assert.Single(repeatAnalysis.Parents, item => item.Path == "/Result/Item[2]");
+            var repeatRequest = new XsltStructuralRepeatRequest(Source, "draft/a", 15, repeatAnalysis.AnalysisId, repeatTarget.Handle, "/Input/Item");
+            const string repeatUrl = "/api/flow-designer/xslt/structure/repeat";
+            using var repeatResponse = await http.PostAsJsonAsync(repeatUrl, repeatRequest, Token);
+            Assert.Equal(HttpStatusCode.OK, repeatResponse.StatusCode);
+            Assert.True(repeatResponse.Headers.CacheControl?.NoStore);
+            var repeat = Assert.IsType<XsltStructuralAppendResponse>(await repeatResponse.Content.ReadFromJsonAsync<XsltStructuralAppendResponse>(Token));
+            Assert.Single(XDocument.Parse(repeat.ProposedXslt).Descendants(XName.Get("for-each", "http://www.w3.org/1999/XSL/Transform")));
+            foreach (var stale in new[] { repeatRequest with { SourcePath = "/Input/Other" }, repeatRequest with { Revision = 16 }, repeatRequest with { ElementHandle = "forged" } })
+            {
+                using var rejected = await http.PostAsJsonAsync(repeatUrl, stale, Token);
+                Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+                Assert.DoesNotContain("proposedXslt", await rejected.Content.ReadAsStringAsync(Token), StringComparison.OrdinalIgnoreCase);
+            }
         }
         finally { await app.StopAsync(Token); }
     }

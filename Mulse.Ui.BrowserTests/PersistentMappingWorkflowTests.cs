@@ -23,6 +23,120 @@ namespace Mulse.Ui.BrowserTests;
 public sealed class PersistentMappingWorkflowTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Designer_SampleStarterPersistsNestedConnectionAcrossRestart(bool repeat)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-starter-" + Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(directory, "workspace.db");
+        var keyVariable = "MULSE_BROWSER_TEST_KEY_" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(directory);
+        Environment.SetEnvironmentVariable(keyVariable, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        WebApplication? app = null;
+        IPlaywright? playwright = null;
+        IBrowser? browser = null;
+        try
+        {
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var settings = new Dictionary<string, string> { ["custom"] = "retain" };
+            var flow = new PipelineDefinition
+            {
+                Id = "browser-sample-starter", Enabled = false,
+                Fetches = [new() { Id = "source", Fetch = new() { Module = "file-system-fetch" } }],
+                Parses = [new() { Id = "parsed", FetchNodeIds = ["source"], Parse = new() { Module = "json-parse" } }],
+                Deliveries = [new() { Render = new() { Module = "xslt-render", Settings = settings }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+            };
+            await app.Services.GetRequiredService<IFlowDefinitionService>().CreateAsync(flow, token);
+            playwright = await Playwright.CreateAsync();
+            browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
+            await using (var context = await browser.NewContextAsync(new() { BaseURL = Address(app) }))
+            {
+                var page = await context.NewPageAsync();
+                await page.GotoAsync("/designer/browser-sample-starter");
+                await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+                var editor = page.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                var input = repeat ? "<Input><Item><Value>runtime</Value></Item><Item><Value>second</Value></Item></Input>" : "<Input><Value>runtime</Value></Input>";
+                await editor.GetByLabel("Protocol XML test input").FillAsync(input);
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Discover source fields from Test input", Exact = true }).ClickAsync();
+                await editor.GetByLabel("Protocol XML expected output").FillAsync(repeat ? "<Invoice><Customer code='sample-attribute'><Name>sample-only</Name></Customer><Customer code='other'><Name>other</Name></Customer><Total/></Invoice>" : "<Invoice><Customer><Name>sample-only</Name></Customer><Total/></Invoice>");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Review empty output structure from expected XML", Exact = true }).ClickAsync();
+                if (repeat) await Expect(editor.GetByText("No repeat is created", new() { Exact = false })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = repeat ? "Create single-output structure (no repeats)" : "Create XSLT map from reviewed structure", Exact = true }).ClickAsync();
+                await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                if (repeat)
+                {
+                    await editor.GetByLabel("XSLT connection to create").SelectOptionAsync("repeat");
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Select source /Input/Item", Exact = true })
+                        .DragToAsync(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Invoice/Customer", Exact = true }));
+                    await editor.GetByLabel("XSLT proposal comparison input").FillAsync(input);
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                    await editor.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                }
+                await editor.GetByRole(AriaRole.Button, new() { Name = repeat ? "Select source /Input/Item/Value" : "Select source /Input/Value", Exact = true })
+                    .DragToAsync(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Invoice/Customer/Name", Exact = true }));
+                await editor.GetByLabel("XSLT proposal comparison input").FillAsync(input);
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Proposed sample output" })).ToContainTextAsync("runtime");
+                await editor.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                if (repeat)
+                {
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Select source /Input/Item/Value", Exact = true })
+                        .DragToAsync(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Invoice/Customer/@code", Exact = true }));
+                    await editor.GetByLabel("XSLT proposal comparison input").FillAsync(input);
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                    await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Proposed sample output" })).ToContainTextAsync("code=\"runtime\"");
+                    await editor.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                }
+                Assert.False(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings.ContainsKey("xsltText"));
+                await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
+                await Expect(page.GetByText("Saved flow 'browser-sample-starter'", new() { Exact = false })).ToBeVisibleAsync();
+            }
+            await BrowserHarnessHost.StopAsync(app, token);
+            app = null;
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var saved = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings;
+            Assert.Equal("retain", saved["custom"]);
+            Assert.DoesNotContain("sample-only", saved["xsltText"], StringComparison.Ordinal);
+            var productionInput = repeat ? "<Input><Item><Value>production</Value></Item><Item><Value>another</Value></Item></Input>" : "<Input><Value>production</Value></Input>";
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString(productionInput), "application/xml", new Dictionary<string, string>())]);
+            var rendered = await new XsltRenderModule().RenderAsync(new("test", "starter", DateTimeOffset.UtcNow), batch, new() { Module = "xslt-render", Settings = saved }, token);
+            var result = XDocument.Parse(Assert.Single(rendered.Payloads).GetText());
+            Assert.Equal(repeat ? new[] { "production", "another" } : new[] { "production" }, result.Root!.Elements("Customer").Select(customer => customer.Element("Name")!.Value));
+            if (repeat) Assert.Equal(new[] { "production", "another" }, result.Root.Elements("Customer").Select(customer => customer.Attribute("code")!.Value));
+            Assert.Equal("", result.Root.Element("Total")!.Value);
+            await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
+            var reopenedPage = await reopened.NewPageAsync();
+            await reopenedPage.GotoAsync("/designer/browser-sample-starter");
+            await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+            if (repeat)
+            {
+                await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target /Invoice/Customer/@code", Exact = true }).ClickAsync();
+                await Expect(reopenedPage.Locator("[aria-label^='Canvas XSLT field']")).ToHaveValueAsync("Value");
+            }
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target /Invoice/Customer/Name", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.Locator("[aria-label^='Canvas XSLT field']")).ToHaveValueAsync(repeat ? "Value" : "/Input/Value");
+        }
+        finally
+        {
+            if (browser is not null) await browser.DisposeAsync();
+            playwright?.Dispose();
+            if (app is not null) await BrowserHarnessHost.StopAsync(app, token);
+            Environment.SetEnvironmentVariable(keyVariable, null);
+            foreach (var path in new[] { database, database + "-wal", database + "-shm", database + ".owner.lock" })
+                if (File.Exists(path)) File.Delete(path);
+            if (Directory.Exists(directory)) Directory.Delete(directory);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, false, false, false, false, false)]
     [InlineData(true, false, false, false, false, false, false)]
     [InlineData(true, true, false, false, false, false, false)]
@@ -47,7 +161,13 @@ public sealed class PersistentMappingWorkflowTests
     [InlineData(true, true, false, false, false, true, true, true, true, false, true)]
     [InlineData(false, true, true, false, false, true, true, true, true, false, true)]
     [InlineData(false, true, false, true, true, true, true, true, true, false, true)]
-    public async Task Designer_ReviewedConnectionPersistsAcrossHostRestart(bool native, bool pipeline, bool dispatch, bool odx, bool odxSend, bool drag, bool schemaDrag, bool sampleDrag = false, bool repeat = false, bool conditional = false, bool repeatScalar = false)
+    [InlineData(true, true, false, false, false, true, true, true, true, false, false, true)]
+    [InlineData(false, true, true, false, false, true, true, true, true, false, false, true)]
+    [InlineData(false, true, false, true, true, true, true, true, true, false, false, true)]
+    [InlineData(true, true, false, false, false, true, true, true, true, false, false, true, true)]
+    [InlineData(false, true, true, false, false, true, true, true, true, false, false, true, true)]
+    [InlineData(false, true, false, true, true, true, true, true, true, false, false, true, true)]
+    public async Task Designer_ReviewedConnectionPersistsAcrossHostRestart(bool native, bool pipeline, bool dispatch, bool odx, bool odxSend, bool drag, bool schemaDrag, bool sampleDrag = false, bool repeat = false, bool conditional = false, bool repeatScalar = false, bool attribute = false, bool removeAttribute = false)
     {
         var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-persistence-" + Guid.NewGuid().ToString("N"));
         var database = Path.Combine(directory, "workspace.db");
@@ -63,12 +183,12 @@ public sealed class PersistentMappingWorkflowTests
             var original = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result>"
                 + (repeat ? "<xsl:for-each select='/Input/Item'>" : "")
                 + (conditional ? "<xsl:choose><xsl:when test=\"@active = 'yes'\">" : "")
-                + (repeat ? "<Row>" : "")
+                + (repeat ? (attribute ? "<Row code=''>" : "<Row>") : "")
                 + (drag && !schemaDrag ? "<Existing><xsl:value-of select='/Input/Value'/></Existing>" : "") + (repeatScalar ? "" : "<Value/>")
                 + (repeat ? "</Row>" : "")
                 + (conditional ? "</xsl:when><xsl:otherwise><Skipped/></xsl:otherwise></xsl:choose>" : "")
                 + (repeat ? "</xsl:for-each>" : "") + "</Result></xsl:template></xsl:stylesheet>";
-            var targetPath = repeatScalar ? "/Result/Row" : repeat ? "/Result/Row/Value" : "/Result/Value";
+            var targetPath = attribute ? "/Result/Row/@code" : repeatScalar ? "/Result/Row" : repeat ? "/Result/Row/Value" : "/Result/Value";
             var sourcePath = repeatScalar ? "/Input/Item" : repeat ? "/Input/Item/Value" : "/Input/Value";
             var xpath = repeatScalar ? "." : repeat ? "Value" : "/Input/Value";
             var input = repeatScalar ? "<Input><Item>persisted</Item><Item>second</Item></Input>" : repeat ? "<Input><Item active='yes'><Value>persisted</Value></Item><Item active='no'><Value>second</Value></Item></Input>" : "<Input><Value>persisted</Value></Input>";
@@ -144,6 +264,20 @@ public sealed class PersistentMappingWorkflowTests
                 await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
                 await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
                 Assert.Equal(original, MapSettings(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id), native, pipeline, dispatch, odx, odxSend)["xsltText"]);
+                if (removeAttribute)
+                {
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).Last.ClickAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Select target " + targetPath, Exact = true }).ClickAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Review removing this attribute", Exact = true }).ClickAsync();
+                    await page.GetByLabel("XSLT proposal comparison input").FillAsync(input);
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                    var proposed = XDocument.Parse((await page.GetByRole(AriaRole.Region, new() { Name = "Proposed sample output" }).TextContentAsync())!);
+                    var proposedRows = proposed.Root!.Elements("Row").ToArray();
+                    Assert.Equal(2, proposedRows.Length);
+                    Assert.All(proposedRows, row => Assert.Null(row.Attribute("code")));
+                    await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                }
                 await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
                 await Expect(page.GetByText("Saved flow 'browser-persistent-map'", new() { Exact = false })).ToBeVisibleAsync();
             }
@@ -206,7 +340,8 @@ public sealed class PersistentMappingWorkflowTests
                 }
             }
             Assert.Equal("retain", settings["custom"]);
-            Assert.Contains(xpath, settings["xsltText"]);
+            if (removeAttribute) Assert.DoesNotContain("xsl:attribute", settings["xsltText"], StringComparison.Ordinal);
+            else Assert.Contains(xpath, settings["xsltText"]);
             var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString(input), "application/xml", new Dictionary<string, string>())]);
             var result = await new XsltRenderModule().RenderAsync(new("test", "persistent-browser", DateTimeOffset.UtcNow), batch,
                 new() { Module = "xslt-render", Settings = settings }, TestContext.Current.CancellationToken);
@@ -216,6 +351,13 @@ public sealed class PersistentMappingWorkflowTests
                 Assert.Equal(new[] { "Row", "Skipped" }, resultRoot.Elements().Select(element => element.Name.LocalName));
                 Assert.Equal("persisted", resultRoot.Element("Row")!.Element("Value")!.Value);
             }
+            else if (removeAttribute)
+            {
+                var rows = resultRoot.Elements("Row").ToArray();
+                Assert.Equal(2, rows.Length);
+                Assert.All(rows, row => Assert.Null(row.Attribute("code")));
+            }
+            else if (attribute) Assert.Equal(new[] { "persisted", "second" }, resultRoot.Elements("Row").Select(row => (string?)row.Attribute("code")));
             else if (repeatScalar) Assert.Equal(new[] { "persisted", "second" }, resultRoot.Elements("Row").Select(row => row.Value));
             else if (repeat) Assert.Equal(new[] { "persisted", "second" }, resultRoot.Elements("Row").Select(row => row.Element("Value")!.Value));
             else Assert.Equal("persisted", resultRoot.Element("Value")!.Value);
@@ -226,14 +368,308 @@ public sealed class PersistentMappingWorkflowTests
             await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
             if (dispatch || odx && !odxSend) await reopenedPage.GetByRole(AriaRole.Button, new() { Name = $"Edit map for choice {choiceName}", Exact = true }).ClickAsync();
             await Expect(reopenedPage.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
-            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target " + targetPath, Exact = true }).ClickAsync();
-            await Expect(reopenedPage.Locator("[aria-label^='Canvas XSLT field']")).ToHaveValueAsync(xpath);
+            if (removeAttribute)
+                await Expect(reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target " + targetPath, Exact = true })).ToHaveCountAsync(0);
+            else
+            {
+                await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target " + targetPath, Exact = true }).ClickAsync();
+                await Expect(reopenedPage.Locator("[aria-label^='Canvas XSLT field']")).ToHaveValueAsync(xpath);
+            }
         }
         finally
         {
             if (browser is not null) await browser.DisposeAsync();
             playwright?.Dispose();
             if (app is not null) await BrowserHarnessHost.StopAsync(app, TestContext.Current.CancellationToken);
+            Environment.SetEnvironmentVariable(keyVariable, null);
+            foreach (var path in new[] { database, database + "-wal", database + "-shm", database + ".owner.lock" })
+                if (File.Exists(path)) File.Delete(path);
+            if (Directory.Exists(directory)) Directory.Delete(directory);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Designer_XsltLiteralAndTransformPersistAcrossRestart(bool dispatch, bool narrow)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-xslt-values-" + Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(directory, "workspace.db");
+        var keyVariable = "MULSE_BROWSER_TEST_KEY_" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(directory);
+        Environment.SetEnvironmentVariable(keyVariable, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        WebApplication? app = null;
+        IPlaywright? playwright = null;
+        IBrowser? browser = null;
+        try
+        {
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            const string original = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Value><xsl:value-of select='/Input/Value'/></Value></Result></xsl:template></xsl:stylesheet>";
+            var map = new Dictionary<string, string> { ["xsltText"] = original, ["custom"] = "retain" };
+            var stages = JsonSerializer.Serialize(new[] { new { module = "xslt-render", settings = map }, new { module = "json-render", settings = new Dictionary<string, string> { ["sibling"] = "keep" } } });
+            var choices = JsonSerializer.Serialize(new[] { new { value = "North", module = "render-pipeline", settings = new Dictionary<string, string> { ["stagesJson"] = stages } } });
+            var flow = new PipelineDefinition
+            {
+                Id = "browser-xslt-values", Enabled = false,
+                Fetches = [new() { Id = "source", Fetch = new() { Module = "file-system-fetch" } }],
+                Parses = [new() { Id = "parsed", FetchNodeIds = ["source"], Parse = new() { Module = "json-parse" } }],
+                Deliveries = [new() { Render = new() { Module = dispatch ? "render-dispatch" : "xslt-render", Settings = dispatch ? new() { ["casesJson"] = choices, ["metadataKey"] = "route", ["batchMode"] = "PerSelection" } : map }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+            };
+            await app.Services.GetRequiredService<IFlowDefinitionService>().CreateAsync(flow, token);
+            playwright = await Playwright.CreateAsync();
+            browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
+            await using (var context = await browser.NewContextAsync(new() { BaseURL = Address(app) }))
+            {
+                var page = await context.NewPageAsync();
+                if (narrow) await page.SetViewportSizeAsync(390, 900);
+                await page.GotoAsync("/designer/browser-xslt-values");
+                await Expect(page.GetByRole(AriaRole.Textbox, new() { Name = "Flow ID", Exact = true })).ToHaveValueAsync(flow.Id);
+                await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+                if (dispatch) await page.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice North", Exact = true }).ClickAsync();
+                var editor = (dispatch ? page.GetByRole(AriaRole.Group, new() { Name = "Stage 1", Exact = true }) : page.Locator("body"))
+                    .GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
+                ILocator Button(string name) => editor.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+                await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                await Button("Select target /Result/Value").ClickAsync();
+                await editor.Locator("[aria-label^='String transform for XSLT field']").SelectOptionAsync("upper-ascii");
+                await Button("Review string transform").ClickAsync();
+                async Task ReviewAsync(string expected)
+                {
+                    await editor.GetByLabel("XSLT proposal comparison input").FillAsync("<Input><Value>aBc é</Value></Input>");
+                    await Button("Compare original and proposed output").ClickAsync();
+                    await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Proposed sample output" })).ToContainTextAsync(expected);
+                    await editor.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await Button("Apply proposed XSLT to this map").ClickAsync();
+                    await Expect(editor.GetByRole(AriaRole.Status).Filter(new() { HasText = "Applied to this editor draft only" })).ToBeVisibleAsync();
+                    await Button("Design").Last.ClickAsync();
+                    await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                }
+                await ReviewAsync("ABC é");
+                await Button("Select target /Result").ClickAsync();
+                await Button("Add child output to selected target").ClickAsync();
+                await editor.GetByLabel("XSLT new element name").FillAsync("Note");
+                await editor.GetByLabel("XSLT new element literal text").FillAsync("Fixed & ready");
+                var drafts = page.Locator("details.mapping-drafts");
+                Assert.False(await drafts.EvaluateAsync<bool>("element => element.open"));
+                await drafts.Locator("summary").ClickAsync();
+                await Expect(drafts.GetByLabel("Unapplied New XSLT output literal text")).ToHaveValueAsync("Fixed & ready");
+                await drafts.Locator("summary").ClickAsync();
+                await Button("Propose element with literal text").ClickAsync();
+                await ReviewAsync("Fixed &amp; ready");
+                Assert.Equal(original, MapSettings(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id), false, dispatch, dispatch, false, false)["xsltText"]);
+                await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
+                await Expect(page.GetByText("Saved flow 'browser-xslt-values'", new() { Exact = false })).ToBeVisibleAsync();
+            }
+            await BrowserHarnessHost.StopAsync(app, token);
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var saved = MapSettings(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id), false, dispatch, dispatch, false, false);
+            Assert.Equal("retain", saved["custom"]);
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Value>aBc é</Value></Input>"), "application/xml", new Dictionary<string, string>())]);
+            var output = await new XsltRenderModule().RenderAsync(new("test", "values", DateTimeOffset.UtcNow), batch, new() { Module = "xslt-render", Settings = saved }, token);
+            var root = XDocument.Parse(Assert.Single(output.Payloads).GetText()).Root!;
+            Assert.Equal("ABC é", root.Element("Value")!.Value);
+            Assert.Equal("Fixed & ready", root.Element("Note")!.Value);
+            await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
+            var reopenedPage = await reopened.NewPageAsync();
+            await reopenedPage.GotoAsync("/designer/browser-xslt-values");
+            await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+            if (dispatch) await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice North", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Value", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.Locator("[aria-label^='String transform for XSLT field']")).ToHaveValueAsync("upper-ascii");
+        }
+        finally
+        {
+            if (browser is not null) await browser.DisposeAsync();
+            playwright?.Dispose();
+            if (app is not null) await BrowserHarnessHost.StopAsync(app, token);
+            Environment.SetEnvironmentVariable(keyVariable, null);
+            foreach (var path in new[] { database, database + "-wal", database + "-shm", database + ".owner.lock" })
+                if (File.Exists(path)) File.Delete(path);
+            if (Directory.Exists(directory)) Directory.Delete(directory);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "standalone", false, false)]
+    [InlineData(true, "standalone", false, false)]
+    [InlineData(false, "native-pipeline", false, false)]
+    [InlineData(false, "dispatch-pipeline", false, false)]
+    [InlineData(false, "standalone", true, false)]
+    [InlineData(true, "standalone", true, false)]
+    [InlineData(false, "native-pipeline", true, false)]
+    [InlineData(false, "dispatch-pipeline", true, false)]
+    [InlineData(true, "standalone", false, true)]
+    [InlineData(true, "standalone", true, true)]
+    [InlineData(true, "native-pipeline", true, true)]
+    [InlineData(true, "dispatch-pipeline", true, true)]
+    public async Task Designer_XsltRepeatDragAndKeyboardPersistAcrossRestart(bool namespaced, string owner, bool nestedInput, bool newNamespace)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-xslt-repeat-" + Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(directory, "workspace.db");
+        var keyVariable = "MULSE_BROWSER_TEST_KEY_" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(directory);
+        Environment.SetEnvironmentVariable(keyVariable, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        WebApplication? app = null;
+        IPlaywright? playwright = null;
+        IBrowser? browser = null;
+        var original = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'" + (newNamespace ? "" : " xmlns:i='urn:input' exclude-result-prefixes='i'") + "><xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><Result><Before/><Row><Group><Value/></Group></Row><After/></Result></xsl:template></xsl:stylesheet>";
+        var sample = nestedInput ? (namespaced ? "<Input xmlns='urn:input'><Group><Item><Value>first</Value></Item><Item><Value>second</Value></Item></Group><Group><Item><Value>third</Value></Item></Group></Input>"
+                : "<Input><Group><Item><Value>first</Value></Item><Item><Value>second</Value></Item></Group><Group><Item><Value>third</Value></Item></Group></Input>")
+            : namespaced ? "<Input xmlns='urn:input'><Item><Value>first</Value></Item><Item><Value>second</Value></Item></Input>"
+            : "<Input><Item><Value>first</Value></Item><Item><Value>second</Value></Item></Input>";
+        var itemPath = namespaced ? (nestedInput ? "/{urn:input}Input/{urn:input}Group" : "/{urn:input}Input/{urn:input}Item")
+            : nestedInput ? "/Input/Group" : "/Input/Item";
+        var nestedItemPath = itemPath + (namespaced ? "/{urn:input}Item" : "/Item");
+        var valuePath = (nestedInput ? nestedItemPath : itemPath) + (namespaced ? "/{urn:input}Value" : "/Value");
+        try
+        {
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var native = owner == "native-pipeline";
+            var dispatch = owner == "dispatch-pipeline";
+            var pipeline = native || dispatch;
+            var map = new Dictionary<string, string> { ["xsltText"] = original, ["custom"] = "preserve" };
+            var stages = JsonSerializer.Serialize(new[] { new { module = "xslt-render", settings = map }, new { module = "json-render", settings = new Dictionary<string, string> { ["sibling"] = "keep" } } });
+            var pipelineSettings = new Dictionary<string, string> { ["stagesJson"] = stages, ["pipeline-setting"] = "keep" };
+            var choices = JsonSerializer.Serialize(new[] { new { value = "North", module = "render-pipeline", settings = pipelineSettings }, new { value = "South", module = "json-render", settings = new Dictionary<string, string> { ["choice-sibling"] = "keep" } } });
+            var nativeFlow = new NativeFlowEditorModel { Durable = true, Nodes = [new() { Id = "selected-map", Kind = "Render", Module = "render-pipeline", InputMessages = ["input"], MessageName = "result", Settings = pipelineSettings }, new() { Id = "sibling", Kind = "Render", Module = "json-render", Settings = new() { ["opaque"] = "keep" } }] };
+            var flow = new PipelineDefinition
+            {
+                Id = "browser-xslt-repeat", Enabled = false,
+                Fetches = [new() { Id = "source", Fetch = new() { Module = "file-system-fetch" } }],
+                Parses = [new() { Id = "parsed", FetchNodeIds = ["source"], Parse = new() { Module = "json-parse" } }],
+                Augments = native ? [new() { Module = "native-control-flow-augment", Settings = new() { ["flowJson"] = JsonSerializer.Serialize(nativeFlow, JsonSerializerOptions.Web), ["owner-setting"] = "keep" } }] : [],
+                Deliveries = [new() { Render = new() { Module = native ? "json-render" : dispatch ? "render-dispatch" : "xslt-render", Settings = native ? [] : dispatch ? new() { ["casesJson"] = choices, ["metadataKey"] = "route", ["batchMode"] = "PerSelection" } : map }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+            };
+            await app.Services.GetRequiredService<IFlowDefinitionService>().CreateAsync(flow, token);
+            playwright = await Playwright.CreateAsync();
+            browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
+            await using (var context = await browser.NewContextAsync(new() { BaseURL = Address(app) }))
+            {
+                var page = await context.NewPageAsync();
+                await page.GotoAsync("/designer/browser-xslt-repeat");
+                await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+                if (dispatch) await page.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice North", Exact = true }).ClickAsync();
+                var stageView = pipeline ? page.GetByRole(AriaRole.Group, new() { Name = "Stage 1", Exact = true }) : page.Locator("body");
+                var editor = stageView.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
+                await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                await editor.GetByText("Prime XSLT mapping with source and target XSDs").ClickAsync();
+                await editor.GetByLabel("XSLT source sample for tree hints").FillAsync(sample);
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Inspect source XML sample", Exact = true }).ClickAsync();
+                await Expect(editor.GetByText("Synthetic sample paths are available", new() { Exact = false })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                var canvas = page.GetByLabel("Graphical mapping view");
+                await canvas.GetByLabel("XSLT connection to create").SelectOptionAsync("repeat");
+                if (nestedInput) await Expect(canvas.GetByRole(AriaRole.Button, new() { Name = "Select source " + nestedItemPath, Exact = true })).ToBeVisibleAsync();
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Select source " + itemPath, Exact = true })
+                    .DragToAsync(canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row", Exact = true }));
+                await Expect(page.GetByText("Proposed repeating", new() { Exact = false })).ToBeVisibleAsync();
+                Assert.Equal(original, MapSettings(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id), native, pipeline, dispatch, false, false)["xsltText"]);
+                await page.GetByLabel("XSLT proposal comparison input").FillAsync(sample);
+                await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).Last.ClickAsync();
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Undo last visual XSLT apply", Exact = true }).ClickAsync();
+                await Expect(canvas.GetByText("Restored the original stylesheet in this draft", new() { Exact = false })).ToBeVisibleAsync();
+                await canvas.GetByLabel("XSLT connection to create").SelectOptionAsync("repeat");
+                var source = canvas.GetByRole(AriaRole.Button, new() { Name = "Select source " + itemPath, Exact = true });
+                var target = canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row", Exact = true });
+                await source.FocusAsync(); await page.Keyboard.PressAsync("Enter");
+                await Expect(source).ToHaveAttributeAsync("aria-pressed", "true");
+                await target.FocusAsync(); await page.Keyboard.PressAsync("Enter");
+                await Expect(target).ToHaveAttributeAsync("aria-pressed", "true");
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Review selected repeat", Exact = true }).ClickAsync();
+                await page.GetByLabel("XSLT proposal comparison input").FillAsync(sample);
+                await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).Last.ClickAsync();
+                await Expect(canvas.GetByText("Applied to this editor draft only", new() { Exact = false })).ToBeVisibleAsync();
+                if (nestedInput)
+                {
+                    await canvas.GetByLabel("XSLT connection to create").SelectOptionAsync("repeat");
+                    await canvas.GetByRole(AriaRole.Button, new() { Name = "Select source " + nestedItemPath, Exact = true })
+                        .DragToAsync(canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row/Group", Exact = true }));
+                    await Expect(page.GetByText("Proposed repeating", new() { Exact = false })).ToBeVisibleAsync();
+                    await page.GetByLabel("XSLT proposal comparison input").FillAsync(sample);
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                    await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).Last.ClickAsync();
+                    await Expect(canvas.GetByText("Applied to this editor draft only", new() { Exact = false })).ToBeVisibleAsync();
+                }
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Select source " + valuePath, Exact = true })
+                    .DragToAsync(canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row/Group/Value", Exact = true }));
+                await page.GetByLabel("XSLT proposal comparison input").FillAsync(sample);
+                await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Proposed sample output" })).ToContainTextAsync("second");
+                await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                if (nestedInput)
+                {
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).Last.ClickAsync();
+                    await canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row/Group", Exact = true }).ClickAsync();
+                    await canvas.GetByRole(AriaRole.Button, new() { Name = "Add child output to selected target", Exact = true }).ClickAsync();
+                    await Expect(editor.GetByLabel("XSLT new element name")).ToBeVisibleAsync();
+                    await editor.GetByLabel("XSLT new element name").FillAsync("Extra");
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Propose empty element", Exact = true }).ClickAsync();
+                    await page.GetByLabel("XSLT proposal comparison input").FillAsync(sample);
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Compare original and proposed output", Exact = true }).ClickAsync();
+                    await page.GetByLabel("I reviewed the source changes and synthetic output, including any behavior differences.").CheckAsync();
+                    await page.GetByRole(AriaRole.Button, new() { Name = "Apply proposed XSLT to this map", Exact = true }).ClickAsync();
+                }
+                await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
+                await Expect(page.GetByText("Saved flow 'browser-xslt-repeat'", new() { Exact = false })).ToBeVisibleAsync();
+            }
+            await BrowserHarnessHost.StopAsync(app, token);
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var reopenedFlow = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id);
+            var settings = MapSettings(reopenedFlow, native, pipeline, dispatch, false, false);
+            Assert.Equal("preserve", settings["custom"]);
+            if (native)
+            {
+                Assert.Equal("keep", reopenedFlow.Augments[0].Settings["owner-setting"]);
+                var reopenedNative = JsonSerializer.Deserialize<NativeFlowEditorModel>(reopenedFlow.Augments[0].Settings["flowJson"], JsonSerializerOptions.Web)!;
+                Assert.Equal("keep", reopenedNative.Nodes[1].Settings["opaque"]);
+                Assert.Equal("keep", RenderPipelineDefinition.Read(reopenedNative.Nodes[0].Settings["stagesJson"])[1].Settings["sibling"]);
+            }
+            if (dispatch)
+            {
+                var reopenedChoices = RenderDispatchDefinition.Read(reopenedFlow.Deliveries[0].Render.Settings["casesJson"]);
+                Assert.Equal("keep", reopenedChoices[1].Settings["choice-sibling"]);
+                Assert.Equal("keep", RenderPipelineDefinition.Read(reopenedChoices[0].Settings["stagesJson"])[1].Settings["sibling"]);
+            }
+            var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString(sample), "application/xml", new Dictionary<string, string>())]);
+            var output = await new XsltRenderModule().RenderAsync(new("test", "xslt-repeat", DateTimeOffset.UtcNow), batch, new() { Module = "xslt-render", Settings = settings }, token);
+            var outputText = Assert.Single(output.Payloads).GetText();
+            if (newNamespace) Assert.DoesNotContain("urn:input", outputText, StringComparison.Ordinal);
+            var result = XDocument.Parse(outputText).Root!;
+            Assert.Equal(new[] { "Before", "Row", "Row", "After" }, result.Elements().Select(element => element.Name.LocalName));
+            var rows = result.Elements("Row").ToArray();
+            if (nestedInput)
+            {
+                Assert.Equal(new[] { "first", "second" }, rows[0].Elements("Group").Select(element => element.Element("Value")!.Value));
+                Assert.Equal(new[] { "third" }, rows[1].Elements("Group").Select(element => element.Element("Value")!.Value));
+                Assert.All(rows.SelectMany(row => row.Elements("Group")), group => Assert.NotNull(group.Element("Extra")));
+            }
+            else Assert.Equal(new[] { "first", "second" }, rows.Select(element => element.Element("Group")!.Element("Value")!.Value));
+            await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
+            var reopenedPage = await reopened.NewPageAsync();
+            await reopenedPage.GotoAsync("/designer/browser-xslt-repeat");
+            await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+            if (dispatch) await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice North", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select target /Result/Row", Exact = true })).ToBeVisibleAsync();
+        }
+        finally
+        {
+            if (browser is not null) await browser.DisposeAsync();
+            playwright?.Dispose();
+            if (app is not null) await BrowserHarnessHost.StopAsync(app, token);
             Environment.SetEnvironmentVariable(keyVariable, null);
             foreach (var path in new[] { database, database + "-wal", database + "-shm", database + ".owner.lock" })
                 if (File.Exists(path)) File.Delete(path);
@@ -442,6 +878,17 @@ public sealed class PersistentMappingWorkflowTests
                 var stageView = pipeline ? ownerView.GetByRole(AriaRole.Group, new() { Name = "Stage 1", Exact = true }) : ownerView;
                 var editor = stageView.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor", Exact = true });
                 await Expect(editor.GetByText("Visual subset: FullySupported")).ToBeVisibleAsync();
+                var schemaChoice = !native && !pipeline && !dispatch && !odx && !nested;
+                if (schemaChoice)
+                {
+                    const string schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='Result'><xs:complexType><xs:sequence><xs:element name='First' type='xs:string'/><xs:element name='Second' type='xs:string'/><xs:element name='Extra' type='xs:string' minOccurs='0'/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                    await editor.GetByText("Prime XSLT mapping with source and target XSDs", new() { Exact = false }).ClickAsync();
+                    await editor.GetByLabel("XSLT target XSD").FillAsync(schema);
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Inspect target XSD", Exact = true }).ClickAsync();
+                    await Expect(editor.GetByText("Target structure from supplied XSD", new() { Exact = false })).ToBeVisibleAsync();
+                    await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                }
                 await editor.GetByText("Structural XSLT edits", new() { Exact = true }).ClickAsync();
                 ILocator Button(string name) => editor.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
                 async Task ReviewAndApplyAsync()
@@ -458,11 +905,27 @@ public sealed class PersistentMappingWorkflowTests
                     if (await structuralEdits.Locator("..").GetAttributeAsync("open") is null)
                         await structuralEdits.ClickAsync();
                 }
-                await Button("Find insertion parents").ClickAsync();
-                await editor.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Label = $"Line 1: {parentPath}" });
-                await editor.GetByLabel("XSLT new element name").FillAsync("Extra");
+                if (schemaChoice)
+                {
+                    await Button("Select target " + parentPath).ClickAsync();
+                    await Button("Add child output to selected target").ClickAsync();
+                    await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Add child output" })).ToBeVisibleAsync();
+                    await editor.GetByLabel("XSLT target XSD child name").SelectOptionAsync("Extra");
+                }
+                else
+                {
+                    await Button("Find insertion parents").ClickAsync();
+                    await editor.GetByLabel("Insertion parent").SelectOptionAsync(new SelectOptionValue { Label = $"Line 1: {parentPath}" });
+                    await editor.GetByLabel("XSLT new element name").FillAsync("Extra");
+                }
                 await Button("Propose empty element").ClickAsync();
                 await ReviewAndApplyAsync();
+                if (schemaChoice)
+                {
+                    await Button("Protocol").ClickAsync();
+                    await editor.GetByLabel("XSLT target XSD").FillAsync("");
+                    await Button("Design").Last.ClickAsync();
+                }
                 await Button("Find reorderable elements").ClickAsync();
                 await editor.GetByLabel("XSLT reorder target").SelectOptionAsync(new SelectOptionValue { Label = $"Line 1: {parentPath}/Extra" });
                 await Button("Move selected output element earlier").ClickAsync();
@@ -942,7 +1405,13 @@ public sealed class PersistentMappingWorkflowTests
                 if (parsed)
                 {
                     var editor = page.GetByRole(AriaRole.Region, new() { Name = "Parsed-data mapping editor" });
+                    var manualPaths = editor.GetByText("Add paths manually", new() { Exact = true });
+                    await Expect(editor.GetByLabel("New target path")).ToBeHiddenAsync();
+                    await manualPaths.PressAsync("Enter");
                     await editor.GetByLabel("New target path").FillAsync("/invoice");
+                    await manualPaths.PressAsync("Enter");
+                    await manualPaths.PressAsync("Enter");
+                    await Expect(editor.GetByLabel("New target path")).ToHaveValueAsync("/invoice");
                     await editor.GetByRole(AriaRole.Button, new() { Name = "Add target path", Exact = true }).ClickAsync();
                     var finder = editor.GetByLabel("Find paths and connections", new() { Exact = true });
                     var sourceSearch = finder.GetByLabel("Find source paths", new() { Exact = true });
@@ -1254,14 +1723,19 @@ public sealed class PersistentMappingWorkflowTests
         var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-array-drag-" + Guid.NewGuid().ToString("N"));
         var database = Path.Combine(directory, "workspace.db");
         var keyVariable = "MULSE_BROWSER_TEST_KEY_" + Guid.NewGuid().ToString("N");
+        var environmentName = "MULSE_BROWSER_MAP_" + Guid.NewGuid().ToString("N");
+        const string environmentValue = "env \"value\" \\ path {{config:do-not-expand}}";
         Directory.CreateDirectory(directory);
         Environment.SetEnvironmentVariable(keyVariable, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        Environment.SetEnvironmentVariable(environmentName, environmentValue);
         WebApplication? app = null;
         IPlaywright? playwright = null;
         IBrowser? browser = null;
         try
         {
-            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0", "--Mulse:Mapping:AllowedEnvironmentVariables:0", environmentName], "Development", token, database, keyVariable);
+            const string storedValue = "literal \"quoted\" \\ path\n{{config:never-expand}}";
+            await app.Services.GetRequiredService<Service.Execution.IRuntimeConfigurationStore>().SetConfigValueAsync("browser-stored-value", storedValue, token);
             var original = JsonSerializer.Serialize(new ParsedDataMap(), ParsedDataMapping.JsonOptions);
             var flow = new PipelineDefinition
             {
@@ -1282,9 +1756,13 @@ public sealed class PersistentMappingWorkflowTests
                 var editor = page.GetByRole(AriaRole.Region, new() { Name = "Parsed-data mapping editor" });
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await editor.GetByText("Discover from target sample", new() { Exact = true }).ClickAsync();
-                await editor.GetByLabel("Target structured sample").FillAsync("{\"lines\":[{\"code\":\"example\"}]}");
+                await editor.GetByLabel("Target structured sample").FillAsync("{\"old\":0}");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Discover output fields", Exact = true }).ClickAsync();
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Add discovered target paths to this scope", Exact = true })).ToBeEnabledAsync();
+                await editor.GetByLabel("Protocol expected output").FillAsync("[{\"lines\":[{\"code\":\"example\",\"blank\":\"\",\"optional\":null,\"runId\":\"example\",\"stored\":\"example\",\"env\":\"example\"}]}]");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Discover output fields from expected output", Exact = true }).ClickAsync();
+                await Expect(editor.GetByText("Discovered root output fields from the expected output", new() { Exact = false })).ToBeVisibleAsync();
+                await Expect(editor.GetByLabel("Target structured sample")).ToHaveValueAsync("{\"old\":0}");
                 await editor.GetByLabel("Protocol parsed sample input").FillAsync("{\"orders\":[{\"id\":\"A\"},{\"id\":\"B\"}]}");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Discover input fields", Exact = true }).ClickAsync();
                 await Expect(editor.GetByText("transient paths across", new() { Exact = false })).ToBeVisibleAsync();
@@ -1292,14 +1770,31 @@ public sealed class PersistentMappingWorkflowTests
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Add discovered source paths to root", Exact = true }).ClickAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
                 await Expect(editor.GetByLabel("Mapping sample data")).ToHaveValueAsync("{\"orders\":[{\"id\":\"A\"},{\"id\":\"B\"}]}");
+                await Expect(editor.GetByLabel("Parsed-data expected output")).ToHaveValueAsync("[{\"lines\":[{\"code\":\"example\",\"blank\":\"\",\"optional\":null,\"runId\":\"example\",\"stored\":\"example\",\"env\":\"example\"}]}]");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Discover output fields from expected output", Exact = true }).ClickAsync();
+                await Expect(editor.GetByText("Discovered root output fields from the expected output", new() { Exact = false })).ToBeVisibleAsync();
+                await editor.GetByLabel("Parsed-data expected output").FillAsync("");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /lines", Exact = true })).ToBeVisibleAsync();
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Select source /orders", Exact = true }).ClickAsync();
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /lines", Exact = true }).ClickAsync();
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Add repeat", Exact = true }).ClickAsync();
+                await editor.GetByLabel("Connection to create").SelectOptionAsync("Array");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select source /orders", Exact = true })
+                    .DragToAsync(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /lines", Exact = true }));
+                await Expect(editor.GetByLabel("Connection to create")).ToHaveValueAsync("Field");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /lines", Exact = true })).ToHaveCountAsync(0);
+                await editor.GetByLabel("Connection to create").SelectOptionAsync("Array");
+                var repeatSource = editor.GetByRole(AriaRole.Button, new() { Name = "Select source /orders", Exact = true });
+                await repeatSource.PressAsync("Enter");
+                await Expect(repeatSource).ToHaveAttributeAsync("aria-pressed", "true");
+                var repeatTarget = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /lines", Exact = true });
+                await repeatTarget.PressAsync("Enter");
+                await Expect(repeatTarget).ToHaveAttributeAsync("aria-pressed", "true");
+                var connectRepeat = editor.GetByRole(AriaRole.Button, new() { Name = "Connect selected fields", Exact = true });
+                await Expect(connectRepeat).ToBeEnabledAsync();
+                await connectRepeat.PressAsync("Enter");
+                await Expect(editor.GetByLabel("Connection to create")).ToHaveValueAsync("Field");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Open selected child scope", Exact = true }).ClickAsync();
-                await editor.GetByLabel("New target path").FillAsync("/code");
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Add target path", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /code", Exact = true })).ToBeVisibleAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Select source /id", Exact = true })
                     .DragToAsync(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /code", Exact = true }));
                 var connection = editor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /code", Exact = true });
@@ -1324,25 +1819,150 @@ public sealed class PersistentMappingWorkflowTests
                 await connect.FocusAsync();
                 await page.Keyboard.PressAsync("Enter");
                 await Expect(connection).ToBeVisibleAsync();
+                await connection.PressAsync("Enter");
+                var transforms = editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data connection transforms" });
+                await transforms.GetByLabel("Choose parsed-data transform").SelectOptionAsync("lowercase-transform");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Add selected parsed-data transform", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToContainTextAsync("Lower case");
+                await transforms.GetByLabel("Choose parsed-data transform").SelectOptionAsync("trim-transform");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Add selected parsed-data transform", Exact = true }).ClickAsync();
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Move transform 2 up", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem).First).ToContainTextAsync("Trim");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Review removing transform 1", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Cancel change", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(2);
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Review removing transform 1", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(1);
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToContainTextAsync("Lower case");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+                await connection.ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(2);
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Redo map edit", Exact = true }).ClickAsync();
+                await connection.ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(1);
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToContainTextAsync("Lower case");
+                await transforms.GetByLabel("Parsed-data literal transform text").FillAsync("ID-");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Add prefix", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(2);
+                await transforms.GetByLabel("Parsed-data literal transform text").FillAsync("!");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Add suffix", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByRole(AriaRole.Listitem)).ToHaveCountAsync(3);
+                var canvas = editor.GetByRole(AriaRole.Region, new() { Name = "Graphical tree mapping" });
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /blank", Exact = true }).PressAsync("Enter");
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Add constant", Exact = true }).PressAsync("Enter");
+                var constant = editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data constant" });
+                await Expect(constant).ToContainTextAsync("/blank");
+                await constant.GetByLabel("Mapping constant type").SelectOptionAsync("Number");
+                await constant.GetByLabel("Mapping constant", new() { Exact = true }).FillAsync("not-a-number");
+                await connection.ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /blank", Exact = true }).ClickAsync();
+                await Expect(constant.GetByLabel("Mapping constant", new() { Exact = true })).ToHaveValueAsync("not-a-number");
+                await Expect(constant.GetByRole(AriaRole.Alert)).ToContainTextAsync("Invalid constant");
+                await constant.GetByLabel("Mapping constant", new() { Exact = true }).FillAsync("0");
+                await constant.GetByLabel("Mapping constant", new() { Exact = true }).BlurAsync();
+                await constant.GetByLabel("Mapping constant type").SelectOptionAsync("Text");
+                await constant.GetByRole(AriaRole.Button, new() { Name = "Confirm type change", Exact = true }).ClickAsync();
+                await Expect(constant.GetByLabel("Mapping constant", new() { Exact = true })).ToHaveValueAsync("");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /optional", Exact = true }).PressAsync("Enter");
+                await canvas.GetByRole(AriaRole.Button, new() { Name = "Add constant", Exact = true }).PressAsync("Enter");
+                await Expect(constant).ToContainTextAsync("/optional");
+                await Expect(constant.GetByLabel("Mapping constant type")).ToHaveValueAsync("Null");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /runId", Exact = true }).ClickAsync();
+                await Expect(editor.GetByLabel("Parsed-data runtime value", new() { Exact = true })).ToBeHiddenAsync();
+                await editor.GetByText("Add a runtime value", new() { Exact = true }).PressAsync("Enter");
+                await editor.GetByLabel("Parsed-data runtime value", new() { Exact = true }).SelectOptionAsync("execution-id");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add runtime value", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data runtime value" })).ToContainTextAsync("Execution ID");
                 Assert.Equal(original, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Augments[0].Settings["mappingJson"]);
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Discover source paths or test map", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Discover input fields", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
+                await editor.GetByLabel("I trust and explicitly allow parser and transform plugins to execute for sample inspection and mapping preview").CheckAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Preview parsed-data mapping", Exact = true }).ClickAsync();
-                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"code\":\"A\"");
-                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"code\":\"B\"");
+                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"code\":\"ID-a!\"");
+                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"code\":\"ID-b!\"");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                await canvas.GetByText("Find paths and connections", new() { Exact = true }).ClickAsync();
+                await canvas.GetByLabel("Find target paths").FillAsync("not-found");
+                await editor.GetByText("Create an output", new() { Exact = true }).ClickAsync();
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("stored-extra");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Choose a value for this output", Exact = true }).ClickAsync();
+                await Expect(canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /stored-extra", Exact = true })).ToBeVisibleAsync();
+                await editor.GetByText("Add a stored application value", new() { Exact = true }).ClickAsync();
+                await editor.GetByLabel("Stored application value", new() { Exact = true }).SelectOptionAsync("browser-stored-value");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Review adding stored value", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Alert).Filter(new() { HasText = "including any secret" })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data stored value" })).ToContainTextAsync("browser-stored-value");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /env", Exact = true }).ClickAsync();
+                await editor.GetByText("Add an environment variable", new() { Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Load allowed names", Exact = true }).ClickAsync();
+                await editor.GetByLabel("Mapping environment variable", new() { Exact = true }).SelectOptionAsync(environmentName);
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Review adding environment variable", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Alert).Filter(new() { HasText = "including any secret" })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data stored value" })).ToContainTextAsync(environmentName);
+                await canvas.GetByLabel("Find target paths").FillAsync("not-found");
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("new/empty");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty text output", Exact = true }).ClickAsync();
+                await Expect(canvas.GetByRole(AriaRole.Button, new() { Name = "Select target /new~1empty", Exact = true })).ToBeVisibleAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data constant" })).ToContainTextAsync("/new~1empty");
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("empty-list");
+                await editor.GetByLabel("New output empty value", new() { Exact = true }).SelectOptionAsync("Array");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty array output", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data constant" }).GetByLabel("Mapping constant type")).ToHaveValueAsync("EmptyArray");
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("empty-object");
+                await editor.GetByLabel("New output empty value", new() { Exact = true }).SelectOptionAsync("Object");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty object output", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data constant" }).GetByLabel("Mapping constant type")).ToHaveValueAsync("EmptyObject");
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("details");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add object and edit its fields", Exact = true }).ClickAsync();
+                await Expect(editor.GetByLabel("Mapping scope")).ToContainTextAsync("/details");
+                await editor.GetByLabel("New empty output name", new() { Exact = true }).FillAsync("note");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty text output", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Back to parent mappings", Exact = true }).ClickAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /details", Exact = true }).ClickAsync();
+                await editor.GetByText("Tree and connection settings", new() { Exact = true }).ClickAsync();
+                var objectConnection = editor.GetByRole(AriaRole.Region, new() { Name = "Field connections" }).Locator(".connection:visible");
+                await Expect(objectConnection.GetByLabel("Create an object when input is null")).ToBeCheckedAsync();
+                await objectConnection.GetByLabel("Create an object when input is null").UncheckAsync();
+                await objectConnection.GetByLabel("Create an object when input is null").CheckAsync();
+                await objectConnection.GetByLabel("Mapping input path").FillAsync("/id");
+                await objectConnection.GetByLabel("Mapping input path").BlurAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
+                await editor.GetByLabel("Use synthetic text for stored and environment values in this preview").CheckAsync();
+                await editor.GetByLabel("Synthetic configured-value text").FillAsync("synthetic-only");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Preview parsed-data mapping", Exact = true }).ClickAsync();
+                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"stored-extra\":\"synthetic-only\"");
+                await Expect(editor.GetByLabel("Mapped preview")).ToContainTextAsync("\"env\":\"synthetic-only\"");
                 await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
                 await Expect(page.GetByText("Saved flow 'browser-array-drag'", new() { Exact = false })).ToBeVisibleAsync();
             }
             await BrowserHarnessHost.StopAsync(app, token);
             app = null;
-            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0", "--Mulse:Mapping:AllowedEnvironmentVariables:0", environmentName], "Development", token, database, keyVariable);
             var settings = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Augments[0].Settings;
             Assert.Equal("preserve", settings["custom"]);
             Assert.DoesNotContain("example", settings["mappingJson"], StringComparison.Ordinal);
             Assert.DoesNotContain("\"A\"", settings["mappingJson"], StringComparison.Ordinal);
-            var output = await ParsedDataMapping.MapAsync(settings["mappingJson"], "{\"orders\":[{\"id\":\"A\"},{\"id\":\"B\"}]}", "Json", token);
+            var savedMap = JsonSerializer.Deserialize<ParsedDataMap>(settings["mappingJson"], ParsedDataMapping.JsonOptions)!;
+            Assert.Contains("/stored-extra", Assert.Single(savedMap.Fields).OutputFields);
+            Assert.DoesNotContain(storedValue, settings["mappingJson"], StringComparison.Ordinal);
+            Assert.DoesNotContain(environmentValue, settings["mappingJson"], StringComparison.Ordinal);
+            Assert.DoesNotContain("synthetic-only", settings["mappingJson"], StringComparison.Ordinal);
+            var resolvedMapping = app.Services.GetRequiredService<Service.ConfigValues.IConfigValueResolver>().Resolve(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id)).Augments[0].Settings["mappingJson"];
+            var output = await ParsedDataMapping.MapAsync(resolvedMapping, "{\"orders\":[{\"id\":\"A\"},{\"id\":\"B\"}]}", "Json", token,
+                app.Services.GetRequiredService<IModuleInvoker>(), new("test", "parsed-simple-transform", DateTimeOffset.UtcNow));
             using var result = JsonDocument.Parse(output);
-            Assert.Equal(new[] { "A", "B" }, result.RootElement[0].GetProperty("lines").EnumerateArray().Select(line => line.GetProperty("code").GetString()));
+            var lines = result.RootElement[0].GetProperty("lines").EnumerateArray().ToArray();
+            Assert.Equal(new[] { "ID-a!", "ID-b!" }, lines.Select(line => line.GetProperty("code").GetString()));
+            Assert.All(lines, line => { Assert.Equal("", line.GetProperty("blank").GetString()); Assert.Equal(JsonValueKind.Null, line.GetProperty("optional").ValueKind); Assert.Equal("parsed-simple-transform", line.GetProperty("runId").GetString()); Assert.Equal(storedValue, line.GetProperty("stored-extra").GetString()); Assert.Equal(environmentValue, line.GetProperty("env").GetString()); Assert.Equal("", line.GetProperty("new/empty").GetString()); Assert.Equal(0, line.GetProperty("empty-list").GetArrayLength()); Assert.Empty(line.GetProperty("empty-object").EnumerateObject()); Assert.Equal("", line.GetProperty("details").GetProperty("note").GetString()); });
+            var nullOutput = await ParsedDataMapping.MapAsync(resolvedMapping, "{\"orders\":[{\"id\":null}]}", "Json", token,
+                app.Services.GetRequiredService<IModuleInvoker>(), new("test", "parsed-null-transform", DateTimeOffset.UtcNow));
+            using var nullResult = JsonDocument.Parse(nullOutput);
+            Assert.Equal("ID-!", nullResult.RootElement[0].GetProperty("lines")[0].GetProperty("code").GetString());
+            Assert.Equal("", nullResult.RootElement[0].GetProperty("lines")[0].GetProperty("details").GetProperty("note").GetString());
             await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
             var reopenedPage = await reopened.NewPageAsync();
             await reopenedPage.GotoAsync("/designer/browser-array-drag");
@@ -1356,7 +1976,36 @@ public sealed class PersistentMappingWorkflowTests
             await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
             await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /lines", Exact = true }).ClickAsync();
             await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Open selected child scope", Exact = true }).ClickAsync();
-            await Expect(reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /code", Exact = true })).ToBeVisibleAsync();
+            var reopenedConnection = reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /code", Exact = true });
+            await Expect(reopenedConnection).ToBeVisibleAsync();
+            await reopenedConnection.ClickAsync();
+            var reopenedTransforms = reopenedEditor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data connection transforms" }).GetByRole(AriaRole.Listitem);
+            await Expect(reopenedTransforms).ToHaveCountAsync(3);
+            await Expect(reopenedTransforms.First).ToContainTextAsync("Lower case");
+            await Expect(reopenedTransforms.Nth(1)).ToContainTextAsync("Prefix \"ID-\"");
+            await Expect(reopenedTransforms.Last).ToContainTextAsync("Suffix \"!\"");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /blank", Exact = true }).ClickAsync();
+            var reopenedConstant = reopenedEditor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data constant" });
+            await Expect(reopenedConstant.GetByLabel("Mapping constant type")).ToHaveValueAsync("Text");
+            await Expect(reopenedConstant.GetByLabel("Mapping constant", new() { Exact = true })).ToHaveValueAsync("");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /optional", Exact = true }).ClickAsync();
+            await Expect(reopenedConstant.GetByLabel("Mapping constant type")).ToHaveValueAsync("Null");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /runId", Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data runtime value" })).ToContainTextAsync("Execution ID");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /stored-extra", Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data stored value" })).ToContainTextAsync("browser-stored-value");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /env", Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByRole(AriaRole.Region, new() { Name = "Selected parsed-data stored value" })).ToContainTextAsync(environmentName);
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /new~1empty", Exact = true }).ClickAsync();
+            await Expect(reopenedConstant.GetByLabel("Mapping constant type")).ToHaveValueAsync("Text");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /empty-list", Exact = true }).ClickAsync();
+            await Expect(reopenedConstant.GetByLabel("Mapping constant type")).ToHaveValueAsync("EmptyArray");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /empty-object", Exact = true }).ClickAsync();
+            await Expect(reopenedConstant.GetByLabel("Mapping constant type")).ToHaveValueAsync("EmptyObject");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /details", Exact = true }).ClickAsync();
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Open selected child scope", Exact = true }).ClickAsync();
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select connection to /note", Exact = true }).ClickAsync();
+            await Expect(reopenedConstant.GetByLabel("Mapping constant", new() { Exact = true })).ToHaveValueAsync("");
         }
         finally
         {
@@ -1364,6 +2013,7 @@ public sealed class PersistentMappingWorkflowTests
             playwright?.Dispose();
             if (app is not null) await BrowserHarnessHost.StopAsync(app, token);
             Environment.SetEnvironmentVariable(keyVariable, null);
+            Environment.SetEnvironmentVariable(environmentName, null);
             foreach (var path in new[] { database, database + "-wal", database + "-shm", database + ".owner.lock" })
                 if (File.Exists(path)) File.Delete(path);
             if (Directory.Exists(directory)) Directory.Delete(directory);
@@ -1439,8 +2089,14 @@ public sealed class PersistentMappingWorkflowTests
         }
     }
 
-    [Fact]
-    public async Task Designer_XmlProtocolSampleHintsCreateNestedMap()
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task Designer_XmlProtocolSampleHintsCreateNestedMap(bool startEmpty, bool pipeline, bool dispatch)
     {
         var token = TestContext.Current.CancellationToken;
         var directory = Path.Combine(Path.GetTempPath(), "mulse-browser-xml-hints-" + Guid.NewGuid().ToString("N"));
@@ -1454,14 +2110,50 @@ public sealed class PersistentMappingWorkflowTests
         try
         {
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
-            var original = JsonSerializer.Serialize(new XmlMappingDefinition { Version = 2, TargetRoot = "Out" }, JsonSerializerOptions.Web);
+            var original = startEmpty ? "" : JsonSerializer.Serialize(new XmlMappingDefinition { Version = 2, TargetRoot = "Out" }, JsonSerializerOptions.Web);
+            var stageJson = JsonSerializer.Serialize(new[]
+            {
+                new { module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = original, ["stage-custom"] = "preserve" } },
+                new { module = "json-render", settings = new Dictionary<string, string> { ["sibling-custom"] = "preserve" } }
+            });
+            var choicesJson = JsonSerializer.Serialize(new[]
+            {
+                new { value = "A", module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = original, ["stage-custom"] = "preserve" } },
+                new { value = "B", module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = original, ["sibling-custom"] = "preserve" } }
+            });
+            var renderSettings = pipeline ? new Dictionary<string, string> { ["stagesJson"] = stageJson, ["pipeline-custom"] = "preserve" }
+                : dispatch ? new Dictionary<string, string> { ["casesJson"] = choicesJson, ["metadataKey"] = "route", ["dispatch-custom"] = "preserve" }
+                : new Dictionary<string, string> { ["mappingJson"] = original, ["stage-custom"] = "preserve" };
             var flow = new PipelineDefinition
             {
                 Id = "browser-xml-hints", Enabled = false,
                 Fetches = [new() { Id = "source", Fetch = new() { Module = "file-system-fetch" } }],
                 Parses = [new() { Id = "parsed", FetchNodeIds = ["source"], Parse = new() { Module = "json-parse" } }],
-                Deliveries = [new() { Render = new() { Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = original } }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
+                Deliveries = [new() { Render = new() { Module = pipeline ? "render-pipeline" : dispatch ? "render-dispatch" : "xml-mapping-render", Settings = renderSettings }, Delivers = [new() { Deliver = new() { Module = "logging-deliver" } }] }]
             };
+            string StoredMap(WebApplication host)
+            {
+                var settings = host.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings;
+                if (dispatch)
+                {
+                    Assert.Equal("preserve", settings["dispatch-custom"]);
+                    using var choices = JsonDocument.Parse(settings["casesJson"]);
+                    Assert.Equal("preserve", choices.RootElement[0].GetProperty("settings").GetProperty("stage-custom").GetString());
+                    Assert.Equal("preserve", choices.RootElement[1].GetProperty("settings").GetProperty("sibling-custom").GetString());
+                    Assert.Equal(original, choices.RootElement[1].GetProperty("settings").GetProperty("mappingJson").GetString());
+                    return choices.RootElement[0].GetProperty("settings").GetProperty("mappingJson").GetString()!;
+                }
+                if (!pipeline)
+                {
+                    Assert.Equal("preserve", settings["stage-custom"]);
+                    return settings["mappingJson"];
+                }
+                Assert.Equal("preserve", settings["pipeline-custom"]);
+                using var stages = JsonDocument.Parse(settings["stagesJson"]);
+                Assert.Equal("preserve", stages.RootElement[0].GetProperty("settings").GetProperty("stage-custom").GetString());
+                Assert.Equal("preserve", stages.RootElement[1].GetProperty("settings").GetProperty("sibling-custom").GetString());
+                return stages.RootElement[0].GetProperty("settings").GetProperty("mappingJson").GetString()!;
+            }
             await app.Services.GetRequiredService<IFlowDefinitionService>().CreateAsync(flow, token);
             playwright = await Playwright.CreateAsync();
             browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
@@ -1469,9 +2161,71 @@ public sealed class PersistentMappingWorkflowTests
             var page = await context.NewPageAsync();
             await page.GotoAsync("/designer/browser-xml-hints");
             await page.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+            if (dispatch)
+            {
+                var choiceViews = page.GetByRole(AriaRole.Group, new() { Name = "Renderer choice mapping views" });
+                await choiceViews.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                await page.GetByLabel("Choice protocol input").FillAsync("<In><Header><Id>42</Id></Header></In>");
+                await choiceViews.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice A", Exact = true }).ClickAsync();
+            }
+            if (pipeline)
+            {
+                var pipelineViews = page.GetByRole(AriaRole.Group, new() { Name = "Renderer pipeline mapping views" });
+                await pipelineViews.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                await page.GetByLabel("Pipeline protocol input").FillAsync("<In><Header><Id>42</Id></Header></In>");
+                await pipelineViews.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
+                await page.GetByLabel("Use multiple ordered XML inputs for production preview").CheckAsync();
+                await pipelineViews.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+            }
             var editor = page.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor" });
             await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
-            await editor.GetByLabel("Protocol XML test input").FillAsync("<In><Header><Id>42</Id></Header></In>");
+            if (pipeline)
+            {
+                var sample = editor.GetByLabel("Protocol XML test input");
+                await Expect(sample).ToHaveValueAsync("");
+                var copy = editor.GetByRole(AriaRole.Button, new() { Name = "Copy pipeline input sample", Exact = true });
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("");
+                await Expect(editor.GetByText("multiple-input fixtures cannot be copied", new() { Exact = false })).ToBeVisibleAsync();
+                var pipelineViews = page.GetByRole(AriaRole.Group, new() { Name = "Renderer pipeline mapping views" });
+                await pipelineViews.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
+                await page.GetByLabel("Use multiple ordered XML inputs for production preview").UncheckAsync();
+                await pipelineViews.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<In><Header><Id>42</Id></Header></In>");
+                await sample.FillAsync("<Local/>");
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<Local/>");
+                await Expect(editor.GetByText("Clear the stage input first", new() { Exact = false })).ToBeVisibleAsync();
+                await sample.FillAsync("");
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<In><Header><Id>42</Id></Header></In>");
+            }
+            else if (dispatch)
+            {
+                var sample = editor.GetByLabel("Protocol XML test input");
+                await Expect(sample).ToHaveValueAsync("");
+                var copy = editor.GetByRole(AriaRole.Button, new() { Name = "Copy choice input sample", Exact = true });
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<In><Header><Id>42</Id></Header></In>");
+                await sample.FillAsync("<Local/>");
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<Local/>");
+                await Expect(editor.GetByText("Clear the choice input first", new() { Exact = false })).ToBeVisibleAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice B", Exact = true }).ClickAsync();
+                await Expect(page.GetByText("Editing map for choice: B", new() { Exact = true })).ToBeVisibleAsync();
+                var sibling = page.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor" });
+                await sibling.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                await Expect(sibling.GetByLabel("Protocol XML test input")).ToHaveValueAsync("");
+                await page.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice A", Exact = true }).ClickAsync();
+                await Expect(page.GetByText("Editing map for choice: A", new() { Exact = true })).ToBeVisibleAsync();
+                await Expect(sample).ToHaveValueAsync("<Local/>");
+                await sample.FillAsync("");
+                await copy.ClickAsync();
+                await Expect(sample).ToHaveValueAsync("<In><Header><Id>42</Id></Header></In>");
+            }
+            else await editor.GetByLabel("Protocol XML test input").FillAsync("<In><Header><Id>42</Id></Header></In>");
             await editor.GetByLabel("Protocol XML expected output").FillAsync("<Out><Header><Number>42</Number></Header></Out>");
             await editor.GetByRole(AriaRole.Button, new() { Name = "Discover source fields from Test input", Exact = true }).ClickAsync();
             await editor.GetByRole(AriaRole.Button, new() { Name = "Discover target fields from expected XML", Exact = true }).ClickAsync();
@@ -1479,17 +2233,29 @@ public sealed class PersistentMappingWorkflowTests
             await editor.GetByRole(AriaRole.Button, new() { Name = "Source", Exact = true }).ClickAsync();
             await Expect(editor.GetByLabel("XML mapping definition JSON")).ToHaveValueAsync(original);
             await Expect(editor.GetByText("Format: JSON", new() { Exact = true })).ToBeVisibleAsync();
-            var download = await page.RunAndWaitForDownloadAsync(() => editor.GetByRole(AriaRole.Button, new() { Name = "Download JSON", Exact = true }).ClickAsync());
-            Assert.Equal("mapping.json", download.SuggestedFilename);
-            await using (var stream = await download.CreateReadStreamAsync())
-            using (var reader = new StreamReader(stream!))
+            if (!startEmpty)
+            {
+                var download = await page.RunAndWaitForDownloadAsync(() => editor.GetByRole(AriaRole.Button, new() { Name = "Download JSON", Exact = true }).ClickAsync());
+                Assert.Equal("mapping.json", download.SuggestedFilename);
+                await using var stream = await download.CreateReadStreamAsync();
+                using var reader = new StreamReader(stream!);
                 Assert.Equal(original, await reader.ReadToEndAsync(token));
-            Assert.Equal(original, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings["mappingJson"]);
+            }
+            Assert.Equal(original, StoredMap(app));
             await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await editor.GetByLabel("Protocol XML test input").FillAsync("<broken");
             await editor.GetByRole(AriaRole.Button, new() { Name = "Discover source fields from Test input", Exact = true }).ClickAsync();
             await Expect(editor.GetByRole(AriaRole.Alert)).ToBeVisibleAsync();
             await editor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+            if (startEmpty)
+            {
+                var start = editor.GetByRole(AriaRole.Button, new() { Name = "Start new XML map", Exact = true });
+                await start.PressAsync("Enter");
+                Assert.Equal(original, StoredMap(app));
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+                await Expect(start).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Redo map edit", Exact = true }).ClickAsync();
+            }
             var source = editor.GetByRole(AriaRole.Button, new() { Name = "Select source /In/Header/Id", Exact = true });
             var target = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/Number", Exact = true });
             await Expect(source).ToBeVisibleAsync();
@@ -1504,16 +2270,108 @@ public sealed class PersistentMappingWorkflowTests
             await Expect(connection).ToBeVisibleAsync();
             await Expect(source).ToBeVisibleAsync();
             await Expect(target).ToBeVisibleAsync();
+            if (startEmpty)
+            {
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+                await Expect(connection).ToHaveCountAsync(0);
+                await source.PressAsync("Enter");
+                await Expect(source).ToHaveAttributeAsync("aria-pressed", "true");
+                await target.PressAsync("Enter");
+                await Expect(target).ToHaveAttributeAsync("aria-pressed", "true");
+                var connect = editor.GetByRole(AriaRole.Button, new() { Name = "Connect fields", Exact = true });
+                await Expect(connect).ToBeEnabledAsync();
+                await connect.PressAsync("Enter");
+                await Expect(connection).ToBeVisibleAsync();
+            }
+            await connection.PressAsync("Enter");
+            var transforms = editor.GetByRole(AriaRole.Region, new() { Name = "Selected XML connection transforms" });
+            await transforms.GetByLabel("Choose XML transform").SelectOptionAsync("Prefix");
+            await transforms.GetByRole(AriaRole.Button, new() { Name = "Add selected transform", Exact = true }).ClickAsync();
+            await Expect(transforms.GetByLabel("Transform 1 for Header/Number", new() { Exact = true })).ToHaveValueAsync("Prefix");
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+            await connection.PressAsync("Enter");
+            await Expect(transforms.GetByLabel("Transform 1 for Header/Number", new() { Exact = true })).ToHaveCountAsync(0);
+            var redoTransform = editor.GetByRole(AriaRole.Button, new() { Name = "Redo map edit", Exact = true });
+            await redoTransform.ClickAsync();
+            await Expect(redoTransform).ToBeDisabledAsync();
+            await connection.PressAsync("Enter");
+            var prefix = transforms.GetByLabel("Transform 1 text for Header/Number");
+            await prefix.FillAsync("ID-");
+            await prefix.BlurAsync();
+            await editor.GetByText("Name an XML output without a target schema", new() { Exact = true }).ClickAsync();
+            await editor.GetByText("Enter a full output path instead", new() { Exact = true }).ClickAsync();
+            await editor.GetByLabel("Manual XML output for value").FillAsync("Header/Blank");
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Select output for a value", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Add constant to selected target", Exact = true }).ClickAsync();
+            await Expect(editor.GetByLabel("Selected XML constant text")).ToHaveValueAsync("");
+            await editor.GetByLabel("Manual XML output for value").FillAsync("Header/Copy");
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Select output for a value", Exact = true }).ClickAsync();
+            await Expect(editor.GetByText("Target: /Out/Header/Copy", new() { Exact = true })).ToBeVisibleAsync();
+            await source.PressAsync("Enter");
+            await Expect(source).ToHaveAttributeAsync("aria-pressed", "true");
+            var connectNamed = editor.GetByRole(AriaRole.Button, new() { Name = "Connect fields", Exact = true });
+            await Expect(connectNamed).ToBeEnabledAsync();
+            await connectNamed.PressAsync("Enter");
+            await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Copy", Exact = true })).ToBeVisibleAsync();
+            await editor.GetByLabel("XML output parent").SelectOptionAsync("Header");
+            await editor.GetByLabel("New XML output name").FillAsync("EmptyBox");
+            await editor.GetByLabel("XML output action").SelectOptionAsync("Container");
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty container", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/EmptyBox", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Review removing empty-container marker", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Cancel change", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Review removing empty-container marker", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
+            await editor.GetByRole(AriaRole.Button, new() { Name = "Undo map edit", Exact = true }).ClickAsync();
+            await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/EmptyBox", Exact = true })).ToBeVisibleAsync();
             await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
             await editor.GetByLabel("Protocol XML test input").FillAsync("<In><Header><Id>42</Id></Header></In>");
+            await editor.GetByLabel("Protocol XML expected output").FillAsync("<Out><Header><Number>ID-42</Number><Blank/><Copy>42</Copy><EmptyBox/></Header></Out>");
             await editor.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
             await editor.GetByRole(AriaRole.Button, new() { Name = "Preview XML mapping", Exact = true }).ClickAsync();
             await Expect(editor.GetByText("Expected XML matches.", new() { Exact = true })).ToBeVisibleAsync();
             await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
             await Expect(page.GetByText("Saved flow 'browser-xml-hints'", new() { Exact = false })).ToBeVisibleAsync();
-            var saved = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings["mappingJson"];
+            var saved = StoredMap(app);
             var output = new XmlMappingEngine(saved).Transform("<In><Header><Id>42</Id></Header></In>", token);
-            Assert.Equal("42", XDocument.Parse(output).Root!.Element("Header")!.Element("Number")!.Value);
+            Assert.Equal("ID-42", XDocument.Parse(output).Root!.Element("Header")!.Element("Number")!.Value);
+            Assert.Equal("", XDocument.Parse(output).Root!.Element("Header")!.Element("Blank")!.Value);
+            Assert.Equal("42", XDocument.Parse(output).Root!.Element("Header")!.Element("Copy")!.Value);
+            Assert.Empty(XDocument.Parse(output).Root!.Element("Header")!.Element("EmptyBox")!.Nodes());
+            await context.CloseAsync();
+            await BrowserHarnessHost.StopAsync(app, token);
+            app = null;
+            app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
+            var reopenedMap = StoredMap(app);
+            Assert.Equal(saved, reopenedMap);
+            Assert.Equal(output, new XmlMappingEngine(reopenedMap).Transform("<In><Header><Id>42</Id></Header></In>", token));
+            if (dispatch)
+            {
+                var savedSettings = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings;
+                var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<In><Header><Id>42</Id></Header></In>"), "application/xml", new Dictionary<string, string> { ["route"] = "A", ["marker"] = "retained" })]);
+                var result = await new Mulse.Modules.BuiltIn.Render.RenderDispatchModule(app.Services.GetRequiredService<IRenderModuleInvoker>()).RenderAsync(
+                    new("test", "xml-choice-hints", DateTimeOffset.UtcNow), batch, new() { Module = "render-dispatch", Settings = savedSettings }, token);
+                var payload = Assert.Single(result.Payloads);
+                Assert.Equal("ID-42", XDocument.Parse(payload.GetText()).Root!.Element("Header")!.Element("Number")!.Value);
+                Assert.Equal("retained", payload.Metadata["marker"]);
+            }
+            await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
+            var reopenedPage = await reopened.NewPageAsync();
+            await reopenedPage.GotoAsync("/designer/browser-xml-hints");
+            await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
+            if (dispatch) await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Edit map for choice A", Exact = true }).ClickAsync();
+            var reopenedEditor = reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Unified XML map editor" });
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Design", Exact = true }).ClickAsync();
+            var reopenedConnection = reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Number", Exact = true });
+            await Expect(reopenedConnection).ToBeVisibleAsync();
+            await reopenedConnection.PressAsync("Enter");
+            await Expect(reopenedEditor.GetByLabel("Transform 1 text for Header/Number")).ToHaveValueAsync("ID-");
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Blank", Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByLabel("Selected XML constant text")).ToHaveValueAsync("");
+            await Expect(reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Copy", Exact = true })).ToBeVisibleAsync();
+            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByLabel("Protocol XML test input")).ToHaveValueAsync("");
+            await Expect(reopenedEditor.GetByLabel("Protocol XML expected output")).ToHaveValueAsync("");
         }
         finally
         {
@@ -1543,7 +2401,7 @@ public sealed class PersistentMappingWorkflowTests
         {
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
             const string source = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Header"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
-            const string target = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Header"><xs:complexType><xs:sequence><xs:element name="Number" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+            const string target = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Header"><xs:complexType><xs:sequence><xs:element name="Number" type="xs:string"/><xs:element name="Note" type="xs:string"/><xs:element name="Empty" type="xs:string"/><xs:element name="Created" type="xs:string"/><xs:element name="Execution" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
             var original = JsonSerializer.Serialize(new XmlMappingDefinition { Version = 2, TargetRoot = "Out", SourceSchemas = [source], TargetSchemas = [target], ValidateSource = false, ValidateTarget = false }, JsonSerializerOptions.Web);
             var flow = new PipelineDefinition
             {
@@ -1578,6 +2436,43 @@ public sealed class PersistentMappingWorkflowTests
                 await Expect(connection).ToHaveCountAsync(0);
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Redo map edit", Exact = true }).ClickAsync();
                 await Expect(connection).ToBeVisibleAsync();
+                var noteTarget = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/Note", Exact = true });
+                await noteTarget.PressAsync("Enter");
+                await Expect(noteTarget).ToHaveAttributeAsync("aria-pressed", "true");
+                var addConstant = editor.GetByRole(AriaRole.Button, new() { Name = "Add constant to selected target", Exact = true });
+                await Expect(addConstant).ToBeEnabledAsync();
+                await addConstant.PressAsync("Enter");
+                var value = editor.GetByLabel("Selected XML constant text");
+                await value.FillAsync("fixed & ready");
+                await value.BlurAsync();
+                var emptyTarget = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/Empty", Exact = true });
+                await emptyTarget.PressAsync("Enter");
+                await Expect(emptyTarget).ToHaveAttributeAsync("aria-pressed", "true");
+                await Expect(addConstant).ToBeEnabledAsync();
+                await addConstant.PressAsync("Enter");
+                await Expect(value).ToHaveValueAsync("");
+                var createdTarget = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/Created", Exact = true });
+                await createdTarget.PressAsync("Enter");
+                await Expect(createdTarget).ToHaveAttributeAsync("aria-pressed", "true");
+                await Expect(editor.GetByLabel("XML runtime value")).ToBeHiddenAsync();
+                await editor.GetByText("Add a runtime value", new() { Exact = true }).PressAsync("Enter");
+                await editor.GetByLabel("XML runtime value").SelectOptionAsync("UtcDateTime");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add runtime value to selected target", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected XML runtime value" })).ToContainTextAsync("Current date and time (UTC)");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Out/Header/Execution", Exact = true }).PressAsync("Enter");
+                await editor.GetByText("Add a runtime value", new() { Exact = true }).PressAsync("Enter");
+                await editor.GetByLabel("XML runtime value", new() { Exact = true }).SelectOptionAsync("ExecutionId");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add runtime value to selected target", Exact = true }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Region, new() { Name = "Selected XML runtime value" })).ToContainTextAsync("Execution ID");
+                await unified.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
+                await unified.GetByLabel("Protocol XML test input").FillAsync("<In><Header><Id>42</Id></Header></In>");
+                await unified.GetByRole(AriaRole.Button, new() { Name = "Test", Exact = true }).ClickAsync();
+                await Expect(unified.GetByText("Flow and execution values use a synthetic context.", new() { Exact = false })).ToBeVisibleAsync();
+                await unified.GetByRole(AriaRole.Button, new() { Name = "Preview XML mapping", Exact = true }).ClickAsync();
+                var previewOutput = unified.Locator("pre").First;
+                await Expect(previewOutput).ToContainTextAsync("<Execution>");
+                var previewExecution = XDocument.Parse((await previewOutput.TextContentAsync())!).Root!.Element("Header")!.Element("Execution")!.Value;
+                Assert.True(Guid.TryParseExact(previewExecution, "N", out _));
                 await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
                 await Expect(page.GetByText("Saved flow 'browser-xml-drag'", new() { Exact = false })).ToBeVisibleAsync();
             }
@@ -1586,13 +2481,27 @@ public sealed class PersistentMappingWorkflowTests
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
             var settings = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings;
             Assert.Equal("preserve", settings["custom"]);
-            var output = new XmlMappingEngine(settings["mappingJson"]).Transform("<In><Header><Id>42</Id></Header></In>", token);
-            Assert.Equal("42", XDocument.Parse(output).Root!.Element("Header")!.Element("Number")!.Value);
+            var output = new XmlMappingEngine(settings["mappingJson"], timeProvider: null, allowStubs: false, executionContext: new("browser-flow", "browser-execution", DateTimeOffset.UnixEpoch)).Transform("<In><Header><Id>42</Id></Header></In>", token);
+            var header = XDocument.Parse(output).Root!.Element("Header")!;
+            Assert.Equal("browser-execution", header.Element("Execution")!.Value);
+            Assert.Equal("42", header.Element("Number")!.Value);
+            Assert.Equal("fixed & ready", header.Element("Note")!.Value);
+            Assert.Equal("", header.Element("Empty")!.Value);
+            var timestamp = header.Element("Created")!.Value;
+            Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", timestamp);
+            Assert.True(DateTimeOffset.TryParse(timestamp, out var created));
+            Assert.InRange((DateTimeOffset.UtcNow - created).Duration(), TimeSpan.Zero, TimeSpan.FromMinutes(2));
             await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
             var reopenedPage = await reopened.NewPageAsync();
             await reopenedPage.GotoAsync("/designer/browser-xml-drag");
             await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
             await Expect(reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Number", Exact = true })).ToBeVisibleAsync();
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Note", Exact = true }).PressAsync("Enter");
+            await Expect(reopenedPage.GetByLabel("Selected XML constant text")).ToHaveValueAsync("fixed & ready");
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Created", Exact = true }).PressAsync("Enter");
+            await Expect(reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Selected XML runtime value" })).ToContainTextAsync("Current date and time (UTC)");
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Out/Header/Execution", Exact = true }).PressAsync("Enter");
+            await Expect(reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Selected XML runtime value" })).ToContainTextAsync("Execution ID");
         }
         finally
         {
@@ -1621,7 +2530,7 @@ public sealed class PersistentMappingWorkflowTests
         try
         {
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
-            const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Root"><xs:complexType><xs:sequence><xs:element name="Title" type="xs:string"/><xs:element name="Rows" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/><xs:element name="Items" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+            const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Root"><xs:complexType><xs:sequence><xs:element name="Title" type="xs:string"/><xs:element name="Rows" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/><xs:element name="Items" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/><xs:element name="Note" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
             var original = JsonSerializer.Serialize(new XmlMappingDefinition { Version = 2, TargetRoot = "Output", SourceSchemas = [schema], TargetSchemas = [schema], ValidateSource = false, ValidateTarget = false }, JsonSerializerOptions.Web);
             var flow = new PipelineDefinition
             {
@@ -1657,6 +2566,12 @@ public sealed class PersistentMappingWorkflowTests
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Root/Title", Exact = true })).ToBeVisibleAsync();
                 await Drag("/Root/Rows/Id");
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Root/Rows/Id", Exact = true })).ToBeVisibleAsync();
+                var noteTarget = editor.GetByRole(AriaRole.Button, new() { Name = "Select target /Root/Rows/Items/Note", Exact = true });
+                var addConstant = editor.GetByRole(AriaRole.Button, new() { Name = "Add constant to selected target", Exact = true });
+                await noteTarget.ClickAsync();
+                await Expect(noteTarget).ToHaveAttributeAsync("aria-pressed", "true");
+                await Expect(addConstant).ToBeDisabledAsync();
+                await Expect(editor.GetByText("To add a constant here, first configure each repeating target ancestor.", new() { Exact = false })).ToBeVisibleAsync();
                 await Drag("/Root/Rows/Items");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select XML repeat /Root/Rows/Items", Exact = true })).ToBeVisibleAsync();
@@ -1678,6 +2593,18 @@ public sealed class PersistentMappingWorkflowTests
                 await connect.FocusAsync();
                 await page.Keyboard.PressAsync("Enter");
                 await Expect(nestedField).ToBeVisibleAsync();
+                await nestedField.PressAsync("Enter");
+                var transforms = editor.GetByRole(AriaRole.Region, new() { Name = "Selected XML connection transforms" });
+                await transforms.GetByLabel("Choose XML transform").SelectOptionAsync("LowercaseAscii");
+                await transforms.GetByRole(AriaRole.Button, new() { Name = "Add selected transform", Exact = true }).ClickAsync();
+                await Expect(transforms.GetByLabel("Transform 1 for Rows/Items/Value", new() { Exact = true })).ToHaveValueAsync("LowercaseAscii");
+                await noteTarget.ClickAsync();
+                await Expect(addConstant).ToBeEnabledAsync();
+                await Expect(editor.GetByText("This output is inside configured repeats. A constant is written once per corresponding item.", new() { Exact = true })).ToBeVisibleAsync();
+                await addConstant.ClickAsync();
+                var constant = editor.GetByLabel("Selected XML constant text");
+                await constant.FillAsync("fixed");
+                await constant.BlurAsync();
                 Assert.Equal(original, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Deliveries[0].Render.Settings["mappingJson"]);
                 await page.GetByRole(AriaRole.Button, new() { Name = "Save flow", Exact = true }).ClickAsync();
                 await Expect(page.GetByText("Saved flow 'browser-xml-repeats'", new() { Exact = false })).ToBeVisibleAsync();
@@ -1692,13 +2619,16 @@ public sealed class PersistentMappingWorkflowTests
             Assert.Equal("T", result.Element("Title")!.Value);
             var rows = result.Elements("Rows").ToArray();
             Assert.Equal(new[] { "1", "2" }, rows.Select(row => row.Element("Id")!.Value));
-            Assert.Equal(new[] { "A", "B" }, rows[0].Elements("Items").Select(item => item.Element("Value")!.Value));
-            Assert.Equal("C", Assert.Single(rows[1].Elements("Items")).Element("Value")!.Value);
+            Assert.Equal(new[] { "a", "b" }, rows[0].Elements("Items").Select(item => item.Element("Value")!.Value));
+            Assert.Equal("c", Assert.Single(rows[1].Elements("Items")).Element("Value")!.Value);
+            Assert.All(rows.SelectMany(row => row.Elements("Items")), item => Assert.Equal("fixed", item.Element("Note")!.Value));
             await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app) });
             var reopenedPage = await reopened.NewPageAsync();
             await reopenedPage.GotoAsync("/designer/browser-xml-repeats");
             await reopenedPage.GetByRole(AriaRole.Tab, new() { Name = "Mapping", Exact = true }).ClickAsync();
             await Expect(reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Root/Rows/Items/Value", Exact = true })).ToBeVisibleAsync();
+            await reopenedPage.GetByRole(AriaRole.Button, new() { Name = "Select XML field /Root/Rows/Items/Note", Exact = true }).ClickAsync();
+            await Expect(reopenedPage.GetByLabel("Selected XML constant text")).ToHaveValueAsync("fixed");
         }
         finally
         {

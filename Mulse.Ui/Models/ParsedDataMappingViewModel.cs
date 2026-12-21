@@ -20,6 +20,8 @@ public sealed class ParsedDataFieldViewModel
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInputViewModel> TransformInputs { get; set; } = [];
     public string SourceScope { get; set; } = "Current";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EmitObjectOnNull { get; set; }
     public List<ParsedDataFieldViewModel> Fields { get; set; } = [];
     public List<string> InputFields { get; set; } = [];
     public List<string> OutputFields { get; set; } = [];

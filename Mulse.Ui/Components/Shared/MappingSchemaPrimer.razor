@@ -79,6 +79,7 @@
 
     public XmlSchemaTreeViewModel? GetSourceTree(object owner) => CurrentOwner(owner) ? _sourceTree : null;
     public XmlSchemaTreeViewModel? GetSourceSampleTree(object owner) => CurrentOwner(owner) ? _sourceSampleTree : null;
+    public XmlSchemaTreeViewModel? GetTargetTree(object owner) => CurrentOwner(owner) ? _targetTree : null;
 
     public string? InspectTestSample(object owner, string sample)
     {

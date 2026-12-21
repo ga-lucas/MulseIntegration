@@ -36,11 +36,12 @@ public static class XsltVisualProposal
             var optionalEmptyFields = new HashSet<string>(StringComparer.Ordinal);
             var nodeIndex = -1;
             void Unsupported(XObject node, string reason) => diagnostics.Add($"Line {Line(node)}: {reason}");
-            void Field(XObject node, string label, string value, bool optionalEmpty = false)
+            void Field(XObject node, string label, string value, bool optionalEmpty = false, string? transform = null)
             {
                 var id = fields.Count.ToString(CultureInfo.InvariantCulture);
                 fields.Add(new(id, label, value, Line(node), nodeIndex,
-                    node is XElement element && element.Name.Namespace != Xsl && !element.Nodes().Any()));
+                    node is XElement element && IsEmptyLiteralOutput(element)
+                    || node is XAttribute attribute && attribute.Parent?.Name.Namespace != Xsl && attribute.Value.Length == 0 && QualifiedAttributeName(attribute) is not null, transform));
                 targets.Add(id, node);
                 if (optionalEmpty) optionalEmptyFields.Add(id);
             }
@@ -74,6 +75,7 @@ public static class XsltVisualProposal
                         "output" when element.Parent == root => ["method", "version", "encoding", "omit-xml-declaration", "standalone", "doctype-public", "doctype-system", "cdata-section-elements", "indent", "media-type"],
                         "template" when element.Parent == root => ["match"],
                         "value-of" => ["select"],
+                        "attribute" when CanonicalAttributeName(element) is not null => ["name"],
                         "for-each" => ["select"],
                         "if" or "when" => ["test"],
                         "choose" or "otherwise" or "text" => [],
@@ -89,8 +91,15 @@ public static class XsltVisualProposal
                     if (element.Name == Xsl + "value-of" || element.Name == Xsl + "for-each")
                     {
                         var select = element.Attribute("select");
-                        if (select is null || !Matches(select.Value, "^" + Path + "$")) Unsupported(element, "Visual selection requires a simple namespace-aware path (no functions, predicates, variables or //).");
-                        else Field(select, element.Name == Xsl + "for-each" ? "Repeat source path" : "Source value path", select.Value);
+                        if (element.Name == Xsl + "value-of" && select is not null && ParseValueSelect(select.Value) is { } valueSelect)
+                        {
+                            var attributeName = element.Parent?.Name == Xsl + "attribute" ? CanonicalAttributeName(element.Parent) : null;
+                            var label = attributeName is null ? "Source value path" : "Source attribute path " + element.Parent!.Parent!.Name + "/@" + attributeName;
+                            Field(select, label, valueSelect.Path, transform: valueSelect.Transform);
+                        }
+                        else if (element.Name == Xsl + "for-each" && select is not null && Matches(select.Value, "^" + Path + "$"))
+                            Field(select, "Repeat source path", select.Value);
+                        else Unsupported(element, "Visual selection requires a simple namespace-aware path or a supported string transform (no other functions, predicates, variables or //).");
                     }
                     if (element.Name == Xsl + "if" || element.Name == Xsl + "when")
                     {
@@ -108,7 +117,7 @@ public static class XsltVisualProposal
                         Field(text, "Text in " + element.Name.LocalName, text.Value,
                             optionalEmpty: optionalLiteralText || text.Value.Length == 0);
                 }
-                if (!element.Nodes().Any() && (element.Name == Xsl + "text" || element.Name.Namespace != Xsl))
+                if (element.Name == Xsl + "text" && !element.Nodes().Any() || IsEmptyLiteralOutput(element))
                     Field(element, "Text in " + element.Name.LocalName, "", optionalEmpty: true);
             }
             var emptyFieldsOmitted = fields.Count > 512 && optionalEmptyFields.Count > 0;
@@ -128,7 +137,7 @@ public static class XsltVisualProposal
             if (fields.Count > 512) throw new ArgumentException("Visual proposals support at most 512 editable fields.");
             if (diagnostics.Count > 0)
             {
-                if (request.Edits is { Count: > 0 } || request.Connection is not null) throw new ArgumentException("Unsupported stylesheets are read-only; no partial rewrite is permitted.");
+                if (request.Edits is { Count: > 0 } || request.Connection is not null || request.Transform is not null || request.RemoveAttributeId is not null) throw new ArgumentException("Unsupported stylesheets are read-only; no partial rewrite is permitted.");
                 return new(fields.Count == 0 ? "Unsupported" : "PartiallySupported", diagnostics, outline, [], null);
             }
             Compile(document);
@@ -136,15 +145,20 @@ public static class XsltVisualProposal
                 ? new[] { "Empty and whitespace-only text controls are unavailable because this map exceeds the 512-field visual limit with them included; other values remain editable." }
                 : Array.Empty<string>();
             if (request.Edits is { Count: > 512 }) throw new ArgumentException("At most 512 visual edits are supported.");
-            if (request.Connection is not null && request.Edits is { Count: > 0 })
-                throw new ArgumentException("A connection proposal cannot be combined with visual field edits.");
+            if ((request.Connection is not null ? 1 : 0) + (request.Transform is not null ? 1 : 0) + (request.RemoveAttributeId is not null ? 1 : 0) + (request.Edits is { Count: > 0 } ? 1 : 0) > 1)
+                throw new ArgumentException("A connection, transform or attribute-removal proposal cannot be combined with other visual edits.");
             var used = new HashSet<string>(StringComparer.Ordinal);
             var changed = false;
             if (request.Connection is { } connection)
             {
-                if (connection.Id is null || connection.SourcePath is null || !targets.TryGetValue(connection.Id, out var connectionTarget)
-                    || connectionTarget is not XElement target || target.Name.Namespace == Xsl || target.Nodes().Any())
-                    throw new ArgumentException("Choose an analyzed empty literal output element for the connection.");
+                if (connection.Id is null || connection.SourcePath is null || !targets.TryGetValue(connection.Id, out var connectionTarget))
+                    throw new ArgumentException("Choose an analyzed empty literal output element or attribute for the connection.");
+                var target = connectionTarget switch
+                {
+                    XElement element when IsEmptyLiteralOutput(element) => element,
+                    XAttribute attribute when attribute.Parent is not null && attribute.Parent.Name.Namespace != Xsl && attribute.Value.Length == 0 && QualifiedAttributeName(attribute) is not null => attribute.Parent,
+                    _ => throw new ArgumentException("Choose an analyzed empty literal output element or attribute for the connection.")
+                };
                 if (!Matches(connection.SourcePath, "^" + Path + "$"))
                     throw new ArgumentException("A connection requires a simple XPath without functions, predicates, variables or //.");
                 var valueOf = new XElement(Xsl + "value-of", new XAttribute("select", connection.SourcePath));
@@ -166,7 +180,40 @@ public static class XsltVisualProposal
                         valueOf.Add(new XAttribute(XNamespace.Xmlns + prefix, uri));
                     }
                 }
-                target.Add(valueOf);
+                if (connectionTarget is XAttribute outputAttribute)
+                {
+                    var name = QualifiedAttributeName(outputAttribute) ?? throw new ArgumentException("The output attribute needs an in-scope, non-reserved namespace prefix.");
+                    outputAttribute.Remove();
+                    target.AddFirst(new XElement(Xsl + "attribute", new XAttribute("name", name), valueOf));
+                }
+                else target.Add(valueOf);
+                changed = true;
+            }
+            if (request.Transform is { } transformRequest)
+            {
+                var field = fields.FirstOrDefault(item => item.Id == transformRequest.Id && item.Transform is not null);
+                if (field is null || !targets.TryGetValue(field.Id, out var target) || target is not XAttribute attribute)
+                    throw new ArgumentException("Choose a current source value field for the string transform.");
+                var select = FormatValueSelect(field.Value, transformRequest.Operation);
+                if (field.Transform != transformRequest.Operation) { attribute.Value = select; changed = true; }
+            }
+            if (request.RemoveAttributeId is { } removalId)
+            {
+                var field = fields.FirstOrDefault(item => item.Id == removalId);
+                if (field is null || !targets.TryGetValue(removalId, out var removalTarget) || removalTarget is not XAttribute attribute)
+                    throw new ArgumentException("Choose a current output attribute for removal.");
+                if (field.Label.StartsWith("Output attribute ", StringComparison.Ordinal) && attribute.Parent?.Name.Namespace != Xsl)
+                    attribute.Remove();
+                else if (field.Label.StartsWith("Source attribute path ", StringComparison.Ordinal) && attribute.Parent?.Name == Xsl + "value-of"
+                    && attribute.Parent.Parent is { } instruction && CanonicalAttributeName(instruction) is not null)
+                {
+                    var value = attribute.Parent;
+                    if (value.Nodes().Any() || instruction.Attributes().Any(item => !item.IsNamespaceDeclaration && item.Name != "name")
+                        || value.Attributes().Any(item => !item.IsNamespaceDeclaration && item.Name != "select"))
+                        throw new ArgumentException("This attribute instruction contains annotations that cannot be removed visually.");
+                    instruction.Remove();
+                }
+                else throw new ArgumentException("Choose a current output attribute for removal.");
                 changed = true;
             }
             foreach (var edit in request.Edits ?? [])
@@ -178,7 +225,11 @@ public static class XsltVisualProposal
                 var original = fields[int.Parse(edit.Id, CultureInfo.InvariantCulture)].Value;
                 if (edit.Value == original) continue;
                 changed = true;
-                if (target is XAttribute attribute) attribute.Value = edit.Value;
+                if (target is XAttribute attribute)
+                {
+                    var field = fields[int.Parse(edit.Id, CultureInfo.InvariantCulture)];
+                    attribute.Value = field.Transform is null ? edit.Value : FormatValueSelect(edit.Value, field.Transform);
+                }
                 else if (target is XCData cdata && (edit.Value.Contains('\r') || edit.Value.Contains("]]>", StringComparison.Ordinal)))
                     cdata.ReplaceWith(new XText(edit.Value));
                 else if (target is XText text) text.Value = edit.Value;
@@ -195,6 +246,79 @@ public static class XsltVisualProposal
         {
             throw new ArgumentException("Unable to analyze/propose XSLT; original source is unchanged: " + exception.Message, exception);
         }
+    }
+
+    private static bool IsEmptyLiteralOutput(XElement element) => element.Name.Namespace != Xsl
+        && element.Nodes().All(node => node is XElement child && CanonicalAttributeName(child) is not null);
+
+    private static string? QualifiedAttributeName(XAttribute attribute)
+    {
+        if (!Matches(attribute.Name.LocalName, @"\A" + Name + @"\z")) return null;
+        if (attribute.Name.Namespace == XNamespace.None) return attribute.Name.LocalName == "xmlns" ? null : attribute.Name.LocalName;
+        var owner = attribute.Parent;
+        if (owner is null) return null;
+        var prefix = owner.AncestorsAndSelf().SelectMany(element => element.Attributes())
+            .Where(item => item.IsNamespaceDeclaration && item.Name.LocalName != "xmlns" && !item.Name.LocalName.StartsWith("xml", StringComparison.OrdinalIgnoreCase)
+                && Matches(item.Name.LocalName, @"\A" + Name + @"\z"))
+            .Select(item => item.Name.LocalName)
+            .FirstOrDefault(candidate => owner.GetNamespaceOfPrefix(candidate) == attribute.Name.Namespace);
+        return prefix is null ? null : prefix + ":" + attribute.Name.LocalName;
+    }
+
+    internal static XName? CanonicalAttributeName(XElement element)
+    {
+        var owner = element.Parent;
+        var lexicalName = element.Attribute("name")?.Value;
+        if (element.Name != Xsl + "attribute" || owner is null || owner.Name.Namespace == Xsl
+            || lexicalName is null || !Matches(lexicalName, @"\A" + Name + @"\z")
+            || element.Nodes().Count() != 1 || element.FirstNode is not XElement value || value.Name != Xsl + "value-of"
+            || element.NodesBeforeSelf().Any(node => node is not XElement prior || prior.Name != Xsl + "attribute")) return null;
+        var colon = lexicalName.IndexOf(':');
+        var prefix = colon < 0 ? null : lexicalName[..colon];
+        if (prefix is null && lexicalName == "xmlns" || prefix is not null && prefix.StartsWith("xml", StringComparison.OrdinalIgnoreCase)) return null;
+        var ns = prefix is null ? XNamespace.None : element.GetNamespaceOfPrefix(prefix);
+        if (ns is null || ns == Xsl || ns == XNamespace.Xml || ns == XNamespace.Xmlns) return null;
+        var name = ns + (colon < 0 ? lexicalName : lexicalName[(colon + 1)..]);
+        if (owner.Attribute(name) is not null) return null;
+        foreach (var sibling in owner.Elements(Xsl + "attribute").Where(sibling => sibling != element))
+        {
+            var other = sibling.Attribute("name")?.Value;
+            if (other is null || !Matches(other, @"\A" + Name + @"\z")) continue;
+            var otherColon = other.IndexOf(':');
+            var otherNamespace = otherColon < 0 ? XNamespace.None : sibling.GetNamespaceOfPrefix(other[..otherColon]);
+            if (otherNamespace is not null && otherNamespace + (otherColon < 0 ? other : other[(otherColon + 1)..]) == name) return null;
+        }
+        return name;
+    }
+
+    private static (string Path, string Transform)? ParseValueSelect(string select)
+    {
+        if (Matches(select, @"\A" + Path + @"\z")) return (select, "none");
+        foreach (var operation in new[] { "normalize-space", "upper-ascii", "lower-ascii" })
+        {
+            var (prefix, suffix) = ValueSelectParts(operation);
+            if (!select.StartsWith(prefix, StringComparison.Ordinal) || !select.EndsWith(suffix, StringComparison.Ordinal)
+                || select.Length < prefix.Length + suffix.Length) continue;
+            var path = select[prefix.Length..(select.Length - suffix.Length)];
+            if (Matches(path, @"\A" + Path + @"\z")) return (path, operation);
+        }
+        return null;
+    }
+
+    private static (string Prefix, string Suffix) ValueSelectParts(string operation) => operation switch
+    {
+        "normalize-space" => ("normalize-space(", ")"),
+        "upper-ascii" => ("translate(", ",'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')"),
+        "lower-ascii" => ("translate(", ",'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')"),
+        _ => throw new ArgumentException("Choose a supported string transform.")
+    };
+
+    private static string FormatValueSelect(string path, string operation)
+    {
+        if (!Matches(path, @"\A" + Path + @"\z")) throw new ArgumentException("A string transform requires a simple namespace-aware source path.");
+        if (operation == "none") return path;
+        var (prefix, suffix) = ValueSelectParts(operation);
+        return prefix + path + suffix;
     }
 
     internal static string Serialize(XDocument document)

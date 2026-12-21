@@ -45,6 +45,8 @@
     margin: 0.5rem 1rem 0;
 }
 
+.mapping-drafts { max-height: min(25dvh, 12rem); overflow: auto; box-sizing: border-box; }
+
 .designer-save-bar {
     z-index: 20;
     display: flex;

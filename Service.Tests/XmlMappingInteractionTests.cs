@@ -139,8 +139,14 @@ public sealed class XmlMappingInteractionTests
             var map = JsonSerializer.Deserialize<XmlMappingViewModel>(added, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
             Assert.Equal("Number", Assert.Single(map.Fields).TargetPath);
             Assert.Equal("", map.Fields[0].Constant);
+            var emptyOutput = new Mulse.CompatibilityPack.XmlMappingEngine(renderer.Editor.Value).Transform("<In/>", TestContext.Current.CancellationToken);
+            Assert.Equal("", System.Xml.Linq.XDocument.Parse(emptyOutput).Root!.Element("Number")!.Value);
             Assert.True(renderer.ButtonDisabled(root, "Add constant to selected target"));
-            await renderer.DispatchAsync(root, "aria-label", "XML constant text", "onchange", new ChangeEventArgs { Value = "hello" });
+            await renderer.DispatchAsync(root, "aria-label", "Selected XML constant text", "oninput", new ChangeEventArgs { Value = "hello" });
+            Assert.Equal(added, renderer.Editor.Value);
+            await renderer.DispatchAsync(root, "aria-label", "Select target /Out/Repeated", "onclick", new MouseEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Select XML field /Out/Number", "onclick", new MouseEventArgs());
+            await renderer.DispatchAsync(root, "aria-label", "Selected XML constant text", "onchange", new ChangeEventArgs { Value = "hello" });
             var output = new Mulse.CompatibilityPack.XmlMappingEngine(renderer.Editor.Value).Transform("<In/>", TestContext.Current.CancellationToken);
             Assert.Equal("hello", System.Xml.Linq.XDocument.Parse(output).Root!.Element("Number")!.Value);
             await renderer.DispatchButtonAsync(root, "Undo map edit");
@@ -486,6 +492,59 @@ public sealed class XmlMappingInteractionTests
         Assert.Equal(["/s:In/s:Row"], connections[1].SourcePaths);
         Assert.Empty(connections[2].SourcePaths);
         Assert.Equal(before, JsonSerializer.Serialize(map));
+    }
+
+    [Fact]
+    public void SharedTreeProjection_JoinsAliasBranchesAndEndpointsWithoutChangingSavedPaths()
+    {
+        var map = new XmlMappingViewModel
+        {
+            TargetRoot = "t:Out", Namespaces = new() { ["s"] = "urn:source", ["t"] = "urn:target" },
+            Fields = [new() { SourcePath = "/s:In/s:Row/s:Value", TargetPath = "t:Row/t:Value" }],
+            Repeats = [new() { SourcePath = "/s:In/s:Row", TargetPath = "t:Row" }]
+        };
+        var sourceHints = XmlMappingGraph.InferTree("<a:In xmlns:a='urn:source'><a:Row><a:Value>A</a:Value></a:Row></a:In>", new Dictionary<string, string>(), out _)!;
+        var targetHints = XmlMappingGraph.InferTree("<b:Out xmlns:b='urn:target'><b:Row><b:Value>A</b:Value></b:Row></b:Out>", new Dictionary<string, string>(), out _)!;
+        var source = new XmlTreeMappingProjection.DisplayTree(XmlMappingGraph.Nodes(map, sourceHints, true, true), map.Namespaces);
+        var target = new XmlTreeMappingProjection.DisplayTree(XmlMappingGraph.Nodes(map, targetHints, false, true), map.Namespaces);
+        var before = JsonSerializer.Serialize(map);
+        var connections = XmlTreeMappingProjection.DisplayConnections(map, source, target);
+        Assert.Equal("/a:In/a:Row/a:Value", connections[0].SourcePaths.Single());
+        Assert.Equal("/b:Out/b:Row/b:Value", connections[0].TargetPath);
+        Assert.Equal("/a:In/a:Row", connections[1].SourcePaths.Single());
+        Assert.Equal("/b:Out/b:Row", connections[1].TargetPath);
+        Assert.Contains(source.Nodes, node => node.Path == connections[0].SourcePaths.Single() && node.Selection is not null);
+        Assert.Contains(target.Nodes, node => node.Path == connections[0].TargetPath && node.Selection is not null);
+        Assert.Equal("/b:Out/b:Row/t:New", target.Path("/t:Out/t:Row/t:New"));
+        Assert.Equal(before, JsonSerializer.Serialize(map));
+    }
+
+    [Fact]
+    public void SharedTreeProjection_PreservesAmbiguousNamespacePaths()
+    {
+        var map = new XmlMappingViewModel { Namespaces = new() { ["x"] = "urn:map" }, Fields = [new() { SourcePath = "/x:In/x:Value", TargetPath = "Value" }] };
+        var tree = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["x"] = "urn:sample" },
+            [new XmlSchemaRootViewModel("x:In", "/x:In", [new XmlSchemaFieldViewModel("/x:In/x:Value", "/In/Value", true, true, false, false, null)])]);
+        var nodes = XmlMappingGraph.Nodes(map, tree, true);
+        var display = new XmlTreeMappingProjection.DisplayTree(nodes, map.Namespaces);
+        Assert.Equal(nodes.Select(node => node.Path), display.Nodes.Select(node => node.Path));
+        Assert.Equal(2, display.Nodes.Count(node => node.Path == "/x:In/x:Value"));
+        Assert.Equal("/x:In/x:Value", display.Path("/x:In/x:Value"));
+    }
+
+    [Fact]
+    public void SharedTreeProjection_DoesNotAttachAbsentEndpointToDifferentNamespace()
+    {
+        var bindings = new Dictionary<string, string> { ["s"] = "urn:root", ["x"] = "urn:map" };
+        var tree = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["a"] = "urn:root", ["x"] = "urn:sample" },
+            [new XmlSchemaRootViewModel("a:In", "/a:In", [new XmlSchemaFieldViewModel("/a:In/x:Value", "/In/Value", true, true, false, false, null)])]);
+        var map = new XmlMappingViewModel { Namespaces = new(bindings) };
+        var display = new XmlTreeMappingProjection.DisplayTree(XmlMappingGraph.Nodes(map, tree, true), bindings);
+        Assert.Equal("/s:In/x:Value", display.Path("/s:In/x:Value"));
+        Assert.Equal("/a:In/x:Value", display.Path("/a:In/x:Value", tree.Namespaces));
+        Assert.Equal("s:In/x:Value", display.Path("s:In/x:Value"));
+        Assert.Equal("/s:In//x:Value", display.Path("/s:In//x:Value"));
+        Assert.Equal("/s:In/", display.Path("/s:In/"));
     }
 
     [Fact]

@@ -242,6 +242,42 @@ public sealed class TreeMappingCanvasTests
     }
 
     [Fact]
+    public async Task RevealNamedOutput_ExpandsFiltersAndPagesOnlyItsTargetOnce()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = new Dictionary<string, object?>
+            {
+                ["InputPaths"] = new[] { "/src/id" },
+                ["OutputPaths"] = Enumerable.Range(0, 2050).Select(index => $"/tgt/item{index:D4}").ToArray(),
+                ["InputSelected"] = EventCallback.Factory.Create<string>(new object(), _ => { }),
+                ["OutputSelected"] = EventCallback.Factory.Create<string>(new object(), _ => { })
+            };
+            var root = await renderer.MountSurfaceAsync(parameters);
+            await renderer.ClickAsync(root, "Collapse target /tgt");
+            await renderer.InputAsync(root, "Find target paths", "missing");
+            await renderer.InputAsync(root, "Find source paths", "src");
+            await renderer.InputAsync(root, "Find connections", "constant");
+            parameters["RevealOutput"] = ("/tgt/item2049", 1);
+            await renderer.ReplaceSurfaceAsync(root, parameters);
+            Assert.True(renderer.HasElement(root, "Select target /tgt/item2049"));
+            Assert.Contains("Target page 3 of 3", renderer.Text(root));
+            Assert.Equal("", renderer.Attribute(root, "Find target paths", "value") ?? "");
+            Assert.Equal("src", renderer.Attribute(root, "Find source paths", "value"));
+            Assert.Equal("constant", renderer.Attribute(root, "Find connections", "value"));
+            await renderer.InputAsync(root, "Find target paths", "other");
+            await renderer.ReplaceSurfaceAsync(root, parameters);
+            Assert.Equal("other", renderer.Attribute(root, "Find target paths", "value"));
+            parameters["RevealOutput"] = ("/tgt/not-present", 2);
+            await renderer.ReplaceSurfaceAsync(root, parameters);
+            Assert.Equal("other", renderer.Attribute(root, "Find target paths", "value"));
+            Assert.False(renderer.HasElement(root, "Select target /tgt/not-present"));
+        });
+    }
+
+    [Fact]
     public async Task LargeMaps_PageSearchAndNavigateEveryEndpointWithoutChangingConnections()
     {
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
@@ -420,6 +456,29 @@ public sealed class TreeMappingCanvasTests
             Assert.Contains("changed during the drag", renderer.Text(root));
             await renderer.ClickButtonAsync(root, "Undo map edit");
             Assert.Equal(original, settings["mappingJson"]);
+        });
+    }
+
+    [Fact]
+    public async Task Editor_ChangingConnectionKindRejectsInFlightDrag()
+    {
+        using var http = new HttpClient { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http)).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new CanvasRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var original = "{\"inputFields\":[\"/orders\"],\"outputFields\":[\"/lines\"]}";
+            var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+            var root = await renderer.MountEditorAsync(new Dictionary<string, object?> { ["Settings"] = settings });
+            await renderer.DragStartAsync(root, "Select source /orders");
+            await renderer.ChangeAsync(root, "Connection to create", "Array");
+            await renderer.DropAsync(root, "Select target /lines");
+            Assert.Equal(original, settings["mappingJson"]);
+            Assert.Contains("changed during the drag", renderer.Text(root));
+            await renderer.DragStartAsync(root, "Select source /orders");
+            await renderer.DropAsync(root, "Select target /lines");
+            Assert.Equal("Array", Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields).Kind);
         });
     }
 
@@ -642,6 +701,7 @@ public sealed class TreeMappingCanvasTests
         }
         public Task ClickAsync(int root, string label) => DispatchAsync(root, label, "onclick", new MouseEventArgs());
         public Task InputAsync(int root, string label, string value) => DispatchAsync(root, label, "oninput", new ChangeEventArgs { Value = value });
+        public Task ChangeAsync(int root, string label, string value) => DispatchAsync(root, label, "onchange", new ChangeEventArgs { Value = value });
         public Task DragStartAsync(int root, string label) => DispatchAsync(root, label, "ondragstart", new DragEventArgs());
         public Task DropAsync(int root, string label) => DispatchAsync(root, label, "ondrop", new DragEventArgs());
         private Task DispatchAsync(int root, string label, string eventName, EventArgs args)

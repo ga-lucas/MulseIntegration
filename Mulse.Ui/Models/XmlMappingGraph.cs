@@ -1,12 +1,13 @@
 namespace Mulse.Ui.Models;
 
-public sealed record XmlMappingGraphNode(string Path, string Key, int Depth, XmlSchemaSelectionViewModel? Selection, bool Mapped = false, bool Inferred = false)
+public sealed record XmlMappingGraphNode(string Path, string Key, int Depth, XmlSchemaSelectionViewModel? Selection, bool Mapped = false, bool Inferred = false, bool ConfiguredScope = false)
 {
+    public string? OriginalPath { get; init; }
     public bool CanConnect => Selection is { Field: { Scalar: true, Repeating: false, UnsupportedReason: null } };
     public bool Required => !Inferred && Selection?.Field.Required == true;
     public bool Unsupported => Selection is { Field: { UnsupportedReason: not null } } or { Field: { Scalar: false } };
-    /// <summary>Inferred hints observe one sample only, so optionality is unknown; only repetition seen in the sample is reported.</summary>
-    public string Cardinality => Inferred ? Selection?.Field.Repeating == true ? "repeats in sample" : "unknown"
+    /// <summary>Inferred hints observe one sample only; configured repeat scopes are identified separately.</summary>
+    public string Cardinality => Inferred ? ConfiguredScope ? Selection?.Field.SelfRepeating == true ? "repeat configured in map" : "inside configured repeat" : Selection?.Field.SelfRepeating == true ? "repeats in sample" : Selection?.Field.Repeating == true ? "inside repeat in sample" : "unknown"
         : Selection is not { } selection ? "unknown" : selection.Field.Repeating
         ? selection.Field.Required ? "1..*" : "0..*" : selection.Field.Required ? "1..1" : "0..1";
 }
@@ -58,7 +59,7 @@ public static class XmlMappingGraph
         static bool Within(string path, string scope) => path == scope || path.StartsWith(scope + "/", StringComparison.Ordinal);
         if (!Eligible(source) || !Eligible(target) || map.Repeats.Count >= 256 || map.RecordConditions.Count != 0
             || map.Fields.Any(field => field.Expression is not null || field.Condition is not null)
-            || ((map.Fields.Count != 0 || map.Repeats.Count != 0) && Key("/" + map.TargetRoot, map.Namespaces) != Key(target.Root.Path, target.Namespaces))
+            || ((map.Fields.Count != 0 || map.Repeats.Count != 0 || map.OutputContainers is { Count: > 0 }) && Key("/" + map.TargetRoot, map.Namespaces) != Key(target.Root.Path, target.Namespaces))
             || (map.SourceRoot is not null && Key("/" + map.SourceRoot, map.Namespaces) != Key(source.Root.Path, source.Namespaces))) return false;
 
         var sourceKey = Key(source.Field.Path, source.Namespaces);
@@ -79,12 +80,25 @@ public static class XmlMappingGraph
             if (Within(repeatSource, sourceKey) || Within(repeatTarget, targetKey)
                 || Within(sourceKey, repeatSource) != Within(targetKey, repeatTarget)) return false;
         }
-        return !map.Fields.Any(field =>
+        return !(map.OutputContainers ?? []).Any(path =>
+        {
+            var containerTarget = Key("/" + map.TargetRoot + "/" + path, map.Namespaces);
+            return Within(containerTarget, targetKey);
+        }) && !map.Fields.Any(field =>
         {
             var fieldTarget = Key("/" + map.TargetRoot + "/" + field.TargetPath, map.Namespaces);
             return Within(fieldTarget, targetKey) || Within(targetKey, fieldTarget)
                 || SourcePaths(field).Any(path => Within(Key(path, map.Namespaces), sourceKey));
         });
+    }
+
+    public static bool CanAddConstant(XmlMappingViewModel map, XmlSchemaSelectionViewModel target)
+    {
+        if (!target.Field.Scalar || target.Field.SelfRepeating || target.Field.GroupRepeating
+            || target.Field.UnsupportedReason is not null || target.Field.Path == target.Root.Path) return false;
+        var ancestors = target.Root.Fields.Where(field => field.SelfRepeating && target.Field.Path.StartsWith(field.Path + "/", StringComparison.Ordinal)).ToArray();
+        return (!target.Field.Repeating || ancestors.Length > 0) && ancestors.All(ancestor => map.Repeats.Any(repeat =>
+            Key("/" + map.TargetRoot + "/" + repeat.TargetPath, map.Namespaces) == Key(ancestor.Path, target.Namespaces)));
     }
 
     public static bool CanConnectWithinRepeats(XmlMappingViewModel map, XmlSchemaSelectionViewModel source, XmlSchemaSelectionViewModel target)
@@ -196,14 +210,21 @@ public static class XmlMappingGraph
         if (rootPath is null) { error = "Sample XML has no root element."; return null; }
         foreach (var path in order.Where(path => path != rootPath))
         {
-            var (children, repeating) = info[path];
+            var (children, selfRepeating) = info[path];
+            var repeating = selfRepeating;
+            var parent = path;
+            while (parent.LastIndexOf('/') is var separator && separator > 0)
+            {
+                parent = parent[..separator];
+                if (info.TryGetValue(parent, out var ancestor) && ancestor.Repeating) { repeating = true; break; }
+            }
             var local = "/" + string.Join("/", path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(segment =>
             {
                 var attribute = segment.StartsWith('@');
                 var name = attribute ? segment[1..] : segment;
                 return (attribute ? "@" : "") + name[(name.IndexOf(':') + 1)..];
             }));
-            fields.Add(new(path, local, !children, true, repeating, false, null));
+            fields.Add(new(path, local, !children, true, repeating, false, null, SelfRepeating: selfRepeating));
         }
         var rootName = rootPath[1..];
         return new(prefixes, [new(rootName, rootPath, fields)]);
@@ -216,20 +237,22 @@ public static class XmlMappingGraph
                 .Select(path => Key(path, map.Namespaces)).ToHashSet(StringComparer.Ordinal)
             : map.Fields.Select(field => Key("/" + map.TargetRoot + "/" + field.TargetPath, map.Namespaces)).ToHashSet(StringComparer.Ordinal);
         var nodes = new Dictionary<string, XmlMappingGraphNode>(StringComparer.Ordinal);
-        void Add(string path, IReadOnlyDictionary<string, string> namespaces, XmlSchemaSelectionViewModel? selection)
+        void Add(string path, IReadOnlyDictionary<string, string> namespaces, XmlSchemaSelectionViewModel? selection, bool configuredScope = false)
         {
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             for (var index = 0; index < segments.Length; index++)
             {
                 var prefix = "/" + string.Join("/", segments.Take(index + 1));
                 var key = Key(prefix, namespaces);
-                var candidate = new XmlMappingGraphNode(prefix, key, index, index == segments.Length - 1 ? selection : null, mappedKeys.Contains(key), inferred && selection is not null);
+                var last = index == segments.Length - 1;
+                var candidate = new XmlMappingGraphNode(prefix, key, index, last ? selection : null, mappedKeys.Contains(key), inferred && selection is not null, last && configuredScope);
                 if (!nodes.TryGetValue(key, out var existing)) nodes[key] = candidate;
                 else nodes[key] = existing with
                 {
                     Selection = candidate.Selection ?? existing.Selection,
                     Mapped = existing.Mapped || candidate.Mapped,
-                    Inferred = existing.Inferred || candidate.Inferred
+                    Inferred = existing.Inferred || candidate.Inferred,
+                    ConfiguredScope = candidate.Selection is null ? existing.ConfiguredScope : candidate.ConfiguredScope
                 };
             }
         }
@@ -237,11 +260,39 @@ public static class XmlMappingGraph
             foreach (var root in tree.Roots)
             {
                 Add(root.Path, tree.Namespaces, null);
-                foreach (var field in root.Fields) Add(field.Path, tree.Namespaces, new(root, field, tree.Namespaces));
+                if (!inferred || map.Repeats.Count == 0)
+                {
+                    foreach (var field in root.Fields) Add(field.Path, tree.Namespaces, new(root, field, tree.Namespaces));
+                    continue;
+                }
+                var repeatKeys = map.Repeats.Select(repeat => Key(source ? repeat.SourcePath : "/" + map.TargetRoot + "/" + repeat.TargetPath, map.Namespaces)).ToHashSet(StringComparer.Ordinal);
+                var fields = root.Fields.Select(field =>
+                {
+                    var key = Key(field.Path, tree.Namespaces);
+                    var self = !field.Scalar && repeatKeys.Contains(key);
+                    var parent = key;
+                    var inside = false;
+                    while (parent.LastIndexOf('/') is var separator && separator > 0)
+                    {
+                        parent = parent[..separator];
+                        if (repeatKeys.Contains(parent)) { inside = true; break; }
+                    }
+                    return field with { SelfRepeating = field.SelfRepeating || self, Repeating = field.Repeating || self || inside };
+                }).ToArray();
+                var projectedRoot = root with { Fields = fields };
+                for (var index = 0; index < fields.Length; index++)
+                {
+                    var field = fields[index];
+                    var original = root.Fields[index];
+                    Add(field.Path, tree.Namespaces, new(projectedRoot, field, tree.Namespaces),
+                        field.Repeating != original.Repeating || field.SelfRepeating != original.SelfRepeating);
+                }
             }
         foreach (var field in map.Fields)
             foreach (var path in source ? SourcePaths(field) : ["/" + map.TargetRoot + "/" + field.TargetPath])
                 if (!string.IsNullOrWhiteSpace(path)) Add(path, map.Namespaces, null);
+        if (!source)
+            foreach (var path in map.OutputContainers ?? []) Add("/" + map.TargetRoot + "/" + path, map.Namespaces, null);
         if (source)
             foreach (var record in map.RecordConditions.Where(record => record.Condition is not null))
                 foreach (var path in XmlFormula.SourcePaths(record.Condition!))

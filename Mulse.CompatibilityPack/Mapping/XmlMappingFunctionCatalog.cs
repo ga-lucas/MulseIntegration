@@ -15,7 +15,9 @@ public static class XmlMappingFunctionCatalog
 
     public static (int Min, int Max) Arity(XmlMappingFunction function) => function switch
     {
-        XmlMappingFunction.DateCurrentDate or XmlMappingFunction.DateCurrentDateTime or XmlMappingFunction.NewGuid => (0, 0),
+        XmlMappingFunction.DateCurrentDate or XmlMappingFunction.DateCurrentDateTime or XmlMappingFunction.NewGuid
+            or XmlMappingFunction.UtcDate or XmlMappingFunction.UtcTime or XmlMappingFunction.UtcDateTime
+            or XmlMappingFunction.FlowId or XmlMappingFunction.ExecutionId or XmlMappingFunction.ExecutionStartUtc => (0, 0),
         XmlMappingFunction.StringSize or XmlMappingFunction.StringUpperCase or XmlMappingFunction.MathInt
             or XmlMappingFunction.LogicalExistence or XmlMappingFunction.LogicalNot or XmlMappingFunction.StringLowerCase
             or XmlMappingFunction.StringTrim or XmlMappingFunction.DateNow or XmlMappingFunction.MathAbs
@@ -70,6 +72,12 @@ public static class XmlMappingFunctionCatalog
         XmlMappingFunction.MathDivide => "MathDivide(a, b): a / b with 15 significant digits; empty when not numeric or b is 0.",
         XmlMappingFunction.DateCurrentDate => "DateCurrentDate(): host local date as yyyy-MM-dd.",
         XmlMappingFunction.DateCurrentDateTime => "DateCurrentDateTime(): host local date and time as yyyy-MM-ddTHH:mm:ss.",
+        XmlMappingFunction.UtcDate => "UtcDate(): UTC date as yyyy-MM-dd, evaluated on each call.",
+        XmlMappingFunction.UtcTime => "UtcTime(): UTC time as HH:mm:ssZ, evaluated on each call.",
+        XmlMappingFunction.UtcDateTime => "UtcDateTime(): UTC date and time as yyyy-MM-ddTHH:mm:ssZ, evaluated on each call.",
+        XmlMappingFunction.FlowId => "FlowId(): flow ID from the execution context.",
+        XmlMappingFunction.ExecutionId => "ExecutionId(): execution ID from the execution context.",
+        XmlMappingFunction.ExecutionStartUtc => "ExecutionStartUtc(): execution start in UTC, in round-trip format.",
         XmlMappingFunction.LogicalGt => "LogicalGt(a, b): true when a > b (numeric when both are numbers, otherwise ordinal text).",
         XmlMappingFunction.LogicalEq => "LogicalEq(a, b): true when equal (numeric when both are numbers, otherwise ordinal, case-sensitive text).",
         XmlMappingFunction.LogicalNe => "LogicalNe(a, b): true when different (same comparison as LogicalEq).",

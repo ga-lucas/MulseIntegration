@@ -92,6 +92,11 @@ public sealed class ParsedDataMappingApiTests
             Assert.Contains("AllowTrustedPlugins=true", await deniedTransform.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             Assert.Equal(0, catalog.TransformCalls);
             Assert.Equal(releases, catalog.Releases);
+            var storedMap = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Transform", TargetPath = "/v", TransformModule = "stored-value-transform", TransformSettings = new() { ["reference"] = "sensitive", ["resolvedValue"] = "synthetic" } });
+            using var deniedStored = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", new ParsedDataPreviewRequestViewModel(storedMap, "{}", AllowTrustedPlugins: true), cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedStored.StatusCode);
+            Assert.Contains("does not resolve stored application values", await deniedStored.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(0, catalog.TransformCalls);
             var transformed = await client.PreviewParsedDataMappingAsync(new(transformMap, data.ParsedData, AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
             Assert.Equal("[{\"value\":\"001-mapped\"},{\"value\":\"002-mapped\"}]", transformed.OutputJson);
             Assert.Equal(2, catalog.TransformCalls);
@@ -148,6 +153,10 @@ public sealed class ParsedDataMappingApiTests
             Assert.Equal(HttpStatusCode.BadRequest, tooLarge.StatusCode);
             Assert.Contains("aggregate size limit", await tooLarge.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             var beforeRejected = catalog.ParserCalls;
+            using var deniedStoredUpstream = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", request with { Upstream = upstream with { Steps = [new("parsed-data-map-augment", new() { ["mappingJson"] = storedMap })] } }, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.BadRequest, deniedStoredUpstream.StatusCode);
+            Assert.Contains("does not resolve stored application values", await deniedStoredUpstream.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(beforeRejected, catalog.ParserCalls);
             foreach (var rejected in new[]
             {
                 request with { AllowTrustedPlugins = false },

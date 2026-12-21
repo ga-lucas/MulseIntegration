@@ -112,6 +112,117 @@ public sealed class XsltVisualProposalTests
         Assert.Equal("keep", xml.Root.Element("Other")!.Value);
     }
 
+    [Fact]
+    public async Task AttributeConnection_PreservesRepeatContextNamespacesAndExistingChildren()
+    {
+        var source = Wrap("<Result xmlns:o='urn:out'><xsl:for-each select='/Input/Item'><Row o:code='' keep='literal'><Child>keep</Child></Row></xsl:for-each></Result>");
+        var field = Assert.Single(Analyze(source).Fields, item => item.Label == "Output attribute Row/@{urn:out}code");
+        Assert.True(field.CanConnect);
+        var namespaces = new Dictionary<string, string> { ["src"] = "urn:input" };
+        var proposed = XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "src:Name", namespaces)), TestContext.Current.CancellationToken).ProposedXslt!;
+        var analysis = Analyze(proposed);
+        Assert.Equal("FullySupported", analysis.Classification);
+        var connected = Assert.Single(analysis.Fields, item => item.Label == "Source attribute path Row/@{urn:out}code");
+        Assert.Equal("src:Name", connected.Value);
+        Assert.Equal("none", connected.Transform);
+        var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input><Item><Name xmlns='urn:input'>first</Name><Name xmlns='urn:input'>ignored</Name></Item><Item/></Input>"), "application/xml", new Dictionary<string, string>())]);
+        var rendered = await new XsltRenderModule().RenderAsync(new("test", "attribute-connection", DateTimeOffset.UtcNow), batch,
+            new() { Module = "xslt-render", Settings = new() { ["xsltText"] = proposed } }, TestContext.Current.CancellationToken);
+        var text = Assert.Single(rendered.Payloads).GetText();
+        var rows = XDocument.Parse(text).Root!.Elements("Row").ToArray();
+        Assert.Equal(new[] { "first", "" }, rows.Select(row => (string?)row.Attribute(XName.Get("code", "urn:out"))));
+        Assert.All(rows, row => { Assert.Equal("literal", (string?)row.Attribute("keep")); Assert.Equal("keep", row.Element("Child")!.Value); });
+        Assert.DoesNotContain("urn:input", text, StringComparison.Ordinal);
+        var transformed = XsltVisualProposal.Analyze(new(proposed, Transform: new(connected.Id, "upper-ascii")), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("FIRST", (string?)XDocument.Parse(Preview(transformed, "<Input><Item><Name xmlns='urn:input'>first</Name></Item></Input>")).Root!.Element("Row")!.Attribute(XName.Get("code", "urn:out")));
+    }
+
+    [Fact]
+    public void AttributeConnection_LeavesEmptyElementTextConnectableAndRejectsReplacingLiterals()
+    {
+        var source = Wrap("<Result><Value code='' fixed='keep'/></Result>");
+        var analysis = Analyze(source);
+        var attribute = Assert.Single(analysis.Fields, item => item.Label == "Output attribute Value/@code");
+        var fixedAttribute = Assert.Single(analysis.Fields, item => item.Label == "Output attribute Value/@fixed");
+        Assert.False(fixedAttribute.CanConnect);
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new(fixedAttribute.Id, "/Input/Code")), TestContext.Current.CancellationToken));
+        var withAttribute = XsltVisualProposal.Analyze(new(source, Connection: new(attribute.Id, "/Input/Code")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var body = Assert.Single(Analyze(withAttribute).Fields, item => item.Label == "Text in Value");
+        Assert.True(body.CanConnect);
+        var withBody = XsltVisualProposal.Analyze(new(withAttribute, Connection: new(body.Id, "/Input/Text")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var result = XDocument.Parse(Preview(withBody, "<Input><Code>A</Code><Text>B</Text></Input>")).Root!.Element("Value")!;
+        Assert.Equal("A", (string?)result.Attribute("code"));
+        Assert.Equal("keep", (string?)result.Attribute("fixed"));
+        Assert.Equal("B", result.Value);
+        var reopened = Analyze(withBody);
+        Assert.Equal("FullySupported", reopened.Classification);
+        var attributePath = Assert.Single(reopened.Fields, item => item.Label == "Source attribute path Value/@code");
+        var edited = Analyze(withBody, new XsltVisualEdit(attributePath.Id, "/Input/Other")).ProposedXslt!;
+        Assert.Equal("C", (string?)XDocument.Parse(Preview(edited, "<Input><Code>A</Code><Text>B</Text><Other>C</Other></Input>")).Root!.Element("Value")!.Attribute("code"));
+    }
+
+    [Fact]
+    public void AttributeRemoval_OnlyRemovesTheSelectedLiteralOrConnectedAttribute()
+    {
+        var source = Wrap("<Result><xsl:for-each select='/Input/Item'><Row code='' keep='literal'><Value><xsl:value-of select='Name'/></Value></Row></xsl:for-each></Result>");
+        var analysis = Analyze(source);
+        var empty = Assert.Single(analysis.Fields, item => item.Label == "Output attribute Row/@code");
+        var literal = Assert.Single(analysis.Fields, item => item.Label == "Output attribute Row/@keep");
+        var withoutLiteral = XsltVisualProposal.Analyze(new(source, RemoveAttributeId: literal.Id), TestContext.Current.CancellationToken).ProposedXslt!;
+        var input = "<Input><Item><Name>A</Name></Item><Item><Name>B</Name></Item></Input>";
+        var expected = XDocument.Parse(Preview(source, input));
+        foreach (var row in expected.Root!.Elements("Row")) row.Attribute("keep")!.Remove();
+        Assert.True(XNode.DeepEquals(expected, XDocument.Parse(Preview(withoutLiteral, input))));
+        var connected = XsltVisualProposal.Analyze(new(source, Connection: new(empty.Id, "Name")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var connectedField = Assert.Single(Analyze(connected).Fields, item => item.Label == "Source attribute path Row/@code");
+        var removed = XsltVisualProposal.Analyze(new(connected, RemoveAttributeId: connectedField.Id), TestContext.Current.CancellationToken).ProposedXslt!;
+        var expectedConnected = XDocument.Parse(Preview(connected, input));
+        foreach (var row in expectedConnected.Root!.Elements("Row")) row.Attribute("code")!.Remove();
+        Assert.True(XNode.DeepEquals(expectedConnected, XDocument.Parse(Preview(removed, input))));
+        Assert.Equal("FullySupported", Analyze(removed).Classification);
+        var value = Assert.Single(analysis.Fields, item => item.Label == "Source value path");
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, RemoveAttributeId: value.Id), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, RemoveAttributeId: "missing"), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, [new(literal.Id, "changed")], RemoveAttributeId: literal.Id), TestContext.Current.CancellationToken));
+        Assert.Equal(source, Analyze(source).ProposedXslt);
+    }
+
+    [Fact]
+    public void AttributeRemoval_PreservesNamespacedSiblingsAndRejectsAnnotations()
+    {
+        var source = Wrap("<Result xmlns:o='urn:out'><Row o:code='' o:keep='yes'><Child/></Row></Result>");
+        var field = Assert.Single(Analyze(source).Fields, item => item.Label == "Output attribute Row/@{urn:out}code");
+        var connected = XsltVisualProposal.Analyze(new(source, Connection: new(field.Id, "/Input/Code")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var connectedField = Assert.Single(Analyze(connected).Fields, item => item.Label == "Source attribute path Row/@{urn:out}code");
+        var removed = XsltVisualProposal.Analyze(new(connected, RemoveAttributeId: connectedField.Id), TestContext.Current.CancellationToken).ProposedXslt!;
+        var row = XDocument.Parse(Preview(removed, "<Input><Code>A</Code></Input>")).Root!.Element("Row")!;
+        Assert.Null(row.Attribute(XName.Get("code", "urn:out")));
+        Assert.Equal("yes", (string?)row.Attribute(XName.Get("keep", "urn:out")));
+        Assert.NotNull(row.Element("Child"));
+        var annotated = Wrap("<Result><xsl:attribute name='code'><xsl:value-of select='/Input'><!--keep--></xsl:value-of></xsl:attribute></Result>");
+        var annotatedField = Assert.Single(Analyze(annotated).Fields, item => item.Label == "Source attribute path Result/@code");
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(annotated, RemoveAttributeId: annotatedField.Id), TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("<Result><xsl:attribute name='{Name}'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result><xsl:attribute name='code'>literal</xsl:attribute></Result>")]
+    [InlineData("<Result><Child/><xsl:attribute name='code'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result code='literal'><xsl:attribute name='code'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result><xsl:attribute name='code'><xsl:value-of select='/Input'/></xsl:attribute><xsl:attribute name='code'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result xmlns:a='urn:o' xmlns:b='urn:o'><xsl:attribute name='a:code'><xsl:value-of select='/Input'/></xsl:attribute><xsl:attribute name='b:code'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result><xsl:if test='/Input'><xsl:attribute name='code'><xsl:value-of select='/Input'/></xsl:attribute></xsl:if></Result>")]
+    [InlineData("<Result><xsl:attribute name='xml:space'><xsl:value-of select='/Input'/></xsl:attribute></Result>")]
+    [InlineData("<Result code='{/Input}'/>")]
+    public void AttributeConnection_UnsupportedFormsRemainReadOnly(string output)
+    {
+        var source = Wrap(output);
+        var analysis = Analyze(source);
+        Assert.NotEqual("FullySupported", analysis.Classification);
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, Connection: new("0", "/Input")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(source, RemoveAttributeId: "0"), TestContext.Current.CancellationToken));
+    }
+
     [Theory]
     [InlineData("//Value")]
     [InlineData("/Input/Value[1]")]
@@ -200,6 +311,61 @@ public sealed class XsltVisualProposalTests
     }
 
     [Theory]
+    [InlineData("none", "  a\tB é  ")]
+    [InlineData("normalize-space", "a B é")]
+    [InlineData("upper-ascii", "  A\tB é  ")]
+    [InlineData("lower-ascii", "  a\tb é  ")]
+    public async Task StringTransform_UsesNativeFirstMatchAndRepeatContext(string operation, string expected)
+    {
+        var source = Wrap("<Result><xsl:for-each select='/i:Input/i:Item'><Value><xsl:value-of select='i:Name'/></Value></xsl:for-each></Result>")
+            .Replace("xmlns:xsl=", "xmlns:i='urn:input' exclude-result-prefixes='i' xmlns:xsl=", StringComparison.Ordinal);
+        var field = Assert.Single(Analyze(source).Fields, item => item.Label == "Source value path");
+        var proposed = XsltVisualProposal.Analyze(new(source, Transform: new(field.Id, operation)), TestContext.Current.CancellationToken).ProposedXslt!;
+        if (operation == "none") Assert.Equal(source, proposed);
+        var reopened = Assert.Single(Analyze(proposed).Fields, item => item.Label == "Source value path");
+        Assert.Equal(operation, reopened.Transform);
+        Assert.Equal("i:Name", reopened.Value);
+        var batch = new IntegrationBatch([new("input.xml", BinaryData.FromString("<Input xmlns='urn:input'><Item><Name>  a&#9;B é  </Name><Name>ignored</Name></Item><Item/></Input>"), "application/xml", new Dictionary<string, string>())]);
+        var output = await new XsltRenderModule().RenderAsync(new("test", "string-transform", DateTimeOffset.UtcNow), batch,
+            new() { Module = "xslt-render", Settings = new() { ["xsltText"] = proposed } }, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { expected, "" }, XDocument.Parse(Assert.Single(output.Payloads).GetText()).Root!.Elements("Value").Select(item => item.Value));
+    }
+
+    [Fact]
+    public void StringTransform_ChangingPathReplacingAndRemovingPreservesSupportedOperations()
+    {
+        var field = Assert.Single(Analyze(Billing).Fields, item => item.Label == "Source value path");
+        var upper = XsltVisualProposal.Analyze(new(Billing, Transform: new(field.Id, "upper-ascii")), TestContext.Current.CancellationToken).ProposedXslt!;
+        var upperField = Assert.Single(Analyze(upper).Fields, item => item.Label == "Source value path");
+        Assert.Equal(upper, XsltVisualProposal.Analyze(new(upper, Transform: new(upperField.Id, "upper-ascii")), TestContext.Current.CancellationToken).ProposedXslt);
+        Assert.Equal(upper, Analyze(upper, new XsltVisualEdit(upperField.Id, upperField.Value)).ProposedXslt);
+        var changed = Analyze(upper, new XsltVisualEdit(upperField.Id, "b:Details/b:Other")).ProposedXslt!;
+        Assert.Equal("upper-ascii", Assert.Single(Analyze(changed).Fields, item => item.Label == "Source value path").Transform);
+        Assert.Equal("XYZ é", XDocument.Parse(Preview(changed, "<b:Billing xmlns:b='urn:billing'><b:Details><b:Other>xyz é</b:Other></b:Details></b:Billing>")).Root!.Element("Case")!.Value);
+        var lower = XsltVisualProposal.Analyze(new(upper, Transform: new(upperField.Id, "lower-ascii")), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("lower-ascii", Assert.Single(Analyze(lower).Fields, item => item.Label == "Source value path").Transform);
+        var plain = XsltVisualProposal.Analyze(new(upper, Transform: new(upperField.Id, "none")), TestContext.Current.CancellationToken).ProposedXslt!;
+        Assert.Equal("none", Assert.Single(Analyze(plain).Fields, item => item.Label == "Source value path").Transform);
+    }
+
+    [Fact]
+    public void StringTransform_RejectsInvalidAndCombinedRequests()
+    {
+        var fields = Analyze(Billing).Fields;
+        var source = Assert.Single(fields, item => item.Label == "Source value path");
+        var constant = Assert.Single(fields, item => item.Value == "demo");
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(Billing, Transform: new("missing", "none")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(Billing, Transform: new(constant.Id, "none")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(Billing, Transform: new(source.Id, "trim")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(Billing, [new(constant.Id, "changed")], Transform: new(source.Id, "none")), TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => XsltVisualProposal.Analyze(new(Billing, Connection: new(source.Id, "/Input"), Transform: new(source.Id, "none")), TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("<xsl:value-of select='normalize-space( /Input/A )'/>")]
+    [InlineData("<xsl:value-of select='/Input/A&#10;'/>")]
+    [InlineData("<xsl:value-of select='normalize-space(concat(/Input/A,/Input/B))'/>")]
+    [InlineData("<xsl:value-of select=\"translate(/Input/A, 'abc', 'ABC')\"/>")]
     [InlineData("<xsl:value-of select='concat(/Input/A, /Input/B)'/>")]
     [InlineData("<xsl:value-of select='/Input/Item[1]'/>")]
     [InlineData("<xsl:value-of select='//Item'/>")]

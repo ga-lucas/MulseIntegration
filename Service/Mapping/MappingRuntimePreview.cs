@@ -341,7 +341,7 @@ public static class MappingRuntimePreview
         }
     }
 
-    private sealed class TracingRenderInvoker(IRenderModuleInvoker inner, string? metadataKey, bool replaceFormatsOnEachCall,
+    internal sealed class TracingRenderInvoker(IRenderModuleInvoker inner, string? metadataKey, bool replaceFormatsOnEachCall,
         bool captureFormats, ScenarioBudget budget) : IRenderModuleInvoker
     {
         public List<string> OutputFormats { get; } = [];
@@ -434,7 +434,7 @@ public static class MappingRuntimePreview
         }
     }
 
-    private sealed class ScenarioBudget : IDisposable
+    internal sealed class ScenarioBudget : IDisposable
     {
         private const int MaxCalls = 128;
         private const int MaxTraceCharacters = 16_384;

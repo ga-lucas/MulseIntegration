@@ -8,6 +8,9 @@ public sealed record XmlMappingDefinition
     public Dictionary<string, string> Namespaces { get; init; } = new(StringComparer.Ordinal);
     public IReadOnlyList<XmlFieldMappingDefinition> Fields { get; init; } = [];
     public IReadOnlyList<XmlRepeatMappingDefinition> Repeats { get; init; } = [];
+    /// <summary>Version 2: element paths explicitly emitted even when they have no mapped child fields.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? OutputContainers { get; init; }
     /// <summary>Version 2: records that are written only when a condition holds, like a BizTalk logical functoid linked to a record.</summary>
     public IReadOnlyList<XmlRecordConditionDefinition> RecordConditions { get; init; } = [];
     /// <summary>Reusable functions (version 2). Imported script stubs live here until implemented.</summary>
@@ -142,7 +145,13 @@ public enum XmlMappingFunction
     CumulativeMax,
     CumulativeConcat,
     // BizTalk Index functoid (323): ported from its documented behavior (the i-th occurrence of each repeating ancestor); not compared with a compiled map.
-    IndexValue
+    IndexValue,
+    UtcDate,
+    UtcTime,
+    UtcDateTime,
+    FlowId,
+    ExecutionId,
+    ExecutionStartUtc
 }
 
 /// <summary>

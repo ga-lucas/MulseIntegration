@@ -63,6 +63,35 @@ public sealed class ParsedDataMappingTests
     }
 
     [Fact]
+    public void ObjectOnNull_IsOptInAndHonorsChildScopesAndMissingPolicies()
+    {
+        var field = new ParsedDataFieldMap
+        {
+            Kind = "Object", SourcePath = "/details", TargetPath = "/out",
+            Fields =
+            [
+                new() { Kind = "Constant", TargetPath = "/blank", ConstantJson = "\"\"" },
+                new() { SourceScope = "Parent", SourcePath = "/id", TargetPath = "/id" },
+                new() { SourcePath = "/absent", TargetPath = "/optional", Missing = "Null" },
+                new() { SourcePath = "/absent", TargetPath = "/omitted", Missing = "Omit" }
+            ]
+        };
+        var legacy = MapJson(field);
+        Assert.DoesNotContain("emitObjectOnNull", legacy, StringComparison.Ordinal);
+        Assert.Equal("[{\"out\":null}]", ParsedDataMapping.Map(legacy, "{\"id\":7,\"details\":null}", cancellationToken: TestContext.Current.CancellationToken));
+        field.EmitObjectOnNull = true;
+        var mapping = MapJson(field);
+        Assert.True(ParsedDataMapping.ReadMap(mapping).Fields[0].EmitObjectOnNull);
+        Assert.Equal("[{\"out\":{\"blank\":\"\",\"id\":7,\"optional\":null}}]", ParsedDataMapping.Map(mapping, "{\"id\":7,\"details\":null}", cancellationToken: TestContext.Current.CancellationToken));
+        field.Missing = "Omit";
+        Assert.Equal("[{}]", ParsedDataMapping.Map(MapJson(field), "{\"id\":7}", cancellationToken: TestContext.Current.CancellationToken));
+        field.Missing = "Null";
+        Assert.Equal("[{\"out\":{\"blank\":\"\",\"id\":7,\"optional\":null}}]", ParsedDataMapping.Map(MapJson(field), "{\"id\":7}", cancellationToken: TestContext.Current.CancellationToken));
+        field.Fields.Add(new() { SourcePath = "/required", TargetPath = "/required" });
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(MapJson(field), "{\"id\":7,\"details\":null}", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public void RecordSelection_MapsArraysObjectsScalarsNullAndConstants()
     {
         var map = new ParsedDataMap { RecordPath = "/data/rows", Fields = [new() { SourcePath = "", TargetPath = "/value" }, new() { Kind = "Constant", TargetPath = "/tag", ConstantJson = "true" }] };

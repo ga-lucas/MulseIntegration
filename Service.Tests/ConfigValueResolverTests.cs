@@ -191,6 +191,101 @@ public class ConfigValueResolverTests
     }
 
     [Fact]
+    public async Task ParsedMapStoredValue_ResolvesAsTextWithoutRecursiveExpansionAndReportsMissingReferences()
+    {
+        var value = "quotes \" and \\ slash\n{{config:not-expanded}}";
+        var state = new RuntimeMulseState { ConfigValues = { ["stored-name"] = value } };
+        var resolver = new ConfigValueResolver(new FakeRuntimeConfigurationStore(state));
+        var map = new Mulse.Modules.Mapping.ParsedDataMap { Fields = [new()
+        {
+            Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [new()
+            {
+                Kind = "Transform", TargetPath = "/value", TransformModule = "stored-value-transform",
+                TransformSettings = new() { ["reference"] = "stored-name", ["resolvedValue"] = "untrusted stale value" }
+            }]
+        }] };
+        var original = System.Text.Json.JsonSerializer.Serialize(map, Mulse.Modules.Mapping.ParsedDataMapping.JsonOptions);
+        var flow = new PipelineDefinition { Id = "stored", Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = original } }] };
+        var usage = Assert.Single(resolver.FindReferenceUsages([flow]));
+        Assert.Equal("stored-name", usage.Reference);
+        Assert.True(usage.IsResolved);
+        var resolvedFlow = resolver.Resolve(flow);
+        var resolved = resolvedFlow.Augments[0].Settings["mappingJson"];
+        Assert.Equal(original, flow.Augments[0].Settings["mappingJson"]);
+        Assert.Contains(("stored-value-transform", Mulse.Modules.Abstractions.ModuleKind.Transform), Service.Flows.FlowModuleDependencies.References(resolvedFlow));
+        var field = Assert.Single(Assert.Single(Mulse.Modules.Mapping.ParsedDataMapping.ReadMap(resolved).Fields).Fields);
+        Assert.Equal(value, field.TransformSettings["resolvedValue"]);
+        var module = new Mulse.Modules.BuiltIn.Transform.StoredValueTransformModule();
+        var output = await module.InvokeAsync(new("flow", "run", DateTimeOffset.UtcNow), [], new() { Settings = field.TransformSettings }, TestContext.Current.CancellationToken);
+        Assert.Equal(value, output!.GetValue<string>());
+        state.ConfigValues.Clear();
+        Assert.False(Assert.Single(resolver.FindReferenceUsages([flow])).IsResolved);
+        var error = Assert.Throws<InvalidOperationException>(() => resolver.Resolve(flow));
+        Assert.Contains("stored-name", error.Message);
+        Assert.DoesNotContain("untrusted stale value", error.Message);
+    }
+
+    [Fact]
+    public void ParsedMapEnvironmentValue_RequiresHostAllowlistAndDoesNotScanOtherNames()
+    {
+        var requested = new List<string>();
+        var policy = new MappingEnvironmentPolicy(["MULSE_TEST_ALLOWED"], name => { requested.Add(name); return "quoted \"value\"\n{{config:literal}}"; });
+        var map = new Mulse.Modules.Mapping.ParsedDataMap { Fields = [new()
+        {
+            Kind = "Transform", TargetPath = "/env", TransformModule = "stored-value-transform",
+            TransformSettings = new() { ["source"] = "environment", ["reference"] = "MULSE_TEST_ALLOWED" }
+        }] };
+        var json = System.Text.Json.JsonSerializer.Serialize(map, Mulse.Modules.Mapping.ParsedDataMapping.JsonOptions);
+        var flow = new PipelineDefinition { Id = "environment", Augments = [new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = json } }] };
+        var store = new FakeRuntimeConfigurationStore(new RuntimeMulseState());
+        Assert.Throws<InvalidOperationException>(() => new ConfigValueResolver(store).Resolve(flow));
+        var resolver = new ConfigValueResolver(store, policy);
+        Assert.Empty(resolver.FindReferenceUsages([flow]));
+        var resolved = resolver.Resolve(flow);
+        Assert.Equal(["MULSE_TEST_ALLOWED"], requested);
+        var field = Assert.Single(Mulse.Modules.Mapping.ParsedDataMapping.ReadMap(resolved.Augments[0].Settings["mappingJson"]).Fields);
+        Assert.Equal("quoted \"value\"\n{{config:literal}}", field.TransformSettings["resolvedValue"]);
+        Assert.Contains(("stored-value-transform", Mulse.Modules.Abstractions.ModuleKind.Transform), Service.Flows.FlowModuleDependencies.References(resolved));
+        map.Fields[0].TransformSettings["reference"] = "MULSE_TEST_DENIED";
+        flow.Augments[0].Settings["mappingJson"] = System.Text.Json.JsonSerializer.Serialize(map, Mulse.Modules.Mapping.ParsedDataMapping.JsonOptions);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve(flow));
+        Assert.Single(requested);
+        flow.Augments[0].Settings["mappingJson"] = flow.Augments[0].Settings["mappingJson"].Replace("stored-value-transform", "stored-value-trans\\u0066orm", StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve(flow));
+        Assert.Single(requested);
+        var missing = new MappingEnvironmentPolicy(["MULSE_TEST_DENIED"], _ => null);
+        Assert.Contains("not set", Assert.Throws<InvalidOperationException>(() => new ConfigValueResolver(store, missing).Resolve(flow)).Message);
+        Assert.Throws<ArgumentException>(() => new MappingEnvironmentPolicy(["NOT*ALLOWED"], _ => "value"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void DependencyDiscovery_PreservesBlankNestedMapDraftButStillChecksOtherInputs(string draft)
+    {
+        var stages = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new Mulse.Modules.Mapping.RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = draft }),
+            new Mulse.Modules.Mapping.RenderPipelineStage("{{config:renderer}}", new Dictionary<string, string>())
+        }, System.Text.Json.JsonSerializerOptions.Web);
+        var cases = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new Mulse.Modules.Mapping.RenderDispatchCase { Value = "A", Module = "render-pipeline", Settings = new() { ["stagesJson"] = stages } }
+        }, System.Text.Json.JsonSerializerOptions.Web);
+        var flow = new PipelineDefinition { Id = "draft", Deliveries = [new() { Render = new() { Module = "render-dispatch", Settings = new() { ["casesJson"] = cases } } }] };
+        var values = new Dictionary<string, string> { ["renderer"] = "json-render" };
+        var references = Service.Flows.FlowModuleDependencies.References(flow, values).ToArray();
+        Assert.Contains(("xml-mapping-render", ModuleKind.Render), references);
+        Assert.Contains(("json-render", ModuleKind.Render), references);
+        Assert.Equal(cases, flow.Deliveries[0].Render.Settings["casesJson"]);
+        Assert.Throws<ArgumentException>(() => ConfigValueResolver.SubstituteJson(cases, values, _ => { }, dependenciesOnly: false));
+        values.Clear();
+        Assert.Throws<ArgumentException>(() => Service.Flows.FlowModuleDependencies.References(flow, values).ToArray());
+        var malformed = stages.Replace(System.Text.Json.JsonSerializer.Serialize(draft), "\"{\"", StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => ConfigValueResolver.SubstituteJson(malformed, values, _ => { }, dependenciesOnly: true));
+    }
+
+    [Fact]
     public void FindReferenceUsages_ReportsResolvedAndUnresolvedTokensWithSettingPath()
     {
         var state = new RuntimeMulseState { ConfigValues = { ["ftp-host"] = "sftp.example.com" } };

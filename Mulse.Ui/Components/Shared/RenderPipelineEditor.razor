@@ -36,6 +36,8 @@
         {
             var index = _stages.IndexOf(stage);
             var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && module.Id.Equals(stage.Module, StringComparison.OrdinalIgnoreCase));
+            var stageSettings = stage.Settings;
+            var stageModule = stage.Module;
             <fieldset @key="stage">
                 <legend>Stage @(index + 1)</legend>
                 <label>Renderer
@@ -54,7 +56,7 @@
                     <button type="button" class="secondary-button" @onclick="ConfirmModuleChange">Replace renderer and clear settings</button>
                     <button type="button" class="secondary-button" @onclick="CancelModuleChange">Keep original renderer</button>
                 }
-                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" References="References" Changed="() => PersistChild(stage)" />
+                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" References="References" Changed="() => PersistChild(stage)" PipelineSample="() => PipelineSampleFor(stage, stageSettings, stageModule)" />
                 <button type="button" class="secondary-button" disabled="@(index == 0)" @onclick="() => Move(stage, -1)">Move stage earlier</button>
                 <button type="button" class="secondary-button" disabled="@(index == _stages.Count - 1)" @onclick="() => Move(stage, 1)">Move stage later</button>
                 <button type="button" class="secondary-button" @onclick="() => RequestRemove(stage)">Remove stage</button>
@@ -173,6 +175,9 @@
             : "The renderer stage changed; reopen the stage before editing.";
         return false;
     }
+    private string? PipelineSampleFor(Stage stage, Dictionary<string, string> settings, string module)
+        => IsCurrent(stage) && ReferenceEquals(stage.Settings, settings) && stage.Module == module
+            ? _testPreview?.SingleInputSampleFixture : null;
     private static bool Excluded(string module) => module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase) || module.Equals("render-dispatch", StringComparison.OrdinalIgnoreCase);
     private void Validate()
     {

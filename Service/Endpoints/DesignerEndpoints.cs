@@ -70,6 +70,18 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
+        app.MapPost("/api/flow-designer/xslt/structure/repeat", (XsltStructuralRepeatRequest request, HttpContext context, CancellationToken cancellationToken) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var protection = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                return TypedResults.Ok(new XsltStructuralProposal(protection).Repeat(request, cancellationToken));
+            })
+            .WithName("ProposeXsltStaticRepeat")
+            .WithSummary("Propose a repeat around a blank static output structure")
+            .WithDescription("A protected handle binds source, owner, revision and source path. The explicit absolute XPath is not schema validated; review source and compare synthetic output before applying.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         app.MapPost("/api/flow-designer/xslt/structure/reorder", (XsltStructuralReorderRequest request, HttpContext context, CancellationToken cancellationToken) =>
             {
                 context.Response.Headers.CacheControl = "no-store";

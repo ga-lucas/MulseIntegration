@@ -12,6 +12,10 @@ public static class ConfigValueEndpoints
             .WithName("GetConfigReferences").WithTags("Configuration")
             .WithSummary("List reference names without their stored values");
 
+        app.MapGet("/api/config-values/mapping-environment-names", (MappingEnvironmentPolicy policy) => TypedResults.Ok(policy.Names))
+            .WithName("GetMappingEnvironmentNames").WithTags("Configuration")
+            .WithSummary("List host-allowed environment variable names for mapping, without values");
+
         app.MapGet("/api/config-values", Ok<ConfigValueResponse[]> (IRuntimeConfigurationStore runtimeConfigurationStore, CancellationToken cancellationToken) =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -40,8 +44,8 @@ public static class ConfigValueEndpoints
                 return TypedResults.Ok(usages);
             })
             .WithName("GetConfigValueUsages")
-            .WithSummary("Find every {{config:...}}/{{secret:...}} reference used across all flows")
-            .WithDescription("Scans every flow's fetch, parse, augment, and delivery settings for {{config:reference}}/{{secret:reference}} placeholder tokens and reports where each is used and whether it currently has a stored value. Unresolved references are listed first so a UI can prioritize outstanding configuration follow-up work, whether the flow came from a BizTalk import or was hand-authored.")
+            .WithSummary("Find stored configuration references used across flows")
+            .WithDescription("Scans flow settings for {{config:reference}}/{{secret:reference}} tokens and explicit stored-value connections in top-level parsed-data maps, reporting where each is used and whether it has a value. Unresolved references are listed first.")
             .WithTags("Configuration")
             .Produces<ConfigReferenceUsageResponse[]>(StatusCodes.Status200OK);
 

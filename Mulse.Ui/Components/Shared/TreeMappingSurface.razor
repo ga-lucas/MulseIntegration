@@ -170,6 +170,7 @@
     [Parameter] public string? SelectedInput { get; set; }
     [Parameter] public string? SelectedOutput { get; set; }
     [Parameter] public int? SelectedConnection { get; set; }
+    [Parameter] public (string Path, int Revision)? RevealOutput { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<string> InputSelected { get; set; }
     [Parameter] public EventCallback<string> OutputSelected { get; set; }
@@ -220,7 +221,17 @@
     private int _targetPage;
     private int _connectionPage;
     private int? _revealedConnection;
-    protected override void OnParametersSet() => _revealedConnection = SelectedConnection;
+    private (string Path, int Revision)? _lastRevealOutput;
+    protected override void OnParametersSet()
+    {
+        _revealedConnection = SelectedConnection;
+        if (RevealOutput is { } request && request != _lastRevealOutput)
+        {
+            _lastRevealOutput = request;
+            if (BuildTree(Connections.Select(item => item.TargetPath).Concat(OutputPaths).Where(path => path.Length > 0)).Contains(request.Path, StringComparer.Ordinal))
+                RevealEndpoint(false, request.Path);
+        }
+    }
     private readonly HashSet<string> _collapsedSource = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedTarget = new(StringComparer.Ordinal);
     private static string Label(string path) => path.Length == 0 ? "(whole record)" : path;

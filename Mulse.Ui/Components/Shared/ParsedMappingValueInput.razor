@@ -3,13 +3,13 @@
 
 <div class="mapping-value">
     <select @key="_typeRevision" class="selector" aria-label="@($"{Label} type")" value="@_type" @onchange="TypeChangedAsync">
-        <option value="Text">Text</option><option value="Number">Number</option><option value="Boolean">Boolean</option><option value="Null">Null</option><option value="Json">Advanced JSON</option>
+        <option value="Text">Text</option><option value="Number">Number</option><option value="Boolean">Boolean</option><option value="Null">Null</option><option value="EmptyArray">Empty array</option><option value="EmptyObject">Empty object</option><option value="Json">Advanced JSON</option>
     </select>
     @if (_type == "Boolean")
     {
         <select class="selector" aria-label="@Label" value="@_text" @onchange="ValueChangedAsync"><option value="true">true</option><option value="false">false</option></select>
     }
-    else if (_type != "Null")
+    else if (_type is not ("Null" or "EmptyArray" or "EmptyObject"))
     {
         <input class="mapping-input" aria-label="@Label" inputmode="@(_type == "Number" ? "decimal" : null)" value="@(Drafts.Get(_draftKey) ?? _savedText)" @oninput="InputChanged" @onchange="ValueChangedAsync" />
     }
@@ -50,7 +50,10 @@
             _type = value.ValueKind switch
             {
                 JsonValueKind.String => "Text", JsonValueKind.Number => "Number",
-                JsonValueKind.True or JsonValueKind.False => "Boolean", JsonValueKind.Null => "Null", _ => "Json"
+                JsonValueKind.True or JsonValueKind.False => "Boolean", JsonValueKind.Null => "Null",
+                JsonValueKind.Array when value.GetArrayLength() == 0 => "EmptyArray",
+                JsonValueKind.Object when !value.EnumerateObject().Any() => "EmptyObject",
+                _ => "Json"
             };
             _savedText = _text = _type == "Text" ? value.GetString()! : Value;
         }
@@ -62,7 +65,7 @@
         _typeRevision++;
         CancelTypeChange();
         var next = args.Value?.ToString() ?? "Null";
-        if (next is not ("Text" or "Number" or "Boolean" or "Null" or "Json")) { _error = "Select a supported value type."; return; }
+        if (next is not ("Text" or "Number" or "Boolean" or "Null" or "EmptyArray" or "EmptyObject" or "Json")) { _error = "Select a supported value type."; return; }
         if (Drafts.Get(_draftKey) is not null)
         {
             _error = "Apply or discard the unapplied value before changing its type.";
@@ -91,7 +94,7 @@
     private async Task ApplyTypeAsync(string type)
     {
         _type = type;
-        _text = type switch { "Boolean" => "true", "Number" => "0", "Json" => "{}", _ => "" };
+        _text = type switch { "Boolean" => "true", "Number" => "0", "EmptyArray" => "[]", "EmptyObject" or "Json" => "{}", _ => "" };
         await SaveAsync();
     }
 

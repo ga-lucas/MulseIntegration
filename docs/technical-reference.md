@@ -681,6 +681,11 @@ choice. In Properties, click **Add renderer stage**, choose installed renderers,
 One to 32 stages are supported; nested pipelines and dispatch stages are deliberately rejected. These are
 ordinary native flows: no Billing source, import report or handwritten flow JSON is required.
 
+For a native XML map stage, **Copy pipeline input sample** in its Protocol copies the pipeline's single-input
+synthetic fixture into an empty stage fixture. It never overwrites a stage fixture or copies the pipeline's expected
+final output. Multiple-input fixtures are not copied. This is only a convenient sample: no earlier stage runs, and
+the pipeline input may not represent the selected stage's actual input. Both fixtures remain transient and independent.
+
 The **Durable ODX program** Properties now include **Outbound sends**: select a named source send, choose its
 loaded delivery module, configure settings/response capture, and use the same stage editor for its outbound
 pipeline. Replies are excluded from that selector. Missing modules, missing sends and malformed definitions
@@ -734,6 +739,11 @@ order; renderers that combine inputs therefore combine only that one payload. No
 first-match/default route is applied. All selections are checked before invoking any renderer;
 missing/unknown values fail explicitly. Renderer failures propagate; delivery remains the responsibility
 of the route after rendering.
+
+For a directly selected native XML choice, **Copy choice input sample** in Protocol copies the dispatch's
+synthetic input into an empty choice fixture. It does not overwrite that fixture or copy the expected output,
+and it does not execute selection, grouping or preceding flow steps. Fixtures are transient and independent.
+Named-message selection owners do not offer this copy because their parent preview is unsupported.
 
 Optionally choose **Group current batch by selection** (`batchMode=PerSelection`). Each distinct selection
 value is passed to its renderer once, with its input messages in original order. Groups execute in first-seen
@@ -1198,19 +1208,28 @@ late discovery and preview results are discarded after relevant changes.
    Test or **Add discovered target paths to this scope** under target discovery. These actions add only missing
    paths to the mapping draft, support undo and require saving the flow; they do not save sample values or attach
    a validation schema. Each path list is limited to 256 entries; an over-limit addition is rejected in full.
-   Unadded hints disappear on sample replacement, owner change or reopening. Existing saved paths remain unchanged.
+   Source and separate target-sample hints are invalidated when their respective sample is replaced; unadded hints
+   also disappear on owner change or reopening. Expected-output discovery is an explicit snapshot: changing the
+   expected output does not refresh its hints. Existing saved paths remain unchanged.
    A connection made using hints saves its source and target paths as part of the mapping. For nested records, set **Record path**
    (for example `/data/rows`) and discover again; changing it, replacing the source with a different record path,
    or supplying invalid source clears the old source hints. Mulse's `flat-file-parse` wraps its rows in `/records`;
    Excel/JSON root arrays use an empty record path.
    The selected array yields one output record per item; an object/scalar/null yields one. Empty arrays
    remain empty. Samples with several parsed payloads offer a payload selector for preview.
-3. Add output fields manually or discover them from a structured target sample. Click an input (including
-   **Whole record**) or drag it to **Connections** to create and select a mapping. Click an output to assign
+3. Add output fields manually, discover them from a structured target sample, or enter expected JSON output in
+   Protocol or Test and choose **Discover output fields from expected output**. Expected-output discovery replaces the root
+   target hints only after successful inspection, even when a nested scope is open; it leaves the separate target
+   sample untouched. Discover again after editing the example. Root hints project into nested object and repeat
+   scopes; they do not validate the output or persist sample values.
+   Click an input (including **Whole record**) or drag it to **Connections** to create and select a mapping. Click an output to assign
    the selected mapping, drag a connection onto an output, or drag an output onto a connection. Dragging an
    input directly onto an output creates a mapping too. **Select mapping** selects an existing connection;
-   **Add mapping / Add constant** remain available. Constant editors offer Text, Number, Boolean and Null;
-   text does not need JSON quotes. Advanced JSON remains available for existing structured constants.
+   **Add mapping / Add constant** remain available. Select a target on the tree and choose **Add constant** to
+   create a null value there; its editor appears beside the canvas. Choose Text and leave it blank for an empty
+   string, or retain Null for JSON null. Number, Boolean and Advanced JSON are also available; text does not need
+   JSON quotes. Selecting the connection again reopens its editor, including an unapplied draft while the current
+   scope remains open. Conditions and other connection settings remain under **Open connection settings**.
    Choose **Reads from: Transform** to use any installed transform module, including plugin transforms.
    Configure its settings and ordered field/constant inputs; use **Move up / Move down** to reorder.
    Dropping an input onto a transform adds an argument. Use **Transform chain** to compose several transforms.
@@ -1405,15 +1424,16 @@ workspace's instrumented XSLT; it runs in the service process and is neither a s
 Unsupported stages, paths and references are rejected before invocation. It does not execute the
 surrounding flow, fetch or delivery.
 
-A durable native named Render statement also offers an isolated synthetic preview. Supply one payload,
+A durable native named Render statement also offers a synthetic preview. Supply one payload,
 content type and metadata object for each distinct named input in first-use order; repeated arguments
 reuse that payload. It uses the statement's static inline XML map, inline XSLT or allowed renderer
 pipeline, preserves input order and returns the single named output's actual name, content type and
 metadata. Dynamic bindings, config/secret references and unsupported renderers are rejected. The
-endpoint limits request, fixture and final output sizes and uses a 15-second cooperative deadline;
-it does not separately bound intermediate pipeline stages, and renderer allocation may occur before
-output checks. It is not sandboxed or hard-time-limited, and does not execute preceding flow statements,
-persistent state or destinations. It is not a whole-flow or production-equivalence test.
+endpoint checks repeated named inputs and each renderer stage against the shared runtime-preview
+batch, metadata and whole-scenario work limits, with a 15-second cooperative deadline. Renderer
+allocation may occur before output checks. It is not sandboxed or hard-time-limited, and does not
+execute preceding flow statements, persistent state or destinations. It is not a whole-flow or
+production-equivalence test.
 
 The isolated custom-XSLT preview uses XSLT 1.0 with scripts/document resolution disabled and no
 resolver. It supports named and recursive templates, `apply-templates` with modes, template
@@ -1484,6 +1504,8 @@ single-map responses retain their top-level stylesheet and return no stage trace
 
 Custom XSLT editors (including selection choices and pipeline stages) open on **Graphical**, with **XSLT** and **Test** as separate views. The selected visible map automatically analyzes inline text; **Analyze inline XSLT** retries analysis. Service paths and missing inline text cannot be analyzed here. Unsupported or partially supported stylesheets show diagnostics and remain read-only. Source and runtime settings are in **XSLT**, and review, comparison and synthetic preview are in **Test**. Switching views retains the current visual draft and review.
 
+For an empty inline map, Protocol can copy the root name and namespace from expected XML into the new-map form, or **Review empty output structure from expected XML** and explicitly create the reviewed stylesheet. The latter produces up to 128 elements and attributes, discarding sample text and attribute values; attributes become editable empty literals, not source connections. Unsupported namespaces, including reserved XML/XSLT namespaces, and malformed XML are rejected. Repeated sibling paths are listed in review and combined into one empty element containing the union of observed child and attribute names, in first-observed order. This does not infer a repeat: the initial output contains that element once until a repeat is explicitly configured. It also infers no connections or validation. After creation, eligible empty attributes may be connected to a source separately; create any containing repeat first. A changed fixture, owner or pending mapping input invalidates the review. Creation changes only the flow draft, supports undo, and requires a separate save. The root-only shortcut does not infer child elements.
+
 Supported XSLT now opens on the same source-tree / connection / target-tree surface as parsed-data and native XML maps.
 Select a connection to edit that exact source-backed field in **Node properties**. Relative value paths resolve against
 the template match and enclosing repeats; absolute paths retain their document context. Namespace names use expanded
@@ -1506,7 +1528,8 @@ referenced XSLT paths remain available with their existing first-match semantics
 hint explains the required repeat context. A sample cannot prove optionality or cardinality when repetition is not observed.
 A namespaced source reuses a matching in-scope prefix or declares a fresh prefix locally on the value instruction without shadowing
 existing bindings. Changing inspected hints invalidates a hint-derived pending or reviewed proposal; the manual path
-draft remains available for review. Comparison and explicit apply remain required.
+draft remains available for review. Comparison and explicit apply remain required. An eligible empty literal attribute can also be connected: the proposal replaces that empty literal with a leading `xsl:attribute` containing one supported `xsl:value-of`, keeping source namespace declarations on the value instruction. Nonempty attributes cannot be replaced this way. Attribute names must have a supported simple name and an existing non-reserved output prefix when namespaced; XML-reserved attributes are excluded. Existing canonical instructions of this form are editable; arbitrary attribute instructions and attribute-value templates remain source-only. The target XSD and attribute type are not validated by this connection.
+Select a supported output attribute and choose **Review removing this attribute** to propose deleting its literal value or canonical connection. Compare, explicitly apply, and save the draft separately; undo restores the prior stylesheet. This does not check whether a target XSD requires the attribute. Instructions containing additional annotations cannot be removed visually, and pending or changed mapping inputs invalidate the review.
 This does not infer a loop or create output structure.
 Unsupported stylesheets do not receive a partial shared-tree projection; their original read-only graph remains available.
 
@@ -1534,9 +1557,13 @@ constant attributes/text, namespace-aware simple value paths, `for-each`, and si
 Existing paths, conditions and constants can be edited. Empty or whitespace-only literal leaves and empty `xsl:text`
 instructions also expose an editable text value, so a cleared constant can be restored after saving and reopening.
 XSLT whitespace rules still apply; use `xsl:text` or `xml:space` where significant whitespace must be retained.
-Elements with children or comments do not gain an empty text field. To retain the 512-field bound, optional empty or
+Elements with children or comments do not gain an empty text field, except when their only children are supported leading attribute instructions. To retain the 512-field bound, optional empty or
 whitespace-only controls are omitted with a visible notice if including them would exceed the limit; other fields remain available.
-Output element names, namespaces and template topology cannot be edited. Functions, variables/parameters, predicates,
+Supported value paths may also use canonical `normalize-space(path)` or canonical ASCII upper/lower `translate` expressions.
+Select a source-value field to choose plain value, XML-whitespace normalization or ASCII-only upper/lower case, then
+review the proposed transform. Non-ASCII letters are unchanged by case conversion; other function expressions remain
+source-only. Bounded reviewed output append, removal, reorder and repeat creation are described below; arbitrary output
+element names, namespaces and template topology are not freely editable. Variables/parameters, predicates,
 `//`, attribute-value templates, named/multiple templates and other
 instructions are source-only in this slice. Preview supports more features than visual proposals.
 Classification is **FullySupported**, **PartiallySupported** or **Unsupported**. Any unsupported construct leaves the
@@ -1570,6 +1597,18 @@ requires escaping may use equivalent text syntax. Source/output regions support 
 narrow widths. These automated safeguards do not replace browser/screen-reader verification.
 Path/reference-backed assets are never loaded; analyze a separate inline copy instead.
 
+To add a child output, select an eligible target, choose **Add child output to selected target**, enter a qualified
+name or choose a suggested XSD child, and optionally enter literal text. Leave the text empty for an empty element;
+after applying it can be connected or contain children. Literal text is limited to 65,536 characters and valid XML
+characters; spaces, tabs and line feeds are preserved, while carriage returns are rejected. A target XSD checks only
+the supported child sequence and cardinality, not the literal value or complete output validity. Review, compare and
+apply the proposal, then save the flow. In-progress name and text block saving and remain in the unapplied-input
+recovery panel if the operation is invalidated. Expand that panel to copy or discard them.
+
+Application config and secret references resolve in module settings at runtime; they are not a general graphical
+mapping source. Do not paste raw references into serialized XSLT expecting safe escaping or preview resolution.
+Environment variables are not exposed as a general mapping source.
+
 For a synthetic Billing presenter walkthrough, see `demo\TECHNICAL-DEMO.md` in the sibling
 `Mulse.SpaceTrax` repository. The walkthrough does not replace verification of the intended installed flow.
 
@@ -1591,7 +1630,11 @@ The product direction is one graphical tree-to-tree mapping experience for all m
 
 This is a goal, not the current implementation. Parsed-data and native XML maps share a tree-and-connection surface, with separate adapters and unchanged runtimes. Drag supported source fields onto targets or select them and use **Connect fields**. Compatible repeating records and source replacement require review; the first repeat may set an empty map's target root, with any change disclosed for confirmation. Nested repeats require matching parent scopes and lexical source prefixes, and scalar links inside matching repeat scopes are supported. A new scalar link cannot change the target root of a map with existing fields, repeats or record conditions. Select mapped fields, repeats or record conditions to open their settings. Inspect XSDs or infer synthetic sample hints to expose unmapped fields; saved paths without schema or sample information cannot create links on this surface. Cardinality and unsupported-node status are displayed for selections. XML formula value inputs are linked; condition inputs are not represented as value links. The map's saved XML definition remains authoritative, and further XML controls remain under **XML schema and advanced graphical controls**. Supported XSLT maps also use the shared tree surface, with exact-field property editing through the reviewed proposal workflow; their original source-structure graph is secondary. Selecting a source or target path opens its sole existing value or lists multiple values for explicit selection, including their scopes; selection alone does not create a connection. Drag a referenced source path or an eligible inspected XSD or sample source field to a unique empty output under a supported template or within existing simple repeats and conditional branches, or select both and choose **Review selected connection**, to build a proposal. Missing source prefixes are declared locally on the value instruction. The proposal uses an absolute XPath without a repeat and a relative XPath within the current repeat; both retain native first-match or empty-text behavior and do not infer a loop or condition. Ambiguous outputs and other control flow require explicit connection controls. Bounded static output append, removal and reorder and schema-assisted simple-string connections are available through reviewed proposals; other structural edits remain unavailable. The advanced XSLT outline is not a universal mapper.
 
+In the native XML tree, equivalent namespace prefixes are displayed consistently across connected paths when their expanded names are unambiguous. The displayed prefix may differ from the saved mapping or schema prefix; presentation does not rewrite either. Conflicting namespace identities are not merged, and ambiguous displayed paths cannot be selected for schema-based connections. Source paths inside repeats still need the lexical prefix required by the runtime.
+
 XSLT source and target XSD inspection and source XML sample inspection provide transient hints only; they do not attach validation or save inspection data. The interactive source sample is limited to 4,000 characters, is parsed without DTDs or external entities, and is separate from the comparison input. Hints and selections are scoped to the exact map owner, and late inspection responses from a previous owner are discarded. A workspace draft can restore its own inspection state when returning to that owner; without a shared workspace, switching owners clears the hints. Synthetic proposal comparison inputs are retained separately for each settings object during the editor session, restored on return to that object, and discarded when the editor is disposed; they are not saved with the flow. Replacing the settings object starts a separate fixture even if its contents are identical.
+
+For a bounded XSLT repeat, inspect a source XSD or sample, choose **Repeat** in **Connection to create**, then drag an inspected repeating source onto a unique existing blank output element or blank nested output structure. Alternatively select both paths and choose **Review selected repeat**. Each observed repeating ancestor is available. Inside existing simple repeats, a source below the current item creates a relative nested loop; skipping intervening repeating levels flattens them, so create each parent loop separately to preserve grouping. Empty literal attributes are retained on each output; mapped values, nonempty ordinary attributes, text, comments and instructions are not supported in the target structure. Conditional and other non-repeat enclosing controls are not supported. Source prefixes are reused from the output parent; a missing namespace can be declared on the stylesheet and excluded from result namespaces only if its URI and new prefix are absent from the existing stylesheet. A URI already declared elsewhere but unavailable at the output parent remains blocked to preserve namespace output. A selected target XSD blocks the proposal because cardinality and output schema are not checked. Compare the proposed source and synthetic output and apply explicitly; after applying, connect values inside the repeat. Select a unique target and choose **Add child output to selected target** to open structural append with that eligible parent selected. If an inspected target XSD supplies unambiguous direct-child names with existing namespace bindings, choose a name from the dropdown; otherwise enter a qualified name. Without a target XSD, choose **Attribute** in the output-type dropdown to create an empty or literal attribute instead. Unprefixed attributes have no namespace; prefixed attributes use an existing non-reserved binding. Existing attributes are never replaced, and braces and carriage returns are rejected in literal attribute values. A newly created empty attribute can be connected in a separate reviewed proposal. Attribute creation is unavailable when a target XSD is selected; element proposals check the supported schema sequence and must still be reviewed. Without a target XSD, append also works within a simple repeat on a literal container without direct XSLT instructions other than supported leading attribute instructions; previously connected attributes are preserved. Handles bind the operation, source path, stylesheet, owner and revision. Independent control siblings are preserved; automatically constructing missing output structures is not supported. Save the flow separately.
 
 XML workspace Test inputs, expected output, selection, preview-only XSLT copy and ordered XML parts are retained separately per owner and renderer while the preview component is mounted. Returning to the same owner restores its fixtures, but results are invalidated on owner changes and pending file loads or preview responses from another owner are discarded. Pipeline Test uses its enclosing pipeline owner, not its temporary reconstructed settings. Replacing the owner or disposing the preview component does not preserve fixtures; none are saved with the flow.
 
@@ -1628,9 +1671,17 @@ each source and target, including multi-input sources on different pages; choose
 connection** clears the connection search and returns to its card, even after browsing another page. **Show all paths** resets
 the trees, not the connection search. Navigation never edits the mapping or creates an undo entry. In parsed-data nested object
 and repeat scopes, saved input hints are combined with transient projections from the current, parent or root scope. Projected
-hints are not saved just by browsing; explicitly added hints remain editable. Removing a saved hint does not remove a matching
-projection from a parent. Each saved list retains its 256-hint limit, while the combined display may contain more than 256 paths;
-the shared-tree paging limit still applies. Changing canvas selection cancels a pending parsed-data removal review.
+hints are not saved just by browsing; explicitly added hints remain editable. Target sample paths also project into nested object
+and repeat scopes, removing the sample's array-item index for each repeat. Scope-local target discoveries are combined with those
+projections. These paths are hints, not validation or proof of cardinality, and are not saved unless explicitly added or used in a
+connection. Removing a saved hint does not remove a matching projection from a parent. Each saved list retains its 256-hint limit,
+while the combined display may contain more than 256 paths; the shared-tree paging limit still applies. Changing canvas selection
+cancels a pending parsed-data removal review.
+
+For parsed-data mapping, **Connection to create** defaults to copying a field or value. Choose an object or repeating array,
+then drag source to target or select both and use **Connect selected fields**. Open the selected child scope to map its fields.
+The choice resets to a field after creation or changing scopes; existing targets are not overwritten. A repeat uses the runtime's
+array semantics, not an inferred type guarantee: sample paths are hints and do not validate production values.
 
 Native XML shared-tree nodes show mapped state, XSD/sample/unverified provenance and cardinality, with a tooltip and accessible
 description for support and namespace details. A complex record is not a scalar field; a sample is not a schema or validation.
@@ -1651,10 +1702,22 @@ Explanatory guidance is behind **?** help controls: hover, focus with Tab, or cl
 press Escape or click again to dismiss. Errors, import-execution blocks and unsaved status remain visible.
 **Map settings** and **Field settings** remain secondary sections in the graphical XML editor. The authoritative JSON
 and synthetic test are in Source and Test respectively (the embedded workspace supplies its own Test view).
-Selecting a visual connection/operation or adding a field opens its field settings automatically. For native XML, select a
-supported, non-repeating scalar target from an inspected XSD or sample hint and choose **Add constant to selected target**.
-It creates an empty text constant and opens field settings so you can edit the value. The target root and namespaces must
-match the map; duplicates, overlapping fields and unsupported/repeating targets are rejected. Sample hints are not validation.
+Selecting a visual connection/operation or adding a field opens its field settings automatically. Selecting a native XML
+field on the shared tree also exposes **Add a transform** beside the canvas. Choose XML-whitespace normalization,
+ASCII-only upper/lower case, or a literal prefix/suffix; operations run in order, and removal requires review. This edits
+the same draft and undo history as the advanced controls. A selected parsed-data field, including inside a nested scope,
+likewise offers installed trim and upper/lower-case transform modules beside the canvas. When the concatenate module is installed,
+enter literal text and choose **Add prefix** or **Add suffix**. The input remains unapplied until added or discarded. These append
+ordinary ordered chain steps; reorder them or review removal beside the canvas. Open connection settings and expand **Transform chain**
+for other modules and arguments. Built-in trim uses .NET whitespace and case conversion uses invariant culture, not the native XML
+operations' rules. Concatenation converts inputs to text and skips null, so a null value yields the literal; missing and otherwise
+policies retain their configured behavior. The modules run as trusted in-process code; sample preview requires explicit trust and is not sandboxed. For native XML, select a
+supported scalar target from an inspected XSD or sample hint and choose **Add constant to selected target**.
+It creates an empty text constant and shows its value beside the canvas; leave it empty or enter text. The same draft is
+available in field settings and undo history. Inside repeating records, every observed repeating target ancestor must
+already have a configured repeat; the constant is written once per corresponding item. Independently repeating scalar
+fields and repeating groups are not supported here. The target root and namespaces must match the map; duplicate,
+overlapping and unsupported targets are rejected. Sample hints are not validation and cannot prove cardinality.
 In the shared tree, select a parsed-data connection or XML field and use **Review removing selected connection** (or the XML
 equivalent) to review deletion before confirming. Parsed-data object/repeat deletion also removes its child mappings; the review
 shows the direct-child count. A selected native XML repeat or record condition can likewise be removed from the canvas after
@@ -1676,9 +1739,11 @@ nested target, a reviewed action can add an initially true condition to its pare
 and inspect mapping, namespace, required/repeating and unsupported cues. Inspect source/target XSDs in the
 section above it, select a supported scalar field on each side, then choose **Connect fields**. Without either
 schema, use the manual connection controls to enter source and target paths. When a side has no inspected or
-saved XSD, **Infer paths from a sample XML** supplies session-only, explicitly inferred hints. Use synthetic
-data: the sample passes through the Blazor connection and is parsed in the UI server session, not by the
-mapping API. Values are discarded and the sample is not saved or used for runtime validation. A single sample
+saved XSD, **Infer paths from a sample XML** supplies session-only, explicitly inferred hints. Protocol can
+also discover both trees from the Test input and expected output before an empty map is created; open Design
+and explicitly start a map to connect them. Creation changes the draft and can be undone; saving the flow is
+separate. Use synthetic data: the sample passes through the Blazor connection and is parsed in the UI server
+session, not by the mapping API. Values are discarded and the sample is not saved or used for runtime validation. A single sample
 cannot establish types, optionality or true cardinality, and hint-based links fail on missing input by default.
 Drag supported source fields onto target fields, or select each and use the connection actions. With matching roots,
 compatible repeating source and target records can be reviewed and added alongside unrelated scalar mappings. Nested
@@ -1705,13 +1770,27 @@ limits are rejected without changing the map; matching namespace URIs reuse exis
 Optional-source to optional-target links start with Omit; review that policy in field settings.
 Select a connection or operation node to show that field's settings below the canvas; use **Add operation**
 to extend its chain, the operation controls to reorder or review removal, **Remove connection** to delete its
-assignment, or **Show all field settings** to return to the full editor. Constants and manually entered paths also appear visually. Connections are created by
-click selection (keyboard-accessible buttons), not by dragging; canvas layout is automatic, not freeform.
+assignment, or **Show all field settings** to return to the full editor. Constants and manually entered paths also appear visually. The shared tree supports dragging eligible fields or using keyboard-accessible selection and connection actions; the advanced canvas layout is automatic, not freeform.
 Attached validation XSDs reload on reopen, with visible errors and an explicit retry action. Inspected
 schemas are labeled separately and are not attached automatically. Without XSDs, saved paths remain visible;
 use manual paths or sample-derived hints to add links, understanding that those hints do not validate the data.
+When no target XSD is attached or inspected, **Name an XML output without a target schema**, above the tree, lets you choose the root or an existing parent and enter one QName or attribute name. The action dropdown selects a target to connect, an empty text value, an empty container, or a temporary parent. An empty container is an element that is emitted even without child fields; choose it as a parent to add children later. It works inside configured repeat scopes. Selecting it on the target tree offers reviewed removal of its explicit marker, without deleting child fields; a repeat or condition may need another child afterward. A temporary parent instead does not change the map or create an element until a child is mapped. Reopening derives parent choices from saved fields, explicit containers and configured records, not unused temporary choices. Existing scalar, repeating or unsupported sample paths cannot become new non-repeating parents. Use **Enter a full output path instead** for manual nested paths. An empty text output creates an empty constant; selecting a named output merely places an unverified target on the tree. Naming a target or adding an empty output reveals its ancestors and page and clears the target filter; source and connection filters are unchanged. Rejected creation retains the name. A manual path cannot establish cardinality or validate output; existing sample metadata takes precedence for matching paths. To create a repeating output, select an inspected repeating source record, name an element under the root or matching configured parent repeat, and choose **Review repeating output from selected source**. If source hints come only from a sample and a record appears once, **Review treating selected record as repeating** explicitly makes that choice instead; the review explains that repetition was not observed. Confirm the review and then add its child fields; the name is retained on cancel or stale review. Sample observations do not prove cardinality. Configured repeat scopes are labeled separately from observed sample repeats and do not attach validation. This action rejects independently repeating scalars, repeating groups, overlaps and maps with record conditions or formula fields. Source fields inside repeats must match configured scopes. A scalar path cannot name or contain a configured repeating record. Map, target-hint or named-output changes invalidate an in-flight drag, and pending work blocks application.
+For a named output, target-sample field and ancestor hints are matched by expanded XML name, including when prefixes differ. A parent observed as scalar or unsupported cannot be used as a record, and a parent observed repeating requires a matching configured repeat scope, even when the new child is absent from the sample. A sampled scalar cannot be changed into a repeating record through the named-repeat gesture. These conservative checks use observations as hints, not validation.
+
+Compatible non-scalar records from a target sample also appear in the parent dropdown when their namespace prefixes are usable by the map. A record under an observed repeat is offered only after each corresponding repeat is configured. These choices do not attach a schema or prove cardinality; changing the sample can make a selected parent unavailable.
+
 The scrollable canvas and field forms edit the same definition; there is no separate unsaved graph or
 execution-approval switch.
+
+Select an eligible unmapped target and open **Add a runtime value** to add a value without a source. Native XML choices include UTC date (`yyyy-MM-dd`), UTC time (`HH:mm:ssZ`), UTC date and time (`yyyy-MM-ddTHH:mm:ssZ`), existing host-local date/date-time, a new GUID, flow ID, execution ID and execution start in UTC (`O` round-trip format). These are zero-argument XML mapping functions evaluated for each field rendering, including repeat items; current time and GUID may differ across records, previews and retries. Flow ID, execution ID and start come from the supplied execution context; workspace and runtime previews use a synthetic context. Evaluating a context value without a supplied context fails. Generated XSLT needs the Mulse extension object configured with the execution context and is not standalone XSLT. The same scalar and configured-repeat restrictions as constant creation apply.
+
+In a parsed-data map, **Create an output** lets you name a field in the current root, object or repeat scope without first providing a target sample. Add empty text, null, an empty array or empty object as a constant; add an object and edit its fields; or choose a value for the named target. The last choice may add a path to the mapping draft, but not an output mapping: connect a source or add a runtime, stored or environment value for it to appear in the output. Naming a target or adding an empty constant reveals it on the tree, clearing the target filter and opening its ancestors and page when necessary; source and connection filters are unchanged. An editable object uses the current input as its child context. Newly created objects also create an object when that input is null; their child mappings still apply their own missing-input policies, and a parent mapping set to omit missing input remains omitted. Existing object templates continue to output null for null input unless **Create an object when input is null** is enabled in the object mapping settings. An empty object constant always remains an empty object. Slash and tilde are literal characters in the field name. Select a constant connection to edit its value or choose a different type. These actions change the mapping draft and support undo; save the flow to persist it.
+
+Select an unmapped target and choose **Runtime value** to create a zero-input `runtime-value-transform` mapping. Choices are UTC date, time or date-time (the same second-precision formats above), flow ID, execution ID, execution start in UTC (`O` round-trip format), or a new GUID. Current time and GUID are evaluated per mapped field; flow ID, execution ID and start come from the supplied execution context. A preview uses a synthetic context and requires explicit trust for in-process transform plugins. These runtime choices do not read process environment variables, stored configuration, secrets or orchestration state.
+
+For a top-level parsed-data mapping augment, **Add a stored application value** selects a stored reference by name and requires a review because the actual value is written to the output. The shared store does not classify secrets separately: only select values the output destination is authorized to receive. **Add an environment variable** loads names explicitly allowed by the service host; it never lists the whole environment. The host administrator can configure an array of exact names under `Mulse:Mapping:AllowedEnvironmentVariables`, for example `Mulse__Mapping__AllowedEnvironmentVariables__0=PUBLIC_REGION` in host configuration. Names must start with an ASCII letter or underscore and contain only ASCII letters, digits or underscores, with at most 128 names of up to 128 characters each. The list is read at service startup; by default no environment names are allowed. The selected variable must also exist in the service process. Allowing a name permits its value, potentially a secret, to be emitted by mapping authors; do not allow sensitive names without appropriate authorization.
+
+The saved map contains the reference and source, not the value. The host resolves it with flow settings during execution setup, safely serializes it as JSON text, preserves empty strings where provided by the source and does not recursively expand tokens in the value. The resolved text is used for each mapped field during that flow execution; missing values or non-allowlisted environment names fail the run, and the resolved mapping must remain within the 262144-character limit. The preview API and upstream inspection reject these transforms, even with trusted plugins enabled. In Test, you can explicitly substitute one synthetic text value, including empty text, for every direct stored/environment field in a temporary preview copy. This does not read the store or environment, check existence or allowlisting, or establish production equivalence; configured transforms inside advanced chains remain unsupported. Neither the substitute nor the temporary copy is saved. This shortcut does not support native XML maps or nested control-flow owners. Save the flow separately to persist the mapping.
 
 Configure the target root, namespace prefixes and field mappings, then **Create flow / Save flow**.
 The versioned model is saved in that node's `mappingJson` setting and survives reopen and duplication.
@@ -1738,6 +1817,7 @@ Sample XML and preview results are not saved, and edits invalidate results. The 
 It does not run the flow, fetch data, deliver output, or approve an imported draft.
 
 Version 1 requires exactly one scalar element/attribute per source field, including empty values.
+Version 2 can explicitly emit up to 256 element paths in `outputContainers`, independently of scalar `fields`. Paths are relative to the target root, use configured prefixes, and cannot be attributes, duplicates by expanded name, or overlap a scalar at or above the container. A container may contain mapped descendants and may be inside a configured repeat or condition. Existing fields determine output order first; additional container-only branches follow in container declaration order. A definition may contain containers without scalar fields. Older engine versions reject this new property rather than silently ignoring it. Adding a container upgrades a version 1 map to version 2; no property is written to older maps that do not use containers.
 Version 2 adds explicit **Error / Omit / Default** missing-source policies. Omit suppresses an absent
 field; Default inserts the supplied literal only when absent. Present empty values are not missing.
 Repeated/complex values, duplicate/overlapping targets, unknown versions, undeclared prefixes,

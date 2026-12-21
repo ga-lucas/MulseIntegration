@@ -16,6 +16,18 @@
         </div>
         <div hidden="@(_view != XmlMapView.Protocol)" aria-label="XML protocol fixtures">
             <label class="field-label">Sample input for Test (not saved)<textarea class="sample-textarea" aria-label="Protocol XML test input" value="@_testPreview?.SampleFixture" @oninput="SetProtocolSampleAsync"></textarea></label>
+            @if (PipelineSample is not null)
+            {
+                <button type="button" class="secondary-button" @onclick="CopyPipelineSampleAsync">Copy pipeline input sample</button>
+                <p class="field-hint">Copies the pipeline's single synthetic input into an empty stage fixture. This is not an intermediate stage output and does not run earlier stages.</p>
+                @if (_copyNotice is not null) { <p role="status">@_copyNotice</p> }
+            }
+            @if (ChoiceSample is not null)
+            {
+                <button type="button" class="secondary-button" @onclick="CopyChoiceSampleAsync">Copy choice input sample</button>
+                <p class="field-hint">Copies the dispatch's synthetic input into an empty choice fixture. This does not execute selection, preceding flow steps or batch grouping.</p>
+                @if (_copyNotice is not null) { <p role="status">@_copyNotice</p> }
+            }
             <label class="field-label">Expected output for Test (optional, not saved)<textarea class="sample-textarea" aria-label="Protocol XML expected output" value="@_testPreview?.ExpectedFixture" @oninput="SetProtocolExpectedAsync"></textarea></label>
             @if (_testPreview?.FixtureError is { } fixtureError) { <p role="alert">@fixtureError</p> }
         </div>
@@ -46,11 +58,29 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public Func<string?>? PipelineSample { get; set; }
+    [Parameter] public Func<string?>? ChoiceSample { get; set; }
     [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     private XmlMapView _view;
     private XmlMapPreview? _testPreview;
+    private string? _copyNotice;
     private Task SetProtocolSampleAsync(ChangeEventArgs args) => _testPreview?.SetProtocolSampleAsync(args) ?? Task.CompletedTask;
     private Task SetProtocolExpectedAsync(ChangeEventArgs args) => _testPreview?.SetProtocolExpectedAsync(args) ?? Task.CompletedTask;
+    private Task CopyPipelineSampleAsync() => CopySampleAsync(PipelineSample, true);
+    private Task CopyChoiceSampleAsync() => CopySampleAsync(ChoiceSample, false);
+    private async Task CopySampleAsync(Func<string?>? source, bool pipeline)
+    {
+        var destination = pipeline ? "stage" : "choice";
+        if (!ReferenceEquals(_ownerSettings, Settings) || _module != Module || _mappingJson != Settings.GetValueOrDefault("mappingJson", "") || !(MappingEditorActive ?? true))
+        { _copyNotice = $"The map owner or source changed; reopen this {destination} before copying."; return; }
+        if (_testPreview is null || !string.IsNullOrEmpty(_testPreview.SampleFixture))
+        { _copyNotice = $"Clear the {destination} input first; its existing fixture was not changed."; return; }
+        var sample = source?.Invoke();
+        if (string.IsNullOrWhiteSpace(sample))
+        { _copyNotice = pipeline ? "Enter a single-input pipeline sample first; multiple-input fixtures cannot be copied here." : "Enter a dispatch input sample and select this choice before copying."; return; }
+        await _testPreview.SetProtocolSampleAsync(new ChangeEventArgs { Value = sample });
+        _copyNotice = _testPreview.FixtureError is null ? $"{(pipeline ? "Pipeline" : "Dispatch")} input copied as a transient {destination} sample." : null;
+    }
     private readonly CancellationTokenSource _lifetime = new();
     private string? _xslt, _error, _mappingJson, _module;
     private Dictionary<string, string>? _ownerSettings;
@@ -65,7 +95,7 @@
         _mappingJson = json;
         _revision++;
         _busy = false;
-        _xslt = _error = null;
+        _xslt = _error = _copyNotice = null;
     }
     private async Task ShowXsltAsync()
     {

@@ -21,7 +21,7 @@
         }
     </div>
     <TreeMappingSurface InputPaths="@SourceTreePaths" OutputPaths="OutputPaths" Connections="@Connections"
-                        SelectedInput="@SelectedInput" SelectedOutput="@SelectedOutput" SelectedConnection="@SelectedIndex" Disabled="@Disabled"
+                        SelectedInput="@SelectedInput" SelectedOutput="@SelectedOutput" SelectedConnection="@SelectedIndex" RevealOutput="@RevealOutput" Disabled="@Disabled"
                         InputSelected="InputSelected" OutputSelected="OutputSelected" ConnectionSelected="SelectConnection"
                         PathsDropped="PathsDropped" DropRejected="DropRejected" DragScope="@DragScope" DragRevision="@DragRevision"
                         DragSourceIdentity="@DragSourceIdentity" DragTargetIdentity="@DragTargetIdentity" />
@@ -34,6 +34,7 @@
     [Parameter] public string? SelectedInput { get; set; }
     [Parameter] public string? SelectedOutput { get; set; }
     [Parameter] public ParsedDataFieldViewModel? SelectedMapping { get; set; }
+    [Parameter] public (string Path, int Revision)? RevealOutput { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<string> InputSelected { get; set; }
     [Parameter] public EventCallback<string> OutputSelected { get; set; }

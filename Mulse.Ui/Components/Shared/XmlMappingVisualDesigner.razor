@@ -21,7 +21,29 @@
         <span aria-live="polite">Source: @(_treeSourcePath ?? "none selected")</span>
         <span aria-live="polite">Target: @(_treeTargetPath ?? "none selected")</span>
         <button class="secondary-button" disabled="@(!CanConnectSelected || TargetOccupied)" @onclick="ConnectAsync">Connect fields</button>
-        <button type="button" class="secondary-button" disabled="@(_target is null || !CanConnectTarget(_target) || TargetOccupied)" @onclick="AddConstantAsync">Add constant to selected target</button>
+        <button type="button" class="secondary-button" disabled="@(_target is null || !XmlMappingGraph.CanAddConstant(Map, _target) || TargetOccupied)" @onclick="AddConstantAsync">Add constant to selected target</button>
+        @if (_target is not null && XmlMappingGraph.CanAddConstant(Map, _target) && !TargetOccupied)
+        {
+            <details>
+            <summary>Add a runtime value</summary>
+            <label>Runtime value
+                <select class="selector" aria-label="XML runtime value" @bind="_runtimeValue">
+                    <option value="">Choose a runtime value</option>
+                    <option value="UtcDateTime">Current date and time (UTC)</option>
+                    <option value="UtcDate">Current date (UTC)</option>
+                    <option value="UtcTime">Current time (UTC)</option>
+                    <option value="DateCurrentDateTime">Current date and time (host local)</option>
+                    <option value="DateCurrentDate">Current date (host local)</option>
+                    <option value="NewGuid">New unique ID (GUID)</option>
+                    <option value="FlowId">Flow ID</option>
+                    <option value="ExecutionId">Execution ID</option>
+                    <option value="ExecutionStartUtc">Execution start (UTC)</option>
+                </select>
+            </label>
+            <button type="button" class="secondary-button" disabled="@string.IsNullOrEmpty(_runtimeValue)" @onclick="AddRuntimeValueAsync">Add runtime value to selected target</button>
+            <span class="field-hint">Current time and GUID are evaluated per field; execution values come from the flow context. Preview uses a synthetic context; retries may differ.</span>
+            </details>
+        }
         @if (_source is not null && _target is not null && XmlMappingGraph.CanCreateRepeat(Map, _source, _target))
         {
             <button type="button" class="secondary-button" @onclick="CreateRepeatAsync">Review repeating-record connection</button>
@@ -51,9 +73,65 @@
     <p class="field-hint">Source: @(SourceTree is not null ? "inspected XSDs" : _savedSource is not null ? "saved validation XSDs" : _inferredSource is not null ? "sample hints" : "saved paths only") / Target: @(TargetTree is not null ? "inspected XSDs" : _savedTarget is not null ? "saved validation XSDs" : _inferredTarget is not null ? "sample hints" : "saved paths only")
         <HelpTooltip Label="Schema trees">Upload/inspect XSDs above to expose unmapped fields. Attached schemas reload on reopen. Inspection does not attach runtime validation. Without schemas, paths are unverified and can be manually linked; links start with fail-on-missing behavior. Scalar fields inside matching configured repeat scopes can be linked; independently repeating and unsupported fields cannot. Optional-source to optional-target links start with Omit; review the policy in field settings.</HelpTooltip>
     </p>
+    @if (_target is not null && !TargetOccupied && _target.Field is { Scalar: true, Repeating: true, SelfRepeating: false, GroupRepeating: false, UnsupportedReason: null })
+    {
+        <p role="status">@(XmlMappingGraph.CanAddConstant(Map, _target)
+            ? "This output is inside configured repeats. A constant is written once per corresponding item."
+            : "To add a constant here, first configure each repeating target ancestor. A source connection also needs matching source repeat scopes.")</p>
+    }
+    @if (Map.TargetSchemas.Count == 0 && TargetTree is null && _savedTarget is null)
+    {
+        <details class="manual-paths">
+            <summary>Name an XML output without a target schema</summary>
+            <p>Choose a parent and name a field. To emit an element even without child fields, add an empty container; you can add its children later. A temporary parent appears only when a child is mapped. Names are not checked against a schema. For a repeating output, select a source record and review the repeat; otherwise select the output and connect a source or add a value. A sample may show only one item even when more are expected.</p>
+            @{ var parents = ManualOutputParents(); }
+            <label>Inside
+                <select class="selector" aria-label="XML output parent" value="@_namedOutputParent" @onchange="SetNamedOutputParent">
+                    <option value="">Root: /@Map.TargetRoot</option>
+                    @if (_namedOutputParent.Length > 0 && !parents.Contains(_namedOutputParent, StringComparer.Ordinal))
+                    { <option value="@_namedOutputParent">Unavailable: @_namedOutputParent</option> }
+                    @foreach (var parent in parents) { <option value="@parent">/@Map.TargetRoot/@parent</option> }
+                </select>
+            </label>
+            <label>Output name
+                <input class="mapping-input" aria-label="New XML output name" placeholder="Value or @@attribute" value="@Inputs.Get(_namedOutputKey)" @oninput='e => UpdateManualInput(_namedOutputKey, NamedOutputDescription, e.Value?.ToString())' />
+            </label>
+            <label>What to create
+                <select class="selector" aria-label="XML output action" @bind="_namedOutputAction">
+                    <option value="@NamedOutputAction.Select">A target to connect</option>
+                    <option value="@NamedOutputAction.EmptyText">An empty text value</option>
+                    <option value="@NamedOutputAction.Container">An empty container</option>
+                    <option value="@NamedOutputAction.TemporaryParent">A temporary parent (not emitted)</option>
+                </select>
+            </label>
+            <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(Inputs.Get(_namedOutputKey))" @onclick="RunNamedOutputActionAsync">@NamedOutputActionLabel</button>
+            @if (_source?.Field is { Scalar: false, SelfRepeating: true, GroupRepeating: false, UnsupportedReason: null })
+            {
+                <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(Inputs.Get(_namedOutputKey))" @onclick="ReviewNamedRepeatAsync">Review repeating output from selected source</button>
+            }
+            else if (CanDeclareSampleRepeat())
+            {
+                <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(Inputs.Get(_namedOutputKey))" @onclick="ReviewNamedRepeatAsync">Review treating selected record as repeating</button>
+            }
+            @if (Inputs.Get(_namedOutputKey) is not null)
+            { <button type="button" class="secondary-button" @onclick='() => Inputs.Remove(_namedOutputKey)'>Discard output name draft</button> }
+            <details>
+                <summary>Enter a full output path instead</summary>
+                <p>Enter a QName path relative to the configured target root, such as Details/Value. It is not checked against a schema.</p>
+                <label>Output path
+                    <input class="mapping-input" aria-label="Manual XML output for value" placeholder="Result/Value" value="@ManualValueTarget" @oninput='e => UpdateManualInput(_manualValueTargetKey, "Manual XML output for value", e.Value?.ToString())' />
+                </label>
+                <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(ManualValueTarget)" @onclick="SelectManualValueTarget">Select output for a value</button>
+                @if (Inputs.Get(_manualValueTargetKey) is not null)
+                { <button type="button" class="secondary-button" @onclick='() => Inputs.Remove(_manualValueTargetKey)'>Discard output path draft</button> }
+            </details>
+        </details>
+    }
     @{
-        var allSources = XmlMappingGraph.Nodes(Map, SourceTree ?? _savedSource ?? _inferredSource, true, SourceTree is null && _savedSource is null && _inferredSource is not null);
-        var allTargets = XmlMappingGraph.Nodes(Map, TargetTree ?? _savedTarget ?? _inferredTarget, false, TargetTree is null && _savedTarget is null && _inferredTarget is not null);
+        var sourceDisplay = SourceDisplay();
+        var targetDisplay = TargetDisplay();
+        var allSources = sourceDisplay.Nodes;
+        var allTargets = targetDisplay.Nodes;
         var sourceDetails = NodeDetails(allSources);
         var targetDetails = NodeDetails(allTargets);
         var sources = XmlMappingGraph.VisibleNodes(allSources, _sourceSearch, _collapsedSource);
@@ -80,11 +158,76 @@
         { <p role="status">Target: @targetDetail.Description</p> }
         <TreeMappingSurface InputPaths="@allSources.Select(node => node.Path).ToArray()" OutputPaths="@allTargets.Select(node => node.Path).ToArray()"
                             InputDetails="@sourceDetails" OutputDetails="@targetDetails"
-                            Connections="@XmlTreeMappingProjection.Connections(Map)" SelectedInput="@_treeSourcePath" SelectedOutput="@_treeTargetPath"
-                            SelectedConnection="@TreeSelectedIndex" InputSelected="SelectTreeSource" OutputSelected="SelectTreeTarget" ConnectionSelected="SelectTreeConnectionAsync"
-                            DragScope="@Map" DragRevision="@MapRevision" DragSourceIdentity="@(SourceTree ?? _savedSource ?? _inferredSource)" DragTargetIdentity="@(TargetTree ?? _savedTarget ?? _inferredTarget)"
+                            Connections="@XmlTreeMappingProjection.DisplayConnections(Map, sourceDisplay, targetDisplay)" SelectedInput="@_treeSourcePath" SelectedOutput="@_treeTargetPath"
+                            SelectedConnection="@TreeSelectedIndex" RevealOutput="@_revealNamedTarget" InputSelected="SelectTreeSource" OutputSelected="SelectTreeTarget" ConnectionSelected="SelectTreeConnectionAsync"
+                            DragScope="@Map" DragRevision="@MapRevision" DragSourceIdentity="@(SourceTree ?? _savedSource ?? _inferredSource)" DragTargetIdentity="@TargetDragIdentity()"
                             PathsDropped="DropTreePathsAsync" DropRejected="RejectStaleDrop" />
     </section>
+    @if (_treeTargetPath is not null)
+    {
+        @foreach (var container in (Map.OutputContainers ?? []).Where(path => targetDisplay.Path("/" + Map.TargetRoot + "/" + path, Map.Namespaces) == _treeTargetPath))
+        {
+            <section aria-label="Selected XML container">
+                <p>This element is explicitly emitted even when it has no mapped child values.</p>
+                <button type="button" class="secondary-button" @onclick="() => RemoveContainer.InvokeAsync(container)">Review removing empty-container marker</button>
+            </section>
+        }
+    }
+    @if (SelectedField is { Expression: { Kind: "Function", Function: not null } } runtimeField && runtimeField.Expression.Arguments.Count == 0 && RuntimeValueLabel(runtimeField.Expression.Function) is { } runtimeLabel && Map.Fields.Contains(runtimeField))
+    {
+        <section aria-label="Selected XML runtime value">
+            <h4>Value for @runtimeField.TargetPath</h4>
+            <p>@runtimeLabel. Preview uses a synthetic context; current time and GUID are evaluated per field and retries may differ.</p>
+        </section>
+    }
+    @if (SelectedField is { Constant: not null, Expression: null } selectedConstant && Map.Fields.Contains(selectedConstant))
+    {
+        <section aria-label="Selected XML constant">
+            <h4>Value for @selectedConstant.TargetPath</h4>
+            <label>Constant text (empty allowed)
+                <input class="mapping-input" aria-label="Selected XML constant text" value="@ConstantText(selectedConstant)" @oninput="e => UpdateConstantText.InvokeAsync((selectedConstant, e.Value?.ToString()))" @onchange="e => CommitConstantText.InvokeAsync((selectedConstant, e.Value?.ToString()))" />
+            </label>
+        </section>
+    }
+    @if (SelectedField is { } selectedField && Map.Fields.Contains(selectedField))
+    {
+        <section aria-label="Selected XML connection transforms">
+            <h4>Transform @selectedField.TargetPath</h4>
+            <p class="field-hint">Operations run in order after the field value is read. ASCII case changes leave other letters unchanged; whitespace normalization uses XML whitespace.</p>
+            @if (selectedField.Operations.Count > 0)
+            {
+                <ol>
+                    @foreach (var operation in selectedField.Operations)
+                    {
+                        var position = selectedField.Operations.IndexOf(operation) + 1;
+                        <li @key="operation">
+                            <label>Operation @position
+                                <select @key='(operation, "quick-kind", OperationSelectRevision)' class="selector" aria-label="@($"Transform {position} for {selectedField.TargetPath}")" value="@operation.Kind" @onchange="e => ChangeOperationKind.InvokeAsync((selectedField, operation, e.Value?.ToString()))">
+                                    @foreach (var kind in OperationKinds) { <option value="@kind">@OperationLabel(kind)</option> }
+                                </select>
+                            </label>
+                            @if (operation.Kind is "Prefix" or "Suffix")
+                            {
+                                <label>Text to add
+                                    <input class="mapping-input" maxlength="4096" aria-label="@($"Transform {position} text for {selectedField.TargetPath}")" value="@OperationArgument(operation)" @oninput="e => UpdateOperationArgument.InvokeAsync((selectedField, operation, e.Value?.ToString()))" @onchange="e => CommitOperationArgument.InvokeAsync((selectedField, operation, e.Value?.ToString()))" />
+                                </label>
+                            }
+                            <button type="button" class="secondary-button" aria-label="@($"Move transform {position} up for {selectedField.TargetPath}")" disabled="@(position == 1)" @onclick="() => MoveOperation.InvokeAsync((selectedField, operation, -1))">Move up</button>
+                            <button type="button" class="secondary-button" aria-label="@($"Move transform {position} down for {selectedField.TargetPath}")" disabled="@(position == selectedField.Operations.Count)" @onclick="() => MoveOperation.InvokeAsync((selectedField, operation, 1))">Move down</button>
+                            <button type="button" class="secondary-button" aria-label="@($"Remove transform {position} for {selectedField.TargetPath}")" @onclick="() => RemoveOperation.InvokeAsync((selectedField, operation))">Remove</button>
+                        </li>
+                    }
+                </ol>
+            }
+            <label>Add a transform
+                <select @key='(selectedField, "new-transform")' class="selector" aria-label="Choose XML transform" @bind="_newOperationKind">
+                    <option value="">Choose a transform</option>
+                    @foreach (var kind in OperationKinds) { <option value="@kind">@OperationLabel(kind)</option> }
+                </select>
+            </label>
+            <button type="button" class="secondary-button" disabled="@(string.IsNullOrEmpty(_newOperationKind) || selectedField.Operations.Count >= 16)" @onclick="() => AddChosenOperation.InvokeAsync((selectedField, _newOperationKind))">Add selected transform</button>
+        </section>
+    }
     <details>
     <summary>XML schema and advanced graphical controls</summary>
     <div class="tree-tools">
@@ -364,7 +507,8 @@
                                 @if (node.Inferred) { <span class="tree-cue inferred">Inferred hint</span> }
                                 else { <span class="tree-cue">@(node.Required ? "Required" : "Optional")</span> }
                                 <span class="tree-cue cardinality">@node.Cardinality</span>
-                                @if (node.Selection.Field is { Scalar: true, Repeating: true, SelfRepeating: false, UnsupportedReason: null } && !node.Inferred) { <span class="tree-cue">Needs repeat scope</span> }
+                                @if (node.Selection.Field is { Scalar: true, Repeating: true, SelfRepeating: false, GroupRepeating: false, UnsupportedReason: null } && !node.Inferred)
+                                { <span class="tree-cue">@(XmlMappingGraph.CanAddConstant(Map, node.Selection) ? "Repeat scope configured" : "Needs repeat scope")</span> }
                                 else if (node.Unsupported || !CanConnectTarget(node.Selection)) { <span class="tree-cue unsupported">Unsupported link</span> }
                             }
                             @if (NamespaceLabel(node, Map.Namespaces) is { Length: > 0 } namespaceLabel)
@@ -416,6 +560,7 @@
     [Parameter, EditorRequired] public XmlMappingViewModel Map { get; set; } = new();
     [Parameter] public int MapRevision { get; set; }
     [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
+    [Parameter] public Func<bool> CanSelectManualValueTarget { get; set; } = () => true;
     [Parameter] public XmlSchemaTreeViewModel? SourceTree { get; set; }
     [Parameter] public XmlSchemaTreeViewModel? TargetTree { get; set; }
     [Parameter] public XmlFieldMappingViewModel? SelectedField { get; set; }
@@ -426,6 +571,9 @@
     [Parameter] public Func<XmlFieldMappingViewModel, string> VisualCondition { get; set; } = field => field.Condition is null ? string.Empty : XmlFormula.Format(field.Condition);
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> UpdateVisualCondition { get; set; }
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> CommitVisualCondition { get; set; }
+    [Parameter] public Func<XmlFieldMappingViewModel, string> ConstantText { get; set; } = field => field.Constant ?? string.Empty;
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> UpdateConstantText { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string? Text)> CommitConstantText { get; set; }
     [Parameter] public int OperationSelectRevision { get; set; }
     [Parameter] public IReadOnlyList<string> OperationKinds { get; set; } = [];
     [Parameter] public IReadOnlyList<string> WrapperFunctions { get; set; } = [];
@@ -444,12 +592,17 @@
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, bool Value)> ChangeFirstOccurrence { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> Connected { get; set; }
     [Parameter] public EventCallback<XmlSchemaSelectionViewModel> AddConstant { get; set; }
+    [Parameter] public EventCallback<XmlNamedOutputRequest> AddNamedConstant { get; set; }
+    [Parameter] public EventCallback<XmlNamedOutputRequest> AddNamedContainer { get; set; }
+    [Parameter] public EventCallback<string> RemoveContainer { get; set; }
+    [Parameter] public EventCallback<(XmlSchemaSelectionViewModel Target, string Function)> AddRuntimeValue { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> CreateRepeat { get; set; }
     /// <summary>Asks the owner to review and, once confirmed, replace only the source of the field occupying the selected target.</summary>
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> ReplaceSource { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> AppendSource { get; set; }
     [Parameter] public EventCallback<XmlFieldMappingViewModel?> Selected { get; set; }
     [Parameter] public EventCallback<XmlFieldMappingViewModel> AddOperation { get; set; }
+    [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, string Kind)> AddChosenOperation { get; set; }
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation, int Direction)> MoveOperation { get; set; }
     [Parameter] public EventCallback<(XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation)> RemoveOperation { get; set; }
     [Parameter] public EventCallback<XmlFieldMappingViewModel> Removed { get; set; }
@@ -480,9 +633,12 @@
             case XmlRecordConditionViewModel condition: await SelectRecordConditionAsync(condition); break;
         }
     }
+    private XmlTreeMappingProjection.DisplayTree SourceDisplay() => new(XmlMappingGraph.Nodes(Map, SourceTree ?? _savedSource ?? _inferredSource, true,
+        SourceTree is null && _savedSource is null && _inferredSource is not null), Map.Namespaces);
+    private XmlTreeMappingProjection.DisplayTree TargetDisplay() => new(TargetNodes(), Map.Namespaces);
     private void SelectTreeSource(string path)
     {
-        var matches = XmlMappingGraph.Nodes(Map, SourceTree ?? _savedSource ?? _inferredSource, true).Where(candidate => candidate.Path == path).ToArray();
+        var matches = SourceDisplay().Nodes.Where(candidate => candidate.Path == path).ToArray();
         if (matches.Length > 1)
         {
             _source = null; _treeSourcePath = null;
@@ -490,9 +646,38 @@
         }
         else if (matches.Length == 1) SelectSource(matches[0]);
     }
+    private IReadOnlyList<XmlMappingGraphNode> TargetNodes()
+    {
+        var nodes = XmlMappingGraph.Nodes(Map, TargetTree ?? _savedTarget ?? _inferredTarget, false,
+            TargetTree is null && _savedTarget is null && _inferredTarget is not null).ToList();
+        if (_manualValueSelection is not { } manual || !ReferenceEquals(_manualValueMap, Map)
+            || MapRevision != _manualValueMapRevision || Map.TargetSchemas.Count > 0 || TargetTree is not null || _savedTarget is not null)
+            return nodes;
+        var manualKey = XmlMappingGraph.Key(manual.Field.Path, manual.Namespaces);
+        var matches = nodes.Where(node => node.Path == manual.Field.Path || node.Key == manualKey).ToArray();
+        if (matches.Length > 1 || matches.Any(node => node.Selection is not null || node.Key != manualKey))
+            return nodes;
+        var node = new XmlMappingGraphNode(manual.Field.Path, manualKey,
+            manual.Field.Path.Count(character => character == '/') - 1, manual, matches.SingleOrDefault()?.Mapped ?? false);
+        if (matches.Length == 1) nodes[nodes.IndexOf(matches[0])] = node;
+        else nodes.Add(node);
+        return nodes;
+    }
+    private object? _targetDragTree, _targetDragManual, _targetDragIdentity;
+    private object TargetDragIdentity()
+    {
+        var tree = TargetTree ?? _savedTarget ?? _inferredTarget;
+        if (_targetDragIdentity is null || !ReferenceEquals(_targetDragTree, tree) || !ReferenceEquals(_targetDragManual, _manualValueSelection))
+        {
+            _targetDragTree = tree;
+            _targetDragManual = _manualValueSelection;
+            _targetDragIdentity = new object();
+        }
+        return _targetDragIdentity;
+    }
     private void SelectTreeTarget(string path)
     {
-        var matches = XmlMappingGraph.Nodes(Map, TargetTree ?? _savedTarget ?? _inferredTarget, false).Where(candidate => candidate.Path == path).ToArray();
+        var matches = TargetDisplay().Nodes.Where(candidate => candidate.Path == path).ToArray();
         if (matches.Length > 1)
         {
             _target = null; _treeTargetPath = null;
@@ -516,6 +701,12 @@
     }
     private XmlSchemaSelectionViewModel? _source;
     private XmlSchemaSelectionViewModel? _target;
+    private XmlSchemaSelectionViewModel? _manualValueSelection;
+    private XmlMappingViewModel? _manualValueMap;
+    private object? _manualValueHintTree;
+    private int _manualValueMapRevision;
+    private int _revealNamedTargetRevision;
+    private (string Path, int Revision)? _revealNamedTarget;
     private string? _treeSourcePath, _treeTargetPath;
     private XmlSchemaTreeViewModel? _savedSource;
     private XmlSchemaTreeViewModel? _savedTarget;
@@ -539,11 +730,47 @@
     private string? _hintError;
     private string? _manualSourcePath;
     private string? _manualTargetPath;
+    private string? _manualValueTargetPath;
     private string? _replacementSourcePath;
     private string? _replacementTargetPath;
-    private readonly object _manualSourceKey = new(), _manualTargetKey = new(), _replacementSourceKey = new(), _replacementTargetKey = new();
+    private enum NamedOutputAction { Select, EmptyText, Container, TemporaryParent }
+    private NamedOutputAction _namedOutputAction;
+    private string NamedOutputActionLabel => _namedOutputAction switch
+    {
+        NamedOutputAction.Select => "Select named output",
+        NamedOutputAction.EmptyText => "Add empty text output",
+        NamedOutputAction.Container => "Add empty container",
+        NamedOutputAction.TemporaryParent => "Use name as a parent for nested fields",
+        _ => throw new InvalidOperationException("Unsupported named output action.")
+    };
+    private async Task RunNamedOutputActionAsync()
+    {
+        switch (_namedOutputAction)
+        {
+            case NamedOutputAction.Select: SelectNamedXmlOutput(); break;
+            case NamedOutputAction.EmptyText: await AddNamedEmptyOutputAsync(); break;
+            case NamedOutputAction.Container: await AddNamedContainerAsync(); break;
+            case NamedOutputAction.TemporaryParent: UseNamedXmlParent(); break;
+            default: throw new InvalidOperationException("Unsupported named output action.");
+        }
+    }
+    private string _namedOutputParent = string.Empty;
+    private XmlMappingViewModel? _namedParentsMap;
+    private string? _namedParentsRoot;
+    private readonly Dictionary<string, string> _namedParents = new(StringComparer.Ordinal);
+    private readonly object _manualSourceKey = new(), _manualTargetKey = new(), _manualValueTargetKey = new(), _namedOutputKey = new(), _replacementSourceKey = new(), _replacementTargetKey = new();
     private string? ManualSource => Inputs.Get(_manualSourceKey) ?? _manualSourcePath;
     private string? ManualTarget => Inputs.Get(_manualTargetKey) ?? _manualTargetPath;
+    private string? ManualValueTarget => Inputs.Get(_manualValueTargetKey) ?? _manualValueTargetPath;
+    public bool HasPendingManualValueInput => Inputs.Get(_manualValueTargetKey) is not null || Inputs.Get(_namedOutputKey) is not null;
+    private string NamedOutputDescription => "New XML output in " + (_namedOutputParent.Length == 0 ? "root" : _namedOutputParent);
+    private void SetNamedOutputParent(ChangeEventArgs args)
+    {
+        var parent = args.Value?.ToString() ?? string.Empty;
+        if (_namedOutputParent == parent) return;
+        _namedOutputParent = parent;
+        if (Inputs.Get(_namedOutputKey) is { } name) Inputs.Set(_namedOutputKey, NamedOutputDescription, name);
+    }
     private string? ReplacementSource => Inputs.Get(_replacementSourceKey) ?? _replacementSourcePath;
     private string? ReplacementTarget => Inputs.Get(_replacementTargetKey) ?? _replacementTargetPath;
     private void UpdateManualInput(object key, string description, string? value) => Inputs.Set(key, description, value ?? string.Empty);
@@ -564,12 +791,28 @@
     }
     private readonly HashSet<string> _collapsedSource = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedTarget = new(StringComparer.Ordinal);
+    private XmlFieldMappingViewModel? _operationSelection;
+    private string _newOperationKind = string.Empty;
+    private static string OperationLabel(string kind) => kind switch
+    {
+        "NormalizeWhitespace" => "Trim and collapse XML whitespace",
+        "UppercaseAscii" => "Uppercase ASCII letters",
+        "LowercaseAscii" => "Lowercase ASCII letters",
+        "Prefix" => "Add text before value",
+        "Suffix" => "Add text after value",
+        _ => kind
+    };
 
     private bool CanConnectSimple => _source is not null && _target is not null && CanConnect(_source) && CanConnectTarget(_target);
     private bool CanConnectSelected => CanConnectSimple || _source is not null && _target is not null && XmlMappingGraph.CanConnectWithinRepeats(Map, _source, _target);
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!ReferenceEquals(_operationSelection, SelectedField))
+        {
+            _operationSelection = SelectedField;
+            _newOperationKind = string.Empty;
+        }
         if (!_initializedHints)
         {
             _initializedHints = true;
@@ -615,18 +858,57 @@
         await OnParametersSetAsync();
     }
 
+    private bool ManualTargetCurrent()
+    {
+        if (_target is not null && ReferenceEquals(_target, _manualValueSelection)
+            && (!ReferenceEquals(_manualValueMap, Map) || !CanSelectManualValueTarget() || HasPendingManualValueInput || MapRevision != _manualValueMapRevision
+                || !ReferenceEquals(_manualValueHintTree, TargetTree ?? _savedTarget ?? _inferredTarget)
+                || Map.TargetSchemas.Count > 0 || TargetTree is not null || _savedTarget is not null))
+        { _error = "The mapping owner, target hints or repeat scopes changed, or other work is pending. Select the output again."; return false; }
+        return true;
+    }
+
     private async Task ConnectAsync()
     {
-        if (!CanConnectSelected) { _error = "Select supported scalar fields outside repeats or within matching configured repeat scopes. Independently repeating, record/root and unsupported shapes cannot be connected here."; return; }
+        if (!ManualTargetCurrent()) return;
+        if (!CanConnectSelected || TargetOccupied) { _error = "Select unmapped supported scalar fields outside repeats or within matching configured repeat scopes. Independently repeating, record/root and unsupported shapes cannot be connected here."; return; }
         _error = null;
         await Connected.InvokeAsync(new(_source!, _target!));
     }
 
+    private static string? RuntimeValueLabel(string function) => function switch
+    {
+        "UtcDateTime" => "Current date and time (UTC)",
+        "UtcDate" => "Current date (UTC)",
+        "UtcTime" => "Current time (UTC)",
+        "DateCurrentDateTime" => "Current date and time (host local)",
+        "DateCurrentDate" => "Current date (host local)",
+        "NewGuid" => "New unique ID (GUID)",
+        "FlowId" => "Flow ID",
+        "ExecutionId" => "Execution ID",
+        "ExecutionStartUtc" => "Execution start (UTC)",
+        _ => null
+    };
+    private string _runtimeValue = string.Empty;
+    private async Task AddRuntimeValueAsync()
+    {
+        if (!ManualTargetCurrent()) return;
+        if (_target is null || !XmlMappingGraph.CanAddConstant(Map, _target) || TargetOccupied || string.IsNullOrEmpty(_runtimeValue))
+        {
+            _error = "Select an available target and a runtime value.";
+            return;
+        }
+        _error = null;
+        await AddRuntimeValue.InvokeAsync((_target, _runtimeValue));
+        _runtimeValue = string.Empty;
+    }
+
     private async Task AddConstantAsync()
     {
-        if (_target is null || !CanConnectTarget(_target) || TargetOccupied)
+        if (!ManualTargetCurrent()) return;
+        if (_target is null || !XmlMappingGraph.CanAddConstant(Map, _target) || TargetOccupied)
         {
-            _error = "Select an unmapped, supported scalar target outside repeats to add a constant.";
+            _error = "Select an unmapped scalar target outside repeats or within its configured repeat scopes.";
             return;
         }
         _error = null;
@@ -699,12 +981,285 @@
         await AppendSource.InvokeAsync(pair with { ManualInputKind = "replace", ManualInputOwner = this });
     }
 
+    private IReadOnlyList<string> ManualOutputParents()
+    {
+        static IEnumerable<string> Parents(string path, bool includeSelf)
+        {
+            var current = includeSelf ? path : path.LastIndexOf('/') is var index && index > 0 ? path[..index] : string.Empty;
+            while (current.Length > 0)
+            {
+                yield return current;
+                var separator = current.LastIndexOf('/');
+                current = separator > 0 ? current[..separator] : string.Empty;
+            }
+        }
+        var candidates = Map.Repeats.SelectMany(repeat => Parents(repeat.TargetPath, true))
+            .Concat(Map.Fields.SelectMany(field => Parents(field.TargetPath, false)))
+            .Concat((Map.OutputContainers ?? []).SelectMany(path => Parents(path, true)))
+            .Concat(Map.RecordConditions.SelectMany(record => Parents(record.TargetPath, true)));
+        if (Map.TargetSchemas.Count == 0 && TargetTree is null && _savedTarget is null && _inferredTarget is { } sample)
+        {
+            var configuredRepeats = Map.Repeats.Select(repeat => XmlMappingGraph.Key("/" + Map.TargetRoot + "/" + repeat.TargetPath, Map.Namespaces)).ToHashSet(StringComparer.Ordinal);
+            foreach (var root in sample.Roots.Where(root => XmlMappingGraph.Key(root.Path, sample.Namespaces) == XmlMappingGraph.Key("/" + Map.TargetRoot, Map.Namespaces)))
+            {
+                var observedRepeats = root.Fields.Where(field => field.SelfRepeating).Select(field => XmlMappingGraph.Key(field.Path, sample.Namespaces)).ToHashSet(StringComparer.Ordinal);
+                bool SampleParent(XmlSchemaFieldViewModel field)
+                {
+                    if (field.Scalar || field.GroupRepeating || field.UnsupportedReason is not null || !field.Path.StartsWith(root.Path + "/", StringComparison.Ordinal)) return false;
+                    var relative = field.Path[(root.Path.Length + 1)..];
+                    if (!IsValidNamedPath(relative, absolute: false, out _) || XmlMappingGraph.Key(relative, sample.Namespaces) != XmlMappingGraph.Key(relative, Map.Namespaces)) return false;
+                    var key = XmlMappingGraph.Key(field.Path, sample.Namespaces);
+                    while (key.Length > 0)
+                    {
+                        if (observedRepeats.Contains(key) && !configuredRepeats.Contains(key)) return false;
+                        var separator = key.LastIndexOf('/');
+                        key = separator < 0 ? string.Empty : key[..separator];
+                    }
+                    return true;
+                }
+                candidates = candidates.Concat(root.Fields.Where(SampleParent).Select(field => field.Path[(root.Path.Length + 1)..]).ToArray());
+            }
+        }
+        if (ReferenceEquals(_namedParentsMap, Map) && _namedParentsRoot == XmlMappingGraph.Key(Map.TargetRoot, Map.Namespaces))
+            candidates = candidates.Concat(_namedParents.Where(entry => entry.Value == XmlMappingGraph.Key(entry.Key, Map.Namespaces)).Select(entry => entry.Key));
+        var scalarKeys = Map.Fields.Select(field => XmlMappingGraph.Key(field.TargetPath, Map.Namespaces)).ToHashSet(StringComparer.Ordinal);
+        bool IsParent(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.Split('/').Any(segment => segment.StartsWith('@')) || !IsValidNamedPath(path, absolute: false, out _)) return false;
+            var key = XmlMappingGraph.Key(path, Map.Namespaces);
+            while (key.Length > 0)
+            {
+                if (scalarKeys.Contains(key)) return false;
+                var separator = key.LastIndexOf('/');
+                key = separator < 0 ? string.Empty : key[..separator];
+            }
+            return true;
+        }
+        return candidates.Where(IsParent).DistinctBy(path => XmlMappingGraph.Key(path, Map.Namespaces), StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private bool TryNamedXmlOutputPath(out string path)
+    {
+        path = string.Empty;
+        var name = Inputs.Get(_namedOutputKey)?.Trim() ?? string.Empty;
+        if (name.Contains('/') || !IsValidNamedPath(name, absolute: false, out _))
+        { _error = "Enter a single XML field name or attribute name, using a configured prefix if needed."; return false; }
+        if (_namedOutputParent.Length > 0 && !ManualOutputParents().Contains(_namedOutputParent, StringComparer.Ordinal))
+        { _error = "The selected parent changed or is no longer available. Choose a parent again; the name is preserved."; return false; }
+        path = (_namedOutputParent.Length == 0 ? "" : _namedOutputParent + "/") + name;
+        return true;
+    }
+
+    private void SelectNamedXmlOutput()
+    {
+        if (TryNamedXmlOutputPath(out var path)) SelectManualValueTargetCore(path, _namedOutputKey);
+    }
+
+    private void UseNamedXmlParent()
+    {
+        if (!TryNamedXmlOutputPath(out var path)) return;
+        if (path.Split('/').Last().StartsWith('@'))
+        { _error = "An XML attribute cannot contain nested fields. Choose an element name instead."; return; }
+        if (path.Split('/').Length >= 32)
+        { _error = "A parent must leave room for a child within the 32-segment path limit."; return; }
+        if (!TryResolveManualValueTarget(path, _namedOutputKey, out var target)) return;
+        if (target.Root.Fields.Contains(target.Field) && (target.Field.Scalar || target.Field.SelfRepeating || target.Field.GroupRepeating || target.Field.UnsupportedReason is not null))
+        { _error = "The target sample shows a scalar, repeating or unsupported field at this name. Choose a non-repeating record parent instead; the name is preserved."; return; }
+        var pathKey = XmlMappingGraph.Key(path, Map.Namespaces);
+        if (Map.Fields.Any(field => XmlMappingGraph.Key(field.TargetPath, Map.Namespaces) is var key
+            && (pathKey == key || pathKey.StartsWith(key + "/", StringComparison.Ordinal))))
+        { _error = "This output or one of its parents already contains a value. Choose another parent or name."; return; }
+        var rootKey = XmlMappingGraph.Key(Map.TargetRoot, Map.Namespaces);
+        if (!ReferenceEquals(_namedParentsMap, Map) || _namedParentsRoot != rootKey)
+        { _namedParents.Clear(); _namedParentsMap = Map; _namedParentsRoot = rootKey; }
+        if (!_namedParents.ContainsKey(path) && _namedParents.Count >= 256)
+        { _error = "At most 256 temporary output parents can be named. Reopen the map before naming more."; return; }
+        _namedParents[path] = pathKey;
+        _namedOutputParent = ManualOutputParents().First(parent => XmlMappingGraph.Key(parent, Map.Namespaces) == pathKey);
+        Inputs.Remove(_namedOutputKey);
+        _error = null;
+    }
+
+    private XmlSchemaFieldPairViewModel? _namedRepeatReview;
+    private XmlSchemaSelectionViewModel? _namedRepeatSelectedSource;
+    private XmlMappingViewModel? _namedRepeatMap;
+    private object? _namedRepeatSourceTree, _namedRepeatTargetTree;
+    private int _namedRepeatRevision;
+    private long _namedRepeatInputRevision;
+    private bool CanDeclareSampleRepeat() => SourceTree is null && _savedSource is null && Map.SourceSchemas.Count == 0
+        && _inferredSource is not null && _source is { Field: { Scalar: false, SelfRepeating: false, GroupRepeating: false, UnsupportedReason: null } }
+        && _source.Field.Path != _source.Root.Path;
+    private async Task ReviewNamedRepeatAsync()
+    {
+        if (!TryNamedXmlOutputPath(out var path)) return;
+        if (!CanSelectManualValueTarget() || Inputs.Get(_manualValueTargetKey) is not null)
+        { _error = "Apply or discard other pending mapping work before reviewing a repeat."; return; }
+        if (Map.TargetSchemas.Count > 0 || TargetTree is not null || _savedTarget is not null)
+        { _error = "The target schema changed; select a repeating record from the schema instead."; return; }
+        if (path.Split('/').Last().StartsWith('@'))
+        { _error = "A repeating output must be an XML element, not an attribute."; return; }
+        if (!TryResolveManualValueTarget(path, _namedOutputKey, out var target)) return;
+        if (target.Root.Fields.Contains(target.Field) && (target.Field.Scalar || target.Field.GroupRepeating || target.Field.UnsupportedReason is not null))
+        { _error = "The target sample shows a scalar or unsupported field at this name. Choose a record output name instead; the name is preserved."; return; }
+        target = target with { Field = target.Field with { Scalar = false, Repeating = true, SelfRepeating = true } };
+        var declared = CanDeclareSampleRepeat();
+        var source = declared && _source is not null ? _source with { Field = _source.Field with { Repeating = true, SelfRepeating = true } } : _source;
+        if (source is null || !XmlMappingGraph.CanCreateRepeat(Map, source, target))
+        { _error = "Select a repeating source record and an available output under matching configured parent repeats. Existing fields and conditions cannot overlap it."; return; }
+        _namedRepeatMap = Map;
+        _namedRepeatRevision = MapRevision;
+        _namedRepeatInputRevision = Inputs.Revision;
+        _namedRepeatSelectedSource = _source;
+        _namedRepeatSourceTree = SourceTree ?? _savedSource ?? _inferredSource;
+        _namedRepeatTargetTree = TargetTree ?? _savedTarget ?? _inferredTarget;
+        _namedRepeatReview = new(source, target, declared ? "named-repeat-declared" : "named-repeat", this);
+        _error = null;
+        await CreateRepeat.InvokeAsync(_namedRepeatReview);
+    }
+    public bool NamedRepeatCurrent(XmlSchemaFieldPairViewModel pair)
+        => ReferenceEquals(pair, _namedRepeatReview) && ReferenceEquals(Map, _namedRepeatMap) && MapRevision == _namedRepeatRevision
+            && Inputs.Revision == _namedRepeatInputRevision
+            && ReferenceEquals(_source, _namedRepeatSelectedSource) && ReferenceEquals(_namedRepeatSourceTree, SourceTree ?? _savedSource ?? _inferredSource)
+            && ReferenceEquals(_namedRepeatTargetTree, TargetTree ?? _savedTarget ?? _inferredTarget)
+            && (pair.ManualInputKind != "named-repeat-declared" || CanDeclareSampleRepeat())
+            && Map.TargetSchemas.Count == 0 && TargetTree is null && _savedTarget is null
+            && Inputs.Get(_manualValueTargetKey) is null && TryNamedXmlOutputPath(out var path)
+            && XmlMappingGraph.Key("/" + Map.TargetRoot + "/" + path, Map.Namespaces) == XmlMappingGraph.Key(pair.Target.Field.Path, pair.Target.Namespaces);
+    public void AcceptNamedRepeat(XmlSchemaFieldPairViewModel pair)
+    {
+        if (!ReferenceEquals(pair, _namedRepeatReview)) return;
+        _namedRepeatReview = null;
+        Inputs.Remove(_namedOutputKey);
+    }
+
+    private void SelectManualValueTarget() => SelectManualValueTargetCore(ManualValueTarget?.Trim() ?? string.Empty, _manualValueTargetKey);
+
+    private void SelectManualValueTargetCore(string targetPath, object inputKey)
+    {
+        if (!TryResolveManualValueTarget(targetPath, inputKey, out var target)) return;
+        _target = _manualValueSelection = target;
+        _manualValueMap = Map;
+        _manualValueHintTree = TargetTree ?? _savedTarget ?? _inferredTarget;
+        _manualValueMapRevision = MapRevision;
+        _treeTargetPath = TargetDisplay().Path(target.Field.Path, target.Namespaces);
+        _revealNamedTarget = (_treeTargetPath, ++_revealNamedTargetRevision);
+        _runtimeValue = string.Empty;
+        _manualValueTargetPath = targetPath;
+        Inputs.Remove(inputKey);
+        _error = null;
+    }
+
+    private bool TryResolveManualValueTarget(string targetPath, object inputKey, out XmlSchemaSelectionViewModel target)
+    {
+        target = null!;
+        if (!CanSelectManualValueTarget())
+        { _error = "The mapping owner changed or other mapping work is pending; reopen it or apply or discard that work first."; return false; }
+        var otherKey = ReferenceEquals(inputKey, _namedOutputKey) ? _manualValueTargetKey : _namedOutputKey;
+        if (Inputs.Get(otherKey) is not null)
+        { _error = "Apply or discard the other output name or path draft first."; return false; }
+        if (Map.TargetSchemas.Count > 0 || TargetTree is not null || _savedTarget is not null)
+        { _error = "The target schema changed; select a supported field from the schema instead."; return false; }
+        if (!TryCreateManualTarget(targetPath, out var candidate)) return false;
+        var targetKey = XmlMappingGraph.Key(targetPath, Map.Namespaces);
+        if (Map.Repeats.Any(repeat =>
+        {
+            var repeatKey = XmlMappingGraph.Key(repeat.TargetPath, Map.Namespaces);
+            return repeatKey == targetKey || repeatKey.StartsWith(targetKey + "/", StringComparison.Ordinal);
+        }))
+        { _error = "A scalar output cannot overlap a configured repeating record. Name a field inside the record."; return false; }
+        var hints = TargetTree ?? _savedTarget ?? _inferredTarget;
+        var nodes = XmlMappingGraph.Nodes(Map, hints, false, _inferredTarget is not null && ReferenceEquals(hints, _inferredTarget));
+        var repeatKeys = Map.Repeats.Select(repeat => XmlMappingGraph.Key(candidate.Root.Path + "/" + repeat.TargetPath, Map.Namespaces))
+            .ToHashSet(StringComparer.Ordinal);
+        var ancestors = new List<XmlSchemaFieldViewModel>();
+        var segments = candidate.Field.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var length = 1; length <= segments.Length; length++)
+        {
+            var path = "/" + string.Join("/", segments.Take(length));
+            var key = XmlMappingGraph.Key(path, candidate.Namespaces);
+            var matches = nodes.Where(node => node.Path == path || node.Key == key).ToArray();
+            if (matches.Length > 1 || matches.Any(node => node.Key != key))
+            { _error = "The named output conflicts with target sample namespaces. Resolve the conflict before selecting it; the name is preserved."; return false; }
+            var sample = matches.SingleOrDefault()?.Selection;
+            if (length == segments.Length)
+            {
+                target = sample ?? new(candidate.Root with { Fields = ancestors }, candidate.Field with { Repeating = ancestors.Count > 0 }, candidate.Namespaces);
+                return true;
+            }
+            if (sample is { Field: { Scalar: true } } or { Field: { GroupRepeating: true } } or { Field: { UnsupportedReason: not null } })
+            { _error = "A parent in the target sample is scalar or unsupported. Choose a record parent instead; the name is preserved."; return false; }
+            if (repeatKeys.Contains(key) || sample?.Field.SelfRepeating == true)
+                ancestors.Add(new(path, path, false, true, true, false, null, SelfRepeating: true));
+        }
+        throw new InvalidOperationException("A valid output path must contain a target field.");
+    }
+
+    private XmlNamedOutputRequest? _namedConstantRequest;
+    private XmlMappingViewModel? _namedConstantMap;
+    private object? _namedConstantHintTree;
+    private int _namedConstantMapRevision;
+    private long _namedConstantInputRevision;
+    private async Task AddNamedEmptyOutputAsync()
+    {
+        if (!TryNamedXmlOutputPath(out var path) || !TryResolveManualValueTarget(path, _namedOutputKey, out var target)) return;
+        _namedConstantMap = Map;
+        _namedConstantMapRevision = MapRevision;
+        _namedConstantInputRevision = Inputs.Revision;
+        _namedConstantHintTree = TargetTree ?? _savedTarget ?? _inferredTarget;
+        _namedConstantRequest = new(target, this);
+        _error = null;
+        await AddNamedConstant.InvokeAsync(_namedConstantRequest);
+    }
+    private async Task AddNamedContainerAsync()
+    {
+        if (!TryNamedXmlOutputPath(out var path) || !TryResolveManualValueTarget(path, _namedOutputKey, out var target)) return;
+        if (path.Split('/').Last().StartsWith('@')) { _error = "An empty container must be an element, not an attribute."; return; }
+        if (target.Root.Fields.Contains(target.Field) && (target.Field.Scalar || target.Field.SelfRepeating || target.Field.GroupRepeating || target.Field.UnsupportedReason is not null))
+        { _error = "The target sample shows a scalar, repeating or unsupported field at this name. Choose a non-repeating element instead; the name is preserved."; return; }
+        _namedConstantMap = Map;
+        _namedConstantMapRevision = MapRevision;
+        _namedConstantInputRevision = Inputs.Revision;
+        _namedConstantHintTree = TargetTree ?? _savedTarget ?? _inferredTarget;
+        _namedConstantRequest = new(target, this);
+        _error = null;
+        await AddNamedContainer.InvokeAsync(_namedConstantRequest);
+    }
+    public bool NamedConstantCurrent(XmlNamedOutputRequest request)
+        => ReferenceEquals(request, _namedConstantRequest) && ReferenceEquals(request.Owner, this)
+            && ReferenceEquals(Map, _namedConstantMap) && MapRevision == _namedConstantMapRevision
+            && Inputs.Revision == _namedConstantInputRevision && Inputs.Get(_namedOutputKey) is not null
+            && Inputs.Get(_manualValueTargetKey) is null && CanSelectManualValueTarget()
+            && ReferenceEquals(_namedConstantHintTree, TargetTree ?? _savedTarget ?? _inferredTarget)
+            && Map.TargetSchemas.Count == 0 && TargetTree is null && _savedTarget is null;
+    public void AcceptNamedConstant(XmlNamedOutputRequest request)
+    {
+        if (!ReferenceEquals(request, _namedConstantRequest) || !ReferenceEquals(Map, _namedConstantMap)
+            || Inputs.Revision != _namedConstantInputRevision) return;
+        _namedConstantRequest = null;
+        Inputs.Remove(_namedOutputKey);
+        _target = _manualValueSelection = null;
+        _treeTargetPath = TargetDisplay().Path(request.Target.Field.Path, request.Target.Namespaces);
+        _revealNamedTarget = (_treeTargetPath, ++_revealNamedTargetRevision);
+    }
+
+    private bool TryCreateManualTarget(string targetPath, out XmlSchemaSelectionViewModel target)
+    {
+        target = null!;
+        if (!IsValidNamedPath(targetPath, absolute: false, out var error)) { _error = "Target " + error; return false; }
+        if (string.IsNullOrWhiteSpace(Map.TargetRoot) || !IsValidQName(Map.TargetRoot)) { _error = "The configured target root is not a valid QName; reconcile it in map settings first."; return false; }
+        var rootPath = "/" + Map.TargetRoot;
+        var root = new XmlSchemaRootViewModel(Map.TargetRoot, rootPath, []);
+        var field = new XmlSchemaFieldViewModel(rootPath + "/" + targetPath, targetPath, true, true, false, false, null);
+        target = new(root, field, Map.Namespaces);
+        return true;
+    }
+
     private bool TryCreateManualPair(string sourcePath, string targetPath, out XmlSchemaFieldPairViewModel pair)
     {
         pair = null!;
         if (!IsValidNamedPath(sourcePath, absolute: true, out var sourceError)) { _error = "Source " + sourceError; return false; }
-        if (!IsValidNamedPath(targetPath, absolute: false, out var targetError)) { _error = "Target " + targetError; return false; }
-        if (string.IsNullOrWhiteSpace(Map.TargetRoot) || !IsValidQName(Map.TargetRoot)) { _error = "The configured target root is not a valid QName; reconcile it in map settings first."; return false; }
+        if (!TryCreateManualTarget(targetPath, out var target)) return false;
 
         var sourceSegments = sourcePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (sourceSegments.Length < 2)
@@ -714,14 +1269,8 @@
         }
         var sourceRootPath = "/" + sourceSegments[0];
         var sourceRoot = new XmlSchemaRootViewModel(sourceRootPath[1..], sourceRootPath, []);
-        var targetRootPath = "/" + Map.TargetRoot;
-        var targetRoot = new XmlSchemaRootViewModel(Map.TargetRoot, targetRootPath, []);
         var sourceField = new XmlSchemaFieldViewModel(sourcePath, sourcePath[sourceRootPath.Length..], true, true, false, false, null);
-        var targetFullPath = targetRootPath + "/" + targetPath;
-        var targetField = new XmlSchemaFieldViewModel(targetFullPath, targetPath, true, true, false, false, null);
-        pair = new(
-            new(sourceRoot, sourceField, Map.Namespaces),
-            new(targetRoot, targetField, Map.Namespaces));
+        pair = new(new(sourceRoot, sourceField, Map.Namespaces), target);
         return true;
     }
 
@@ -733,6 +1282,7 @@
             || (absolute ? !path.StartsWith('/') : path.StartsWith('/')) || path.EndsWith('/')) return false;
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0) return false;
+        if (segments.Length > 32) { error = "path cannot exceed 32 segments."; return false; }
         for (var index = 0; index < segments.Length; index++)
         {
             var segment = segments[index];
@@ -757,7 +1307,7 @@
         return true;
     }
 
-    private bool IsValidQName(string name) => IsValidNamedPath(name, absolute: false, out _) && !name.Contains('/');
+    private bool IsValidQName(string name) => !name.StartsWith('@') && IsValidNamedPath(name, absolute: false, out _) && !name.Contains('/');
 
     private static bool CanConnect(XmlSchemaSelectionViewModel selection)
         => selection.Field.Scalar && !selection.Field.Repeating && selection.Field.UnsupportedReason is null && selection.Field.Path != selection.Root.Path;
@@ -769,17 +1319,19 @@
     {
         _treeSourcePath = node.Path;
         _source = node.Selection;
-        if (node.Selection is null) _manualSourcePath = node.Path;
+        if (node.Selection is null) _manualSourcePath = node.OriginalPath ?? node.Path;
     }
 
     private void SelectTarget(XmlMappingGraphNode node)
     {
+        if (_treeTargetPath != node.Path) _runtimeValue = string.Empty;
         _treeTargetPath = node.Path;
         _target = node.Selection;
         if (node.Selection is null)
         {
             var root = "/" + Map.TargetRoot + "/";
-            _manualTargetPath = node.Path.StartsWith(root, StringComparison.Ordinal) ? node.Path[root.Length..] : node.Path.TrimStart('/');
+            var path = node.OriginalPath ?? node.Path;
+            _manualTargetPath = path.StartsWith(root, StringComparison.Ordinal) ? path[root.Length..] : path.TrimStart('/');
         }
     }
 
@@ -834,6 +1386,9 @@
             if (group.Count() > 1)
                 return new TreeMappingNodeDetails("namespace conflict", group.Key + " - This displayed path has conflicting namespace identities and cannot be selected on the shared tree.");
             var node = group.Single();
+            if (ReferenceEquals(node.Selection, _manualValueSelection) && node.Selection is not null)
+                return new TreeMappingNodeDetails(node.Mapped ? "mapped; named output" : "named output; unverified",
+                    node.Path + " - Named output; not checked against a schema. Repeat scopes must already be configured.");
             var support = node.Selection?.Field.UnsupportedReason is not null ? "; unsupported" : node.Selection?.Field.Scalar == false ? "; complex" : "";
             return new TreeMappingNodeDetails(
                 $"{(node.Mapped ? "mapped" : node.Selection is null ? "path" : "unmapped")}; {(node.Inferred ? "sample" : node.Selection is null ? "unverified" : "XSD")}; {node.Cardinality}{support}",
@@ -842,12 +1397,15 @@
 
     private static string NodeTitle(XmlMappingGraphNode node, IReadOnlyDictionary<string, string> namespaces)
     {
-        var status = node.Inferred ? (node.CanConnect ? "Inferred from a sample, not validated by an XSD; select it to connect." : "Inferred from a sample; repeating or complex shapes cannot be connected as scalars.")
+        var status = node.Inferred ? (node.CanConnect ? "Inferred from a sample, not validated by an XSD; select it to connect."
+            : node.Selection?.Field is { Scalar: true, Repeating: true, SelfRepeating: false } ? "Inside an observed or configured repeat; connect it within matching configured repeats."
+            : "Inferred from a sample; independently repeating or complex shapes cannot be connected as scalars.")
             : node.Selection is null ? "No field metadata; schema semantics are unverified and this node cannot be connected directly."
             : node.Selection.Field.UnsupportedReason ?? (!node.Selection.Field.Scalar ? "Complex record: choose a scalar child."
                 : node.Selection.Field.Repeating ? "Repeating record scope: select both scalar fields within matching configured repeats; independently repeating fields cannot be linked."
                     : node.CanConnect ? "Supported scalar field; select it to connect." : "This schema node cannot be connected directly.");
-        var cardinality = node.Selection is null ? "Cardinality unknown." : "Cardinality " + node.Cardinality + (node.Selection.Field.SelfRepeating ? "; field repeats itself." : string.Empty);
+        var cardinality = node.Selection is null ? "Cardinality unknown." : "Cardinality " + node.Cardinality
+            + (node.Selection.Field.SelfRepeating ? node.ConfiguredScope ? "; configured as a repeat." : node.Inferred ? "; field repeats in the sample." : "; field repeats itself." : string.Empty);
         var namespaceCue = NamespaceTitle(node, namespaces);
         return node.Path + " - " + (node.Mapped ? "mapped" : node.Selection is null ? "unverified path" : "unmapped") + "; " + cardinality + "; " + status
             + (node.Required ? "; required." : string.Empty) + (namespaceCue.Length == 0 ? string.Empty : "; " + namespaceCue);

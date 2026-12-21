@@ -8,6 +8,8 @@ public sealed class XmlMappingViewModel
     public Dictionary<string, string> Namespaces { get; set; } = new(StringComparer.Ordinal);
     public List<XmlFieldMappingViewModel> Fields { get; set; } = [];
     public List<XmlRepeatMappingViewModel> Repeats { get; set; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OutputContainers { get; set; }
     public List<XmlRecordConditionViewModel> RecordConditions { get; set; } = [];
     public List<XmlCustomFunctionViewModel> CustomFunctions { get; set; } = [];
     public List<string> SourceSchemas { get; set; } = [];
@@ -80,5 +82,6 @@ public sealed record XmlSchemaRootSelectionViewModel(XmlSchemaRootViewModel Root
 public sealed record XmlSchemaFieldViewModel(string Path, string LocalPath, bool Scalar, bool Required, bool Repeating, bool HasDefaultOrFixed, string? UnsupportedReason, bool SelfRepeating = false, bool Nillable = false, bool GroupRepeating = false);
 public sealed record XmlSchemaSelectionViewModel(XmlSchemaRootViewModel Root, XmlSchemaFieldViewModel Field, IReadOnlyDictionary<string, string> Namespaces);
 public sealed record XmlSchemaFieldPairViewModel(XmlSchemaSelectionViewModel Source, XmlSchemaSelectionViewModel Target, string? ManualInputKind = null, object? ManualInputOwner = null);
+public sealed record XmlNamedOutputRequest(XmlSchemaSelectionViewModel Target, object Owner);
 public sealed record XmlMappingSchemasViewModel(IReadOnlyList<string> SourceSchemas, IReadOnlyList<string> TargetSchemas);
 public sealed record XmlMappingTreesViewModel(XmlSchemaTreeViewModel? Source, XmlSchemaTreeViewModel? Target);

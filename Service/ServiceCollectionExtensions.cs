@@ -26,6 +26,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IBizTalkImportService, BizTalkImportService>();
         services.AddSingleton<IFlowOrchestrationStateStore, FlowOrchestrationStateStore>();
         services.AddSingleton<IFlowRetryStateStore, FlowRetryStateStore>();
+        var environmentSection = configuration.GetSection("Mulse:Mapping:AllowedEnvironmentVariables");
+        if (environmentSection.Value is not null) throw new ArgumentException("Mulse:Mapping:AllowedEnvironmentVariables must be an array of names.");
+        services.AddSingleton(new MappingEnvironmentPolicy(environmentSection.GetChildren().Select(child => child.Value ?? throw new ArgumentException("Mapping environment allowlist entries must be names."))));
         services.AddSingleton<IConfigValueResolver, ConfigValueResolver>();
         services.AddSingleton<IHttpInboundRegistry, HttpInboundRegistry>();
         services.AddOptions<ProcessingOptions>().Bind(configuration.GetSection("Processing"))

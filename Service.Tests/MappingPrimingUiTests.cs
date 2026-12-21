@@ -245,6 +245,97 @@ public sealed class MappingPrimingUiTests
     }
 
     [Fact]
+    public void PipelineSampleAccess_RejectsMultiInputAndStaleStages()
+    {
+        const string json = "[{\"module\":\"xml-mapping-render\",\"settings\":{\"mappingJson\":\"\"}}]";
+        var owner = new Dictionary<string, string> { ["stagesJson"] = json };
+        var pipeline = new RenderPipelineEditor { Owner = owner, Value = json };
+        Invoke(pipeline, "OnParametersSet");
+        var stages = (System.Collections.IList)Field(pipeline, "_stages").GetValue(pipeline)!;
+        var stage = stages[0]!;
+        var settings = Assert.IsType<Dictionary<string, string>>(Property(stage, "Settings").GetValue(stage));
+        using var preview = new XmlMapPreview { Module = "render-pipeline", Owner = owner, Settings = owner };
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetSampleInput", new ChangeEventArgs { Value = "<Input/>" });
+        Field(pipeline, "_testPreview").SetValue(pipeline, preview);
+        Assert.Equal("<Input/>", Invoke(pipeline, "PipelineSampleFor", stage, settings, "xml-mapping-render"));
+        Assert.Null(Invoke(pipeline, "PipelineSampleFor", stage, new Dictionary<string, string>(), "xml-mapping-render"));
+        Assert.Null(Invoke(pipeline, "PipelineSampleFor", stage, settings, "other"));
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = true });
+        Assert.Null(Invoke(pipeline, "PipelineSampleFor", stage, settings, "xml-mapping-render"));
+        Invoke(preview, "SetMultiInput", new ChangeEventArgs { Value = false });
+        owner["stagesJson"] = "[]";
+        Assert.Null(Invoke(pipeline, "PipelineSampleFor", stage, settings, "xml-mapping-render"));
+        owner["stagesJson"] = json;
+        stages.Clear();
+        Assert.Null(Invoke(pipeline, "PipelineSampleFor", stage, settings, "xml-mapping-render"));
+    }
+
+    [Fact]
+    public void ChoiceSampleAccess_RequiresCurrentSelectedChoiceAndOrdinaryDispatch()
+    {
+        const string json = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{\"mappingJson\":\"\"}},{\"value\":\"B\",\"module\":\"xml-mapping-render\",\"settings\":{\"mappingJson\":\"\"}}]";
+        var settings = new Dictionary<string, string> { ["casesJson"] = json };
+        var dispatch = new RenderDispatchEditor { Settings = settings };
+        Invoke(dispatch, "OnParametersSet");
+        var choices = (System.Collections.IList)Field(dispatch, "_choices").GetValue(dispatch)!;
+        var choice = choices[0]!;
+        var choiceSettings = Assert.IsType<Dictionary<string, string>>(Property(choice, "Settings").GetValue(choice));
+        using var preview = new XmlMapPreview { Module = "render-dispatch", Settings = settings };
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetSampleInput", new ChangeEventArgs { Value = "<Parent/>" });
+        Field(dispatch, "_testPreview").SetValue(dispatch, preview);
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        Invoke(dispatch, "SelectChoice", choice);
+        Assert.Equal("<Parent/>", Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, new Dictionary<string, string>(), "xml-mapping-render"));
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "other"));
+        dispatch.OdxMode = true;
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        dispatch.OdxMode = false;
+        dispatch.NativeSelectionMode = true;
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        dispatch.NativeSelectionMode = false;
+        Invoke(dispatch, "SelectChoice", choices[1]!);
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        Invoke(dispatch, "SelectChoice", choice);
+        settings["casesJson"] = "[]";
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+        settings["casesJson"] = json;
+        choices.Remove(choice);
+        Assert.Null(Invoke(dispatch, "ChoiceSampleFor", choice, choiceSettings, "xml-mapping-render"));
+    }
+
+    [Fact]
+    public async Task PipelineSampleCopy_RejectsExistingFixtureAndStaleOwner()
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "" };
+        using var editor = new XmlMapEditor { Module = "xml-mapping-render", Settings = settings, PipelineSample = () => "<Parent/>" };
+        Invoke(editor, "OnParametersSet");
+        using var preview = new XmlMapPreview { Module = "xml-mapping-render", Settings = settings };
+        Invoke(preview, "OnParametersSet");
+        Invoke(preview, "SetSampleInput", new ChangeEventArgs { Value = "<Local/>" });
+        Field(editor, "_testPreview").SetValue(editor, preview);
+        await (Task)Invoke(editor, "CopyPipelineSampleAsync")!;
+        Assert.Equal("<Local/>", preview.SampleFixture);
+        Assert.Contains("Clear the stage input", (string)Field(editor, "_copyNotice").GetValue(editor)!);
+        Invoke(preview, "SetSampleInput", new ChangeEventArgs { Value = "" });
+        editor.MappingEditorActive = false;
+        await (Task)Invoke(editor, "CopyPipelineSampleAsync")!;
+        Assert.Equal("", preview.SampleFixture);
+        Assert.Contains("owner or source changed", (string)Field(editor, "_copyNotice").GetValue(editor)!);
+        editor.MappingEditorActive = true;
+        editor.PipelineSample = () => null;
+        await (Task)Invoke(editor, "CopyPipelineSampleAsync")!;
+        Assert.Equal("", preview.SampleFixture);
+        Assert.Contains("single-input pipeline sample", (string)Field(editor, "_copyNotice").GetValue(editor)!);
+        settings["mappingJson"] = "{}";
+        await (Task)Invoke(editor, "CopyPipelineSampleAsync")!;
+        Assert.Equal("", preview.SampleFixture);
+        Assert.Contains("owner or source changed", (string)Field(editor, "_copyNotice").GetValue(editor)!);
+    }
+
+    [Fact]
     public void PipelineMultiInputWorkspace_RestoresOrderedFixturesForTheirOwner()
     {
         var session = new MappingWorkspaceSession();

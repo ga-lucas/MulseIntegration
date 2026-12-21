@@ -43,5 +43,7 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddTransform<TrimTransformModule>();
         builder.AddTransform<RoundTransformModule>();
         builder.AddTransform<FormatDateTransformModule>();
+        builder.AddTransform<RuntimeValueTransformModule>();
+        builder.AddTransform<StoredValueTransformModule>();
     }
 }

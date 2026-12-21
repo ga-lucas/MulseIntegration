@@ -63,9 +63,10 @@
         }
         @if (CurrentView == XmlMapView.Protocol)
         {
-            <button type="button" class="secondary-button" disabled="@(_map is null)" @onclick="() => DiscoverFixtureHints(true)">Discover source fields from Test input</button>
-            <button type="button" class="secondary-button" disabled="@(_map is null)" @onclick="() => DiscoverFixtureHints(false)">Discover target fields from expected XML</button>
+            <button type="button" class="secondary-button" disabled="@(_map is null && !string.IsNullOrWhiteSpace(Value))" @onclick="() => DiscoverFixtureHints(true)">Discover source fields from Test input</button>
+            <button type="button" class="secondary-button" disabled="@(_map is null && !string.IsNullOrWhiteSpace(Value))" @onclick="() => DiscoverFixtureHints(false)">Discover target fields from expected XML</button>
             <p class="field-hint">Samples are transient hints, not schemas or validation. Discovery replaces previous sample hints only on success; inspected or attached XSDs take precedence.</p>
+            @if (string.IsNullOrWhiteSpace(Value)) { <p>Discover fields here, then open Design and start a new XML map to connect them. Starting a map changes the draft; save the flow to persist it.</p> }
             @if (_fixtureHintNotice is not null) { <p role="status">@_fixtureHintNotice</p> }
         }
         <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
@@ -73,12 +74,12 @@
     <div hidden="@(CurrentView != XmlMapView.Graphical)" aria-label="XML graphical mapping view">
     @if (string.IsNullOrWhiteSpace(Value))
     {
-        <button class="secondary-button" @onclick="async () => { _map = new(); await WriteAsync(); }">Start new XML map</button>
+        <button type="button" class="secondary-button" @onclick="StartNewMapAsync">Start new XML map</button>
     }
     @if (_map is not null)
     {
         var map = _map;
-        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" MapRevision="_revision" Inputs="Inputs" SourceTree="_sourceTree" TargetTree="_targetTree" InitialSourceHints="_restoredSourceHints" InitialTargetHints="_restoredTargetHints" SelectedField="_selectedField" SelectedRepeat="_selectedRepeat" SelectedRecordCondition="_selectedRecordCondition" PolicySelectRevision="_policySelectRevision" ConditionRevision="_conditionRevision" VisualCondition="VisualCondition" UpdateVisualCondition="UpdateVisualCondition" CommitVisualCondition="CommitVisualConditionAsync" OperationSelectRevision="_operationSelectRevision" OperationKinds="OperationKinds" OperationArgument="VisualOperationArgument" WrapperFunctions="WrapperFunctions" WrapFunction="_wrapFunction" ChangeWrapFunction="SetWrapFunction" LiteralArgument="VisualLiteralArgument" UpdateLiteralArgument="UpdateVisualLiteralArgument" WrapFormula="RequestWrapFormula" AppendLiteral="RequestAppendLiteral" EditFormulaArgument="RequestFormulaArgumentChange" ChangeOperationKind="SetVisualOperationKindAsync" UpdateOperationArgument="UpdateVisualOperationArgument" CommitOperationArgument="CommitVisualOperationArgumentAsync" Selected="SelectField" ChangeMissingBehavior="SetVisualMissingBehaviorAsync" ChangeFirstOccurrence="SetVisualFirstOccurrenceAsync" Connected="AddSchemaFieldAsync" AddConstant="AddSchemaConstantAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" RemoveRepeat="RequestRemoveRepeat" RemoveRecordCondition="RequestRemoveRecordCondition" EditRepeats="ShowRepeats" EditRepeat="SelectRepeat" EditRecordConditions="ShowRecordConditions" EditRecordCondition="SelectRecordCondition" AddParentCondition="RequestParentCondition" />
+        <XmlMappingVisualDesigner @key="map" @ref="_visual" Map="map" MapRevision="_revision" Inputs="Inputs" CanSelectManualValueTarget="CanSelectManualValueTarget" SourceTree="_sourceTree" TargetTree="_targetTree" InitialSourceHints="_restoredSourceHints" InitialTargetHints="_restoredTargetHints" SelectedField="_selectedField" SelectedRepeat="_selectedRepeat" SelectedRecordCondition="_selectedRecordCondition" PolicySelectRevision="_policySelectRevision" ConditionRevision="_conditionRevision" VisualCondition="VisualCondition" UpdateVisualCondition="UpdateVisualCondition" CommitVisualCondition="CommitVisualConditionAsync" ConstantText="VisualConstantText" UpdateConstantText="UpdateVisualConstantText" CommitConstantText="CommitVisualConstantTextAsync" OperationSelectRevision="_operationSelectRevision" OperationKinds="OperationKinds" OperationArgument="VisualOperationArgument" WrapperFunctions="WrapperFunctions" WrapFunction="_wrapFunction" ChangeWrapFunction="SetWrapFunction" LiteralArgument="VisualLiteralArgument" UpdateLiteralArgument="UpdateVisualLiteralArgument" WrapFormula="RequestWrapFormula" AppendLiteral="RequestAppendLiteral" EditFormulaArgument="RequestFormulaArgumentChange" ChangeOperationKind="SetVisualOperationKindAsync" UpdateOperationArgument="UpdateVisualOperationArgument" CommitOperationArgument="CommitVisualOperationArgumentAsync" Selected="SelectField" ChangeMissingBehavior="SetVisualMissingBehaviorAsync" ChangeFirstOccurrence="SetVisualFirstOccurrenceAsync" Connected="AddSchemaFieldAsync" AddConstant="AddSchemaConstantAsync" AddNamedConstant="AddNamedConstantAsync" AddNamedContainer="AddNamedContainerAsync" RemoveContainer="RequestRemoveContainer" AddRuntimeValue="AddSchemaRuntimeValueAsync" CreateRepeat="RequestSchemaRepeat" ReplaceSource="ReplaceSchemaSourceAsync" AppendSource="AppendFormulaSourceAsync" AddOperation="AddOperationAsync" AddChosenOperation="AddChosenOperationAsync" MoveOperation="MoveVisualOperationAsync" RemoveOperation="RequestVisualOperationRemoval" Removed="RequestRemoveField" RemoveRepeat="RequestRemoveRepeat" RemoveRecordCondition="RequestRemoveRecordCondition" EditRepeats="ShowRepeats" EditRepeat="SelectRepeat" EditRecordConditions="ShowRecordConditions" EditRecordCondition="SelectRecordCondition" AddParentCondition="RequestParentCondition" />
         }
         </div>
         <div hidden="@(CurrentView != XmlMapView.Protocol)" aria-label="XML mapping setup settings">
@@ -222,7 +223,7 @@
         </details>
         <details @key='(map, "records", _recordEditorRevision)' open="@(_showRecordConditions || map.RecordConditions.Count > 0)">
         <summary>Conditional records (@map.RecordConditions.Count)@(_selectedRecordCondition is null ? "" : " - " + _selectedRecordCondition.TargetPath)</summary>
-        <HelpTooltip Label="Conditional records">The target record, with everything below it, is written only when the condition formula equals the text 'true' (for example LogicalGt(/s:Order/s:Lines/s:Line/s:Qty, 0)). For a repeating record the condition runs once per source record, so it can read that record's fields. Imported BizTalk logical functoids that are linked to a record become conditional records. To switch a record on from a repeating list (for example a list of name/value settings), enter that list's source path in the optional 'ranging' box: the condition is tried against each entry and the record is written once when one matches; two or more matches stop the run. The target path is relative to the target root and the record needs at least one mapped field. If the record is required by the target schema, output may be invalid while the condition is false.</HelpTooltip>
+        <HelpTooltip Label="Conditional records">The target record, with everything below it, is written only when the condition formula equals the text 'true' (for example LogicalGt(/s:Order/s:Lines/s:Line/s:Qty, 0)). For a repeating record the condition runs once per source record, so it can read that record's fields. Imported BizTalk logical functoids that are linked to a record become conditional records. To switch a record on from a repeating list (for example a list of name/value settings), enter that list's source path in the optional 'ranging' box: the condition is tried against each entry and the record is written once when one matches; two or more matches stop the run. The target path is relative to the target root and needs a mapped field or explicit container. If the record is required by the target schema, output may be invalid while the condition is false.</HelpTooltip>
         @if (_selectedRecordCondition is not null) { <button type="button" class="secondary-button" @onclick="ShowRecordConditions">Show all conditional records</button> }
         @foreach (var record in map.RecordConditions.Where(record => _selectedRecordCondition is null || ReferenceEquals(record, _selectedRecordCondition)))
         {
@@ -510,6 +511,7 @@
                     || field.Operations.Any(operation => operation is null || !OperationKinds.Contains(operation.Kind, StringComparer.Ordinal)
                         || (operation.Kind is "Prefix" or "Suffix" ? operation.Argument is null || operation.Argument.Length > 4096 : operation.Argument is not null)))
                 || _map.SourceSchemas is null || _map.TargetSchemas is null || _map.Repeats is null
+                || (_map.OutputContainers is not null && (_map.Version != 2 || _map.OutputContainers.Count > 256 || _map.OutputContainers.Any(string.IsNullOrWhiteSpace)))
                 || _map.RecordConditions is null || (_map.RecordConditions.Count > 0 && _map.Version != 2)
                 || _map.RecordConditions.Any(record => record is null || record.Condition is null || XmlFormula.Validate(record.Condition, XmlCustomFunctions.ContextFor(_map.CustomFunctions)) is not null)
                 || XmlCustomFunctions.Validate(_map.CustomFunctions) is not null || (_map.CustomFunctions.Count > 0 && _map.Version != 2))
@@ -552,6 +554,22 @@
         if (_loadedValue == value) return;
         PushHistory(_undo, _loadedValue ?? string.Empty);
         _redo.Clear();
+    }
+
+    private async Task StartNewMapAsync()
+    {
+        if (!CurrentOwner() || !string.IsNullOrWhiteSpace(Value) || _map is not null)
+        {
+            _error = "The mapping owner or source changed; reopen the mapping before starting a new map.";
+            return;
+        }
+        if (_pendingChange is not null || HasPendingInput)
+        {
+            _error = "Confirm, apply or discard the pending mapping change before starting a new map.";
+            return;
+        }
+        _map = new();
+        await WriteAsync();
     }
 
     private async Task WriteAsync()
@@ -877,25 +895,72 @@
         await WriteAsync();
     }
 
-    private async Task AddOperationAsync(XmlFieldMappingViewModel field)
+    private Task AddOperationAsync(XmlFieldMappingViewModel field) => AddOperationCoreAsync(field, "NormalizeWhitespace");
+
+    private Task AddChosenOperationAsync((XmlFieldMappingViewModel Field, string Kind) request)
     {
+        if (!ReferenceEquals(_selectedField, request.Field))
+        {
+            _error = "The mapping owner or selected field changed; select the field again.";
+            return Task.CompletedTask;
+        }
+        return AddOperationCoreAsync(request.Field, request.Kind);
+    }
+
+    private async Task AddOperationCoreAsync(XmlFieldMappingViewModel field, string kind)
+    {
+        if (!CurrentOwner() || _map is null || !_map.Fields.Contains(field))
+        {
+            _error = "The mapping owner or selected field changed; select the field again.";
+            return;
+        }
+        if (_pendingChange is not null || HasPendingInput)
+        {
+            _error = "Confirm, apply or discard the pending mapping change before adding a transform.";
+            return;
+        }
+        if (!OperationKinds.Contains(kind, StringComparer.Ordinal))
+        {
+            _error = "Select a supported string operation.";
+            return;
+        }
         if (field.Operations.Count >= 16)
         {
             _error = "Each field supports at most 16 string operations.";
             return;
         }
-        field.Operations.Add(new());
+        field.Operations.Add(new() { Kind = kind, Argument = kind is "Prefix" or "Suffix" ? string.Empty : null });
         SelectField(field);
-        _map!.Version = 2;
+        _map.Version = 2;
         await WriteAsync();
     }
+
+    private string VisualConstantText(XmlFieldMappingViewModel field)
+        => InputText(field, "constant", field.Constant ?? string.Empty);
+
+    private bool HasVisualConstant(XmlFieldMappingViewModel field)
+    {
+        if (CurrentOwner() && _map is not null && _map.Fields.Contains(field) && field.Constant is not null && field.Expression is null) return true;
+        _error = "The selected constant is no longer available in this map.";
+        return false;
+    }
+
+    private void UpdateVisualConstantText((XmlFieldMappingViewModel Field, string? Text) change)
+    {
+        if (HasVisualConstant(change.Field)) UpdateInput(change.Field, "constant", $"Constant for {change.Field.TargetPath}", change.Text);
+    }
+
+    private Task CommitVisualConstantTextAsync((XmlFieldMappingViewModel Field, string? Text) change)
+        => HasVisualConstant(change.Field)
+            ? CommitTextAsync(change.Field, "constant", change.Text, text => change.Field.Constant = text)
+            : Task.CompletedTask;
 
     private string VisualOperationArgument(XmlStringOperationViewModel operation)
         => InputText(operation, "argument", operation.Argument ?? string.Empty);
 
     private bool HasVisualOperation(XmlFieldMappingViewModel field, XmlStringOperationViewModel operation)
     {
-        if (_map is not null && _map.Fields.Contains(field) && field.Operations.Contains(operation)) return true;
+        if (CurrentOwner() && _map is not null && _map.Fields.Contains(field) && field.Operations.Contains(operation)) return true;
         _error = "The selected operation is no longer in this map.";
         return false;
     }
@@ -951,11 +1016,7 @@
     private void RequestVisualOperationRemoval((XmlFieldMappingViewModel Field, XmlStringOperationViewModel Operation) request)
     {
         var (field, operation) = request;
-        if (_map is null || !_map.Fields.Contains(field) || !field.Operations.Contains(operation))
-        {
-            _error = "The selected operation is no longer in this map.";
-            return;
-        }
+        if (!HasVisualOperation(field, operation)) return;
         RequestChange($"Remove {operation.Kind} from {field.TargetPath}?", async () => { field.Operations.Remove(operation); await WriteAsync(); });
     }
 
@@ -963,7 +1024,7 @@
     {
         var index = field.Operations.IndexOf(operation);
         var destination = index + direction;
-        if (_map is null || !_map.Fields.Contains(field) || index < 0 || direction is not (-1 or 1) || destination < 0 || destination >= field.Operations.Count)
+        if (!CurrentOwner() || _map is null || !_map.Fields.Contains(field) || index < 0 || direction is not (-1 or 1) || destination < 0 || destination >= field.Operations.Count)
         {
             _error = "The string operation cannot be moved in that direction.";
             return;
@@ -1166,17 +1227,23 @@
             _error = "The selected schema namespaces conflict, exceed 32 prefixes, or use a different prefix from the enclosing repeat; the definition is preserved.";
             return;
         }
-        var rootNotice = map.Fields.Count == 0 && map.Repeats.Count == 0 && map.TargetRoot != targetRoot
+        var rootNotice = map.Fields.Count == 0 && map.Repeats.Count == 0 && map.OutputContainers is not { Count: > 0 } && map.TargetRoot != targetRoot
             ? $" The empty map's target root changes from {map.TargetRoot} to {targetRoot}." : string.Empty;
-        RequestChange($"Repeat source {sourcePath} into target {targetPath}?{rootNotice} Add at least one field inside this repeat before preview or execution. Each source record creates one target record.", async () =>
+        var sampleNotice = pair.ManualInputKind == "named-repeat-declared" ? " The sample did not show this record repeating; your choice treats it as repeating." : string.Empty;
+        RequestChange($"Repeat source {sourcePath} into target {targetPath}?{rootNotice}{sampleNotice} Add at least one field inside this repeat before preview or execution. Each source record creates one target record.", async () =>
         {
-            if (map.Fields.Count == 0 && map.Repeats.Count == 0) map.TargetRoot = targetRoot;
+            if ((pair.ManualInputKind is "named-repeat" or "named-repeat-declared") && (pair.ManualInputOwner is not XmlMappingVisualDesigner owner
+                || !ReferenceEquals(owner, _visual) || !owner.NamedRepeatCurrent(pair) || !XmlMappingGraph.CanCreateRepeat(map, pair.Source, pair.Target)))
+            { _error = "The named output, source, schema or map changed; review the repeat again."; return; }
+            if (map.Fields.Count == 0 && map.Repeats.Count == 0 && map.OutputContainers is not { Count: > 0 }) map.TargetRoot = targetRoot;
             map.Namespaces = namespaces;
             map.Version = 2;
             var repeat = new XmlRepeatMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath };
             map.Repeats.Add(repeat);
             SelectRepeat(repeat);
             await WriteAsync();
+            if ((pair.ManualInputKind is "named-repeat" or "named-repeat-declared") && pair.ManualInputOwner is XmlMappingVisualDesigner namedOwner)
+                namedOwner.AcceptNamedRepeat(pair);
         });
     }
 
@@ -1307,13 +1374,76 @@
         return Task.CompletedTask;
     }
 
-    private async Task AddSchemaConstantAsync(XmlSchemaSelectionViewModel target)
+    private bool CanSelectManualValueTarget() => CurrentOwner() && _pendingChange is null && !HasPendingInput;
+    private Task AddSchemaConstantAsync(XmlSchemaSelectionViewModel target) => AddSchemaValueAsync(target, null);
+    private Task AddNamedConstantAsync(XmlNamedOutputRequest request) => AddSchemaValueAsync(request.Target, null, request);
+
+    private async Task AddNamedContainerAsync(XmlNamedOutputRequest request)
     {
+        if (!CurrentOwner() || _map is not { } map || request.Owner is not XmlMappingVisualDesigner owner
+            || !ReferenceEquals(owner, _visual) || !owner.NamedConstantCurrent(request) || _pendingChange is not null || HasPendingInput)
+        { _error = "The map, output name or pending work changed; review the output again."; return; }
+        var target = request.Target;
+        if (!target.Field.Path.StartsWith(target.Root.Path + "/", StringComparison.Ordinal)
+            || target.Field.Path.Split('/').Last().StartsWith('@')
+            || !XmlMappingGraph.CanAddConstant(map, target with { Field = target.Field with { Scalar = true } }))
+        { _error = "Choose an element within configured repeat scopes; independently repeating or unsupported outputs cannot be added as containers."; return; }
+        if (map.OutputContainers is { Count: >= 256 }) { _error = "Each mapping supports at most 256 explicit output containers."; return; }
+        var namespaces = new Dictionary<string, string>(map.Namespaces, StringComparer.Ordinal);
+        var (root, rootConflict) = TranslateSchemaPath(target.Root.Path[1..], target.Namespaces, "t", namespaces);
+        var (path, pathConflict) = TranslateSchemaPath(target.Field.Path[(target.Root.Path.Length + 1)..], target.Namespaces, "t", namespaces);
+        if (rootConflict || pathConflict || namespaces.Count > 32 || XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + root, namespaces))
+        { _error = "The selected target root or namespace prefixes conflict with this map; the definition is preserved."; return; }
+        var key = XmlMappingGraph.Key(path, namespaces);
+        if ((map.OutputContainers ?? []).Any(existing => XmlMappingGraph.Key(existing, namespaces) == key)
+            || map.Fields.Any(field => XmlMappingGraph.Key(field.TargetPath, namespaces) is var existing
+                && (existing == key || key.StartsWith(existing + "/", StringComparison.Ordinal))))
+        { _error = "The container already exists or overlaps a scalar output. Remove or edit the existing output first; the name is preserved."; return; }
+        map.Namespaces = namespaces;
+        map.Version = 2;
+        (map.OutputContainers ??= []).Add(path);
+        await WriteAsync();
+        if (ReferenceEquals(owner, _visual)) owner.AcceptNamedConstant(request);
+    }
+
+    private void RequestRemoveContainer(string path)
+    {
+        if (!CurrentOwner() || _map is not { } map || map.OutputContainers is null || !map.OutputContainers.Contains(path)
+            || _pendingChange is not null || Inputs.HasEntries)
+        { _error = "The container, mapping owner or pending work changed; select it again after resolving pending inputs."; return; }
+        RequestChange($"Remove the explicit container marker for {path}? Existing child fields and records remain; the element will no longer be emitted if nothing else creates it. A repeat or condition without remaining output may need another child.", async () =>
+        {
+            map.OutputContainers.Remove(path);
+            if (map.OutputContainers.Count == 0) map.OutputContainers = null;
+            await WriteAsync();
+        });
+    }
+
+    private static bool ScalarOverlapsContainer(XmlMappingViewModel map, string targetKey, IReadOnlyDictionary<string, string> namespaces)
+        => (map.OutputContainers ?? []).Any(path => XmlMappingGraph.Key(path, namespaces) is var container
+            && (container == targetKey || container.StartsWith(targetKey + "/", StringComparison.Ordinal)));
+
+    private Task AddSchemaRuntimeValueAsync((XmlSchemaSelectionViewModel Target, string Function) request)
+    {
+        if (request.Function is not ("UtcDate" or "UtcTime" or "UtcDateTime" or "DateCurrentDate" or "DateCurrentDateTime" or "NewGuid" or "FlowId" or "ExecutionId" or "ExecutionStartUtc"))
+        {
+            _error = "Choose a supported runtime value.";
+            return Task.CompletedTask;
+        }
+        return AddSchemaValueAsync(request.Target, request.Function);
+    }
+
+    private async Task AddSchemaValueAsync(XmlSchemaSelectionViewModel target, string? function, XmlNamedOutputRequest? named = null)
+    {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before adding a constant."; return; }
+        if (named is not null && (named.Owner is not XmlMappingVisualDesigner owner || !ReferenceEquals(owner, _visual) || !owner.NamedConstantCurrent(named)))
+        { _error = "The named output, target hints or map changed; enter the output again."; return; }
+        if (_pendingChange is not null || HasPendingInput || (_visual?.HasPendingManualValueInput == true && named is null)) { _error = "Confirm, apply or discard pending mapping work before adding a constant."; return; }
         if (_map is not { } map) { _error = "Correct or start the mapping before adding a constant; the definition is preserved."; return; }
-        if (!target.Field.Scalar || target.Field.Repeating || target.Field.UnsupportedReason is not null
+        if (!XmlMappingGraph.CanAddConstant(map, target)
             || !target.Field.Path.StartsWith(target.Root.Path + "/", StringComparison.Ordinal))
         {
-            _error = "Select a supported scalar target outside repeats and below its document root.";
+            _error = "Select a supported scalar target below its document root and within any configured repeat scopes.";
             return;
         }
         if (map.Fields.Count >= 512) { _error = "Each mapping supports at most 512 fields."; return; }
@@ -1326,24 +1456,32 @@
             return;
         }
         var targetKey = XmlMappingGraph.Key(path, namespaces);
-        if (map.Fields.Any(field =>
+        if (ScalarOverlapsContainer(map, targetKey, namespaces) || map.Fields.Any(field =>
         {
             var existing = XmlMappingGraph.Key(field.TargetPath, namespaces);
             return existing == targetKey || existing.StartsWith(targetKey + "/", StringComparison.Ordinal) || targetKey.StartsWith(existing + "/", StringComparison.Ordinal);
         }))
         {
-            _error = "The selected target already has a connection or overlaps another scalar target. Remove or edit that connection first; the definition is preserved.";
+            _error = "The selected target already has a connection or overlaps an existing scalar or container output. Remove or edit that output first; the definition is preserved.";
             return;
         }
         map.Namespaces = namespaces;
-        var added = new XmlFieldMappingViewModel { TargetPath = path, Constant = string.Empty };
+        var added = new XmlFieldMappingViewModel
+        {
+            TargetPath = path,
+            Constant = function is null ? string.Empty : null,
+            Expression = function is null ? null : new() { Kind = "Function", Function = function }
+        };
+        if (function is not null) map.Version = 2;
         map.Fields.Add(added);
         SelectField(added);
         await WriteAsync();
+        if (named?.Owner is XmlMappingVisualDesigner namedOwner && ReferenceEquals(namedOwner, _visual)) namedOwner.AcceptNamedConstant(named);
     }
 
     private async Task AddSchemaFieldAsync(XmlSchemaFieldPairViewModel pair)
     {
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed; reopen the mapping before editing."; return; }
         var source = pair.Source;
         var target = pair.Target;
         var scoped = _map is not null && XmlMappingGraph.CanConnectWithinRepeats(_map, source, target);
@@ -1362,7 +1500,7 @@
         var map = _map ?? new XmlMappingViewModel();
         if (map.Fields.Count >= 512) { _error = "Each mapping supports at most 512 fields."; return; }
         var (namespaces, conflict, sourceRoot, targetRoot, sourcePath, targetPath) = TranslatePair(map, pair);
-        if (conflict || namespaces.Count > 32 || ((map.Fields.Count > 0 || map.Repeats.Count > 0 || map.RecordConditions.Count > 0)
+        if (conflict || namespaces.Count > 32 || ((map.Fields.Count > 0 || map.Repeats.Count > 0 || map.RecordConditions.Count > 0 || map.OutputContainers is { Count: > 0 })
             && XmlMappingGraph.Key("/" + map.TargetRoot, namespaces) != XmlMappingGraph.Key("/" + targetRoot, namespaces))
             || (map.SourceRoot is not null && XmlMappingGraph.Key("/" + map.SourceRoot, namespaces) != XmlMappingGraph.Key(sourceRoot, namespaces)))
         {
@@ -1375,17 +1513,17 @@
             return;
         }
         var targetKey = XmlMappingGraph.Key(targetPath, namespaces);
-        if (map.Fields.Any(field =>
+        if (ScalarOverlapsContainer(map, targetKey, namespaces) || map.Fields.Any(field =>
         {
             var existing = XmlMappingGraph.Key(field.TargetPath, namespaces);
             return existing == targetKey || existing.StartsWith(targetKey + "/", StringComparison.Ordinal) || targetKey.StartsWith(existing + "/", StringComparison.Ordinal);
         }))
         {
-            _error = "The selected target already has a connection or overlaps another scalar target. Remove or edit that connection first; the definition is preserved.";
+            _error = "The selected target already has a connection or overlaps an existing scalar or container output. Remove or edit that output first; the definition is preserved.";
             return;
         }
         _map = map;
-        if (map.Fields.Count == 0 && map.Repeats.Count == 0 && map.RecordConditions.Count == 0) map.TargetRoot = targetRoot;
+        if (map.Fields.Count == 0 && map.Repeats.Count == 0 && map.RecordConditions.Count == 0 && map.OutputContainers is not { Count: > 0 }) map.TargetRoot = targetRoot;
         map.Namespaces = namespaces;
         var added = new XmlFieldMappingViewModel { SourcePath = sourcePath, TargetPath = targetPath };
         if (!source.Field.Required && !target.Field.Required) { map.Version = 2; added.MissingValueBehavior = "Omit"; }
@@ -1398,7 +1536,7 @@
     private void DiscoverFixtureHints(bool source)
     {
         _fixtureHintNotice = null;
-        if (!CurrentOwner() || _map is null || _visual is null)
+        if (!CurrentOwner() || (_map is null && !string.IsNullOrWhiteSpace(Value)))
         {
             _error = "The mapping owner changed or the graphical editor is not ready. Reopen this mapping and try again.";
             return;
@@ -1409,8 +1547,23 @@
             return;
         }
         var sample = ExternalView ? (source ? ProtocolSample?.Invoke() : ProtocolExpected?.Invoke()) : (source ? _sample : _expected);
-        var error = _visual.InferFixtureHints(_map, sample, source);
-        if (error is not null) { _error = error; return; }
+        if (_map is null)
+        {
+            if (source ? _sourceTree is not null : _targetTree is not null)
+            {
+                _error = "An inspected XSD takes precedence for this end. Remove or clear it before using sample hints.";
+                return;
+            }
+            var tree = XmlMappingGraph.InferTree(sample, new Dictionary<string, string>(StringComparer.Ordinal), out var error);
+            if (tree is null) { _error = error ?? "Unable to infer XML sample hints."; return; }
+            if (source) _restoredSourceHints = tree; else _restoredTargetHints = tree;
+        }
+        else
+        {
+            if (_visual is null) { _error = "The graphical editor is not ready. Reopen this mapping and try again."; return; }
+            var error = _visual.InferFixtureHints(_map, sample, source);
+            if (error is not null) { _error = error; return; }
+        }
         _error = null;
         _fixtureHintNotice = $"{(source ? "Source" : "Target")} sample hints are available in Design; the mapping and validation settings are unchanged.";
     }

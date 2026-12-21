@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Xsl;
+using Mulse.Modules.Execution;
 using Mulse.Modules.Mapping;
 
 namespace Mulse.CompatibilityPack;
@@ -17,13 +18,19 @@ public sealed partial class XmlMappingEngine
     private readonly System.Xml.Schema.XmlSchemaSet? _sourceSchemas;
     private readonly System.Xml.Schema.XmlSchemaSet? _targetSchemas;
     private readonly TimeProvider _timeProvider;
+    private readonly FlowExecutionContext? _executionContext;
     public string Xslt { get; }
 
     /// <param name="timeProvider">Clock for the current-date functions (defaults to the system clock, local time like BizTalk).</param>
     /// <param name="allowStubs">Only for review/preview of an import: calls of unimplemented custom functions compile to a call that throws when run. The default rejects such maps.</param>
     public XmlMappingEngine(string mappingJson, TimeProvider? timeProvider = null, bool allowStubs = false)
+        : this(mappingJson, timeProvider, allowStubs, null) { }
+
+    /// <param name="executionContext">Context for explicitly selected flow and execution values; required when those values are evaluated.</param>
+    public XmlMappingEngine(string mappingJson, TimeProvider? timeProvider, bool allowStubs, FlowExecutionContext? executionContext)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _executionContext = executionContext;
         if (string.IsNullOrWhiteSpace(mappingJson) || mappingJson.Length > 1_048_576)
             throw new ArgumentException("XML mapping JSON is required and must not exceed 1 MiB characters.");
         XmlMappingDefinition map;
@@ -63,7 +70,7 @@ public sealed partial class XmlMappingEngine
             using var reader = XmlReader.Create(new StringReader(xml), ReaderSettings());
             using var output = new BoundedWriter(maxOutputCharacters, cancellationToken);
             var arguments = new XsltArgumentList();
-            arguments.AddExtensionObject(XmlMappingFunctions.Namespace, new XmlMappingFunctions(_timeProvider));
+            arguments.AddExtensionObject(XmlMappingFunctions.Namespace, new XmlMappingFunctions(_timeProvider, _executionContext));
             using (var writer = XmlWriter.Create(output, _transform.OutputSettings))
                 _transform.Transform(reader, arguments, writer);
             var result = output.ToString();
@@ -71,6 +78,10 @@ public sealed partial class XmlMappingEngine
             return result;
         }
         catch (XmlException exception) { throw new ArgumentException($"Invalid XML input: {exception.Message}", exception); }
+        catch (XsltException exception) when (exception.GetBaseException() is XmlMappingContextUnavailableException)
+        {
+            throw new ArgumentException("XML mapping failed: this value requires an execution context.", exception);
+        }
         catch (XsltException exception) { throw new ArgumentException($"XML mapping failed: {exception.Message}", exception); }
     }
 
@@ -85,8 +96,10 @@ public sealed partial class XmlMappingEngine
     {
         if (map.Version is not (1 or 2))
             throw new ArgumentException($"XML mapping version {map.Version} is not supported.");
-        if (map.Namespaces is null || map.Namespaces.Count > 32 || map.Fields is null || map.Fields.Count is < 1 or > 512)
-            throw new ArgumentException("XML mappings require 1 to 512 fields and at most 32 namespace prefixes.");
+        if (map.Namespaces is null || map.Namespaces.Count > 32 || map.Fields is null || map.Fields.Count > 512
+            || map.OutputContainers is { Count: > 256 } || (map.Version == 1 && map.OutputContainers is not null)
+            || (map.Fields.Count == 0 && map.OutputContainers is not { Count: > 0 }))
+            throw new ArgumentException("XML mappings require fields or version 2 output containers, with at most 512 fields, 256 containers and 32 namespace prefixes.");
         var stylesheet = new XElement(Xsl + "stylesheet", new XAttribute("version", "1.0"), new XAttribute(XNamespace.Xmlns + "xsl", Xsl));
         foreach (var (prefix, uri) in map.Namespaces)
         {
@@ -194,12 +207,29 @@ public sealed partial class XmlMappingEngine
                 throw new ArgumentException($"Target '{field.TargetPath}' is duplicated or overlaps another target.");
             current.Assignment = effective;
         }
+        var containerPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in map.OutputContainers ?? [])
+        {
+            var segments = ParsePath(path, absolute: false, map);
+            if (segments[^1].IsAttribute) throw new ArgumentException($"Output container '{path}' must be an element, not an attribute.");
+            var key = string.Join("/", segments.Select(segment => "{" + Uri.EscapeDataString(segment.Name.NamespaceName) + "}" + segment.Name.LocalName));
+            if (!containerPaths.Add(key)) throw new ArgumentException($"Output container '{path}' is duplicated.");
+            var current = target;
+            foreach (var segment in segments)
+            {
+                if (current.Assignment is not null) throw new ArgumentException($"Output container '{path}' overlaps a scalar target.");
+                var child = current.Children.FirstOrDefault(node => node.Name == segment.Name && node.IsAttribute == segment.IsAttribute);
+                if (child is null) { child = new TargetNode(segment.Name); current.Children.Add(child); }
+                current = child;
+            }
+            if (current.Assignment is not null) throw new ArgumentException($"Output container '{path}' overlaps a scalar target.");
+        }
         foreach (var (repeat, segments) in repeatTargets)
         {
             var node = target;
             foreach (var segment in segments)
                 node = node.Children.FirstOrDefault(child => child.Name == segment.Name && child.IsAttribute == segment.IsAttribute)
-                    ?? throw new ArgumentException($"Repeat target '{repeat.TargetPath}' has no mapped fields below it. Empty repeated records are not supported.");
+                    ?? throw new ArgumentException($"Repeat target '{repeat.TargetPath}' has no mapped fields below it or explicit output container.");
             node.Repeat = repeat;
         }
         var conditionedRecords = new HashSet<string>(StringComparer.Ordinal);
@@ -212,7 +242,7 @@ public sealed partial class XmlMappingEngine
             var node = target;
             foreach (var segment in segments)
                 node = node.Children.FirstOrDefault(child => child.Name == segment.Name && child.IsAttribute == segment.IsAttribute)
-                    ?? throw new ArgumentException($"Record condition target '{recordCondition.TargetPath}' has no mapped fields below it. A conditional record needs at least one mapped field.");
+                    ?? throw new ArgumentException($"Record condition target '{recordCondition.TargetPath}' has no mapped fields below it or explicit output container.");
             if (node.IsAttribute || node.Assignment is not null)
                 throw new ArgumentException($"Record condition target '{recordCondition.TargetPath}' is a field, not a record. Use a field condition instead.");
             var sourcePaths = new List<string>();

@@ -3,7 +3,7 @@ using Mulse.Modules;
 
 namespace Service.Flows;
 
-public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConfigurationStore, IModuleCatalog moduleCatalog) : IFlowDefinitionService
+public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConfigurationStore, IModuleCatalog moduleCatalog, MappingEnvironmentPolicy? mappingEnvironment = null) : IFlowDefinitionService
 {
     private const string ConditionJsonSetting = "conditionJson";
 
@@ -149,10 +149,10 @@ public sealed class FlowDefinitionService(IRuntimeConfigurationStore runtimeConf
         if (pipeline.Routing is not null) DeliveryRouting.Validate(pipeline.Routing, DeliveryRouting.ReadConditions(pipeline));
         DurableBatchSafety.Validate(pipeline);
         if (pipeline.Enabled && pipeline.Augments.Any(step => step.Module.Equals("durable-batch-augment", StringComparison.OrdinalIgnoreCase)))
-            DurableBatchSafety.ValidateResolvedSchedule(new ConfigValueResolver(runtimeConfigurationStore).Resolve(pipeline));
+            DurableBatchSafety.ValidateResolvedSchedule(new ConfigValueResolver(runtimeConfigurationStore, mappingEnvironment).Resolve(pipeline));
         FlowModuleDependencies.EnsureAvailable(pipeline, available, configValues ?? runtimeConfigurationStore.GetState().ConfigValues);
         if (pipeline.Enabled && pipeline.Augments.Any(step => step.Module.Equals(Mulse.Modules.ControlFlow.NativeFlowDefinition.ModuleId, StringComparison.OrdinalIgnoreCase)))
-            DurableBatchSafety.Validate(new ConfigValueResolver(runtimeConfigurationStore).Resolve(pipeline));
+            DurableBatchSafety.Validate(new ConfigValueResolver(runtimeConfigurationStore, mappingEnvironment).Resolve(pipeline));
         if (existingFlow is not null)
             DurableBatchSafety.EnsureUnchanged(existingFlow, pipeline, runtimeConfigurationStore.GetState().OrchestrationCheckpoints);
 

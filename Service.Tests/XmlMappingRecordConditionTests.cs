@@ -39,6 +39,17 @@ public sealed class XmlMappingRecordConditionTests
         if (written) Assert.Equal("a", output.Element("Meta")!.Element("A")!.Value);
     }
 
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("0", false)]
+    public void EmptyContainer_RespectsRecordCondition(string n, bool written)
+    {
+        var map = Singleton() with { Fields = [], OutputContainers = ["Meta"] };
+        var output = XDocument.Parse(new XmlMappingEngine(XmlMappingTests.Json(map)).Transform($"<In><N>{n}</N></In>", TestContext.Current.CancellationToken)).Root!;
+        Assert.Equal(written, output.Element("Meta") is not null);
+        if (written) Assert.Empty(output.Element("Meta")!.Nodes());
+    }
+
     [Fact]
     public void SkippedRecord_DoesNotFailOnSourcesItNeverReads()
     {

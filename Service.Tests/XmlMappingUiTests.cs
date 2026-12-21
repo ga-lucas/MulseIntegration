@@ -89,6 +89,50 @@ public sealed class XmlMappingUiTests
     }
 
     [Fact]
+    public async Task EmptyXmlProtocolHints_DoNotCreateMapAndRejectInvalidOrStaleWork()
+    {
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "" };
+        var editor = new XmlMappingEditor { Owner = owner, Value = "" };
+        editor.ValueChanged = EventCallback.Factory.Create<string>(editor, value => owner["mappingJson"] = value);
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = "<In><Id>1</Id></In>" });
+        Invoke(editor, "SetExpectedInput", new ChangeEventArgs { Value = "<Out><Number>1</Number></Out>" });
+        Invoke(editor, "DiscoverFixtureHints", true);
+        Invoke(editor, "DiscoverFixtureHints", false);
+        var source = Field(editor, "_restoredSourceHints").GetValue(editor);
+        var target = Field(editor, "_restoredTargetHints").GetValue(editor);
+        Assert.NotNull(source);
+        Assert.NotNull(target);
+        Assert.Null(Field(editor, "_map").GetValue(editor));
+        Assert.Equal("", owner["mappingJson"]);
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = "<broken" });
+        Invoke(editor, "DiscoverFixtureHints", true);
+        Assert.Same(source, Field(editor, "_restoredSourceHints").GetValue(editor));
+        Assert.NotNull(Field(editor, "_error").GetValue(editor));
+        var xsdTree = XmlMappingGraph.InferTree("<XsdRoot/>", new Dictionary<string, string>(), out _);
+        Field(editor, "_sourceTree").SetValue(editor, xsdTree);
+        Invoke(editor, "SetSampleInput", new ChangeEventArgs { Value = "<Other/>" });
+        Invoke(editor, "DiscoverFixtureHints", true);
+        Assert.Same(source, Field(editor, "_restoredSourceHints").GetValue(editor));
+        Assert.Contains("takes precedence", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        var rawOwner = Field(editor, "_rawInputOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", rawOwner, "json", "XML mapping definition JSON", "unfinished");
+        await (Task)Invoke(editor, "StartNewMapAsync")!;
+        Assert.Equal("", owner["mappingJson"]);
+        Assert.Null(Field(editor, "_map").GetValue(editor));
+        Assert.Contains("pending mapping change", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "ClearInput", rawOwner, "json");
+        owner["mappingJson"] = "{\"targetRoot\":\"Other\"}";
+        await (Task)Invoke(editor, "StartNewMapAsync")!;
+        Assert.Equal("{\"targetRoot\":\"Other\"}", owner["mappingJson"]);
+        Assert.Null(Field(editor, "_map").GetValue(editor));
+        editor.Owner = new Dictionary<string, string> { ["mappingJson"] = "" };
+        Invoke(editor, "OnParametersSet");
+        Assert.Null(Field(editor, "_restoredSourceHints").GetValue(editor));
+        Assert.Null(Field(editor, "_restoredTargetHints").GetValue(editor));
+    }
+
+    [Fact]
     public async Task StandaloneXmlProtocolHints_AreTransientAndDoNotCrossOwners()
     {
         using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };

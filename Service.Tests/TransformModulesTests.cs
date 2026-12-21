@@ -45,10 +45,50 @@ public sealed class TransformModulesTests
             new[]
             {
                 "add-transform", "coalesce-transform", "concat-transform", "divide-transform", "format-date-transform",
-                "lowercase-transform", "multiply-transform", "round-transform", "substring-transform",
+                "lowercase-transform", "multiply-transform", "round-transform", "runtime-value-transform", "stored-value-transform", "substring-transform",
                 "subtract-transform", "trim-transform", "uppercase-transform"
             },
             descriptors.Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task RuntimeValue_UsesExplicitContextAndUtcClockAndRejectsOtherInputs()
+    {
+        var instant = new DateTimeOffset(2024, 3, 5, 7, 8, 9, TimeSpan.Zero);
+        var module = new RuntimeValueTransformModule(new FixedRuntimeClock(instant));
+        var context = new FlowExecutionContext("flow-a", "run-b", instant.ToOffset(TimeSpan.FromHours(-5)));
+        var token = TestContext.Current.CancellationToken;
+        async Task<string> Value(string name) => Text(await module.InvokeAsync(context, [], new() { Module = module.Descriptor.Id, Settings = Settings(("value", name)) }, token));
+        Assert.Equal("2024-03-05", await Value("utc-date"));
+        Assert.Equal("07:08:09Z", await Value("utc-time"));
+        Assert.Equal("2024-03-05T07:08:09Z", await Value("utc-date-time"));
+        Assert.Equal("flow-a", await Value("flow-id"));
+        Assert.Equal("run-b", await Value("execution-id"));
+        Assert.Equal("2024-03-05T07:08:09.0000000+00:00", await Value("execution-start-utc"));
+        Assert.True(Guid.TryParseExact(await Value("new-guid"), "D", out _));
+        await Assert.ThrowsAsync<ArgumentException>(() => Value("environment"));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await module.InvokeAsync(context, [], new() { Module = module.Descriptor.Id }, token));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await module.InvokeAsync(context, [Json("1")], new() { Module = module.Descriptor.Id, Settings = Settings(("value", "flow-id")) }, token));
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await module.InvokeAsync(context, [], new() { Module = module.Descriptor.Id, Settings = Settings(("value", "flow-id")) }, cancelled.Token));
+    }
+
+    private sealed class FixedRuntimeClock(DateTimeOffset instant) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => instant;
+    }
+
+    [Fact]
+    public async Task StoredValue_RequiresResolutionAndPreservesEmptyText()
+    {
+        var module = new StoredValueTransformModule();
+        var token = TestContext.Current.CancellationToken;
+        var step = new ModuleStepDefinition { Settings = Settings(("reference", "example")) };
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await module.InvokeAsync(Context, [], step, token));
+        step.Settings["resolvedValue"] = "";
+        Assert.Equal("", Text(await module.InvokeAsync(Context, [], step, token)));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await module.InvokeAsync(Context, [Json("1")], step, token));
     }
 
     [Fact]

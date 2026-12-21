@@ -108,6 +108,109 @@ public sealed class NativeNamedRenderPreviewTests
         Assert.Null(renderers.LastNamedInput);
     }
 
+    [Theory]
+    [InlineData(1_000_000, true)]
+    [InlineData(1_000_001, false)]
+    public async Task NamedPipelineChecksIntermediatePayloadBoundaryBeforeNextStage(int size, bool accepted)
+    {
+        var renderer = new StageRenderer(new string('x', size));
+        var request = PipelineRequest(2);
+        if (accepted)
+        {
+            var result = await NativeNamedRenderPreview.EvaluateAsync(request, renderer, TestContext.Current.CancellationToken);
+            Assert.Equal(size, result.Output.Content.Length);
+            Assert.Equal(2, renderer.Calls);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(request, renderer, TestContext.Current.CancellationToken));
+            Assert.Contains("1,000,000", error.Message);
+            Assert.Equal(1, renderer.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task NamedPipelineRejectsOversizedUtf8IntermediateBeforeNextStage()
+    {
+        var renderer = new StageRenderer(new string('\u00e9', 500_001));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(PipelineRequest(2), renderer, TestContext.Current.CancellationToken));
+        Assert.Contains("1,000,000 bytes", error.Message);
+        Assert.Equal(1, renderer.Calls);
+    }
+
+    [Fact]
+    public async Task ProductionPartsOutputOverLimitStopsBeforeXmlMapping()
+    {
+        var renderer = new ProductionRenderers();
+        var content = new string('x', 500_000);
+        var request = new NativeNamedRenderPreviewRequest(Flow(), "map",
+        [
+            Payload("first", "first.xml", $"<first><Id>{content}</Id></first>", new()),
+            Payload("second", "second.xml", $"<second><Count>{content}</Count></second>", new())
+        ]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(request, renderer, TestContext.Current.CancellationToken));
+        Assert.Contains("1,000,000", error.Message);
+        Assert.Equal(1, renderer.PartsCalls);
+        Assert.Equal(0, renderer.MappingCalls);
+    }
+
+    [Fact]
+    public async Task InvalidLateNamedPipelineStageIsRejectedBeforeFirstRenderer()
+    {
+        var request = PipelineRequest(1);
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(request.FlowJson, Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.Settings["stagesJson"] = JsonSerializer.Serialize(new[]
+        {
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() }),
+            new RenderPipelineStage("plugin-render", new Dictionary<string, string>())
+        }, Json);
+        var renderer = new StageRenderer("<ok/>");
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(request with { FlowJson = JsonSerializer.Serialize(definition, Json) }, renderer, TestContext.Current.CancellationToken));
+        Assert.Equal(0, renderer.Calls);
+    }
+
+    [Fact]
+    public async Task NamedPipelineStopsWhenCumulativeStageWorkExceedsBudget()
+    {
+        var renderer = new StageRenderer(new string('x', 500_000));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(PipelineRequest(32), renderer, TestContext.Current.CancellationToken));
+        Assert.Contains("whole-scenario processing budget", error.Message);
+        Assert.InRange(renderer.Calls, 1, 31);
+    }
+
+    [Fact]
+    public async Task NamedPipelineChecksRepeatedInputAggregateBeforeInvocation()
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        definition.AllNodes().Single(node => node.Id == "map").InputMessages = Enumerable.Repeat("first", 5).ToList();
+        var renderer = new StageRenderer("<ok/>");
+        var request = new NativeNamedRenderPreviewRequest(JsonSerializer.Serialize(definition, Json), "map",
+            [Payload("first", "first.xml", new string('x', 800_001), new())]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(request, renderer, TestContext.Current.CancellationToken));
+        Assert.Contains("aggregate", error.Message);
+        Assert.Equal(0, renderer.Calls);
+    }
+
+    [Fact]
+    public async Task NamedPipelineDiscardsCancelledStageBeforeInvokingNext()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var renderer = new StageRenderer("<ok/>", cancellation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NativeNamedRenderPreview.EvaluateAsync(PipelineRequest(2), renderer, cancellation.Token));
+        Assert.Equal(1, renderer.Calls);
+    }
+
+    private static NativeNamedRenderPreviewRequest PipelineRequest(int count)
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.InputMessages = ["first"];
+        node.Settings["stagesJson"] = JsonSerializer.Serialize(Enumerable.Range(0, count).Select(_ =>
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() })), Json);
+        return new(JsonSerializer.Serialize(definition, Json), "map", [Payload("first", "first.xml", "<first/>", new())]);
+    }
+
     private static NativeNamedRenderPreviewPayload Payload(string message, string name, string content, Dictionary<string, string> metadata)
         => new(message, name, content, "application/xml", metadata);
 
@@ -154,12 +257,14 @@ public sealed class NativeNamedRenderPreviewTests
         private readonly XmlMappingRenderModule _mapping = new();
         private readonly XmlPartsRenderModule _parts = new();
         public IntegrationBatch? LastNamedInput { get; private set; }
+        public int PartsCalls { get; private set; }
+        public int MappingCalls { get; private set; }
 
         public Task<IntegrationBatch> RenderAsync(string id, FlowExecutionContext context, IntegrationBatch batch, IReadOnlyDictionary<string, string> settings, CancellationToken token)
         {
             if (id == "render-pipeline") LastNamedInput = batch;
-            if (id == "xml-parts-render") return _parts.RenderAsync(context, batch, Step(id, settings), token);
-            if (id == "xml-mapping-render") return _mapping.RenderAsync(context, batch, Step(id, settings), token);
+            if (id == "xml-parts-render") { PartsCalls++; return _parts.RenderAsync(context, batch, Step(id, settings), token); }
+            if (id == "xml-mapping-render") { MappingCalls++; return _mapping.RenderAsync(context, batch, Step(id, settings), token); }
             if (id == "render-pipeline") return new RenderPipelineModule(this).RenderAsync(context, batch, Step(id, settings), token);
             throw new InvalidOperationException($"Unexpected renderer {id}.");
         }
@@ -173,8 +278,19 @@ public sealed class NativeNamedRenderPreviewTests
         public IntegrationBatch? LastInput { get; private set; }
         public Task<IntegrationBatch> RenderAsync(string id, FlowExecutionContext context, IntegrationBatch batch, IReadOnlyDictionary<string, string> settings, CancellationToken token)
         {
-            LastInput = batch;
+            LastInput ??= batch;
             return Task.FromResult(new IntegrationBatch([new("output.xml", BinaryData.FromString("<ok/>"), "application/xml", new Dictionary<string, string>())]));
+        }
+    }
+
+    private sealed class StageRenderer(string content, CancellationTokenSource? cancel = null) : IRenderModuleInvoker
+    {
+        public int Calls { get; private set; }
+        public Task<IntegrationBatch> RenderAsync(string id, FlowExecutionContext context, IntegrationBatch batch, IReadOnlyDictionary<string, string> settings, CancellationToken token)
+        {
+            Calls++;
+            cancel?.Cancel();
+            return Task.FromResult(new IntegrationBatch([new("output.xml", BinaryData.FromString(content), "application/xml", new Dictionary<string, string>())]));
         }
     }
 }

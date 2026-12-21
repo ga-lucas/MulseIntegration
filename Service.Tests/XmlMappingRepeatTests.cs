@@ -51,6 +51,19 @@ public sealed class XmlMappingRepeatTests
     }
 
     [Fact]
+    public void EmptyOutputContainers_RespectConfiguredRepeats()
+    {
+        var map = new XmlMappingDefinition { Version = 2, TargetRoot = "Out", OutputContainers = ["Lines/Line/Empty"], Repeats = [Lines] };
+        var engine = Engine(map);
+        var root = XDocument.Parse(engine.Transform("<In><Items><Item/><Item/></Items></In>", TestContext.Current.CancellationToken)).Root!;
+        var lines = root.Element("Lines")!.Elements("Line").ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.All(lines, line => Assert.Empty(line.Element("Empty")!.Nodes()));
+        root = XDocument.Parse(engine.Transform("<In><Items/></In>", TestContext.Current.CancellationToken)).Root!;
+        Assert.Empty(root.Descendants("Line"));
+    }
+
+    [Fact]
     public void InsideARepeat_ScalarCardinalityIsStillEnforcedPerRecord()
     {
         var engine = Engine(Map(Lines, Parts));

@@ -70,7 +70,7 @@
 
     @if (_pendingMappingInputs.HasEntries)
     {
-        <details class="status-banner error designer-banner" open>
+        <details class="status-banner error designer-banner mapping-drafts">
             <summary>Unapplied mapping text blocks saving (@_pendingMappingInputs.Entries.Count)</summary>
             <p>Correct or apply the text in its map, or copy and discard it below. If its editor was removed or recreated, the text is retained here for recovery and is not in the map.</p>
             @foreach (var entry in _pendingMappingInputs.Entries.ToArray())

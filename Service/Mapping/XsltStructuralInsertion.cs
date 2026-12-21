@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Schema;
@@ -11,6 +12,7 @@ internal sealed record XsltInsertionParent(Guid Handle, XName Name, int NodeInde
 internal sealed class XsltStructuralInsertion
 {
     private static readonly XNamespace Xsl = "http://www.w3.org/1999/XSL/Transform";
+    private static readonly Regex RepeatSourcePath = new(@"\A/?(?:[A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)?/)*[A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)?\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private readonly string _source;
     private readonly Dictionary<Guid, int> _parents;
 
@@ -45,7 +47,7 @@ internal sealed class XsltStructuralInsertion
         return matches;
     }
 
-    public static XsltStructuralInsertion Analyze(string source, CancellationToken cancellationToken, bool staticRootOnly = false, bool staticRootRemovalOnly = false, bool staticRootConnectOnly = false, bool staticRootReorderOnly = false)
+    public static XsltStructuralInsertion Analyze(string source, CancellationToken cancellationToken, bool staticRootOnly = false, bool staticRootRemovalOnly = false, bool staticRootConnectOnly = false, bool staticRootReorderOnly = false, bool staticRootRepeatOnly = false, bool allowRepeatAppend = false)
     {
         var analysis = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(source), cancellationToken);
         if (analysis.Classification != "FullySupported")
@@ -70,7 +72,7 @@ internal sealed class XsltStructuralInsertion
             if (element.Name.Namespace == Xsl || !element.Ancestors(Xsl + "template").Any()) continue;
             if (staticRootOnly)
             {
-                try { ValidateStaticOutputContainer(element); }
+                try { ValidateAppendOutputContainer(element, allowRepeatAppend); }
                 catch (ArgumentException) { continue; }
             }
             if (staticRootRemovalOnly)
@@ -95,12 +97,17 @@ internal sealed class XsltStructuralInsertion
                 }
                 catch (ArgumentException) { continue; }
             }
-            if (staticRootReorderOnly)
+            if (staticRootReorderOnly || staticRootRepeatOnly)
             {
                 try
                 {
                     if (element.Parent is not XElement outputContainer) continue;
-                    ValidateStaticOutputContainer(outputContainer);
+                    if (staticRootRepeatOnly)
+                    {
+                        ValidateRepeatOutputContainer(outputContainer);
+                        if (!IsBlankRepeatTemplate(element)) continue;
+                    }
+                    else ValidateStaticOutputContainer(outputContainer);
                 }
                 catch (ArgumentException) { continue; }
             }
@@ -114,15 +121,15 @@ internal sealed class XsltStructuralInsertion
         return new(source, parents.AsReadOnly(), indexes);
     }
 
-    public string Append(string currentSource, Guid parentHandle, string qualifiedName, bool targetSchemaSupplied, CancellationToken cancellationToken)
+    public string Append(string currentSource, Guid parentHandle, string qualifiedName, bool targetSchemaSupplied, CancellationToken cancellationToken, string? literalText = null)
     {
         if (targetSchemaSupplied)
             throw new ArgumentException("Supply the selected target schema explicitly for schema-assisted insertion.");
-        return AppendCore(currentSource, parentHandle, qualifiedName, null, cancellationToken);
+        return AppendCore(currentSource, parentHandle, qualifiedName, null, cancellationToken, literalText: literalText);
     }
 
-    public string AppendToStaticOutputPath(string currentSource, Guid parentHandle, string qualifiedName, CancellationToken cancellationToken)
-        => AppendCore(currentSource, parentHandle, qualifiedName, null, cancellationToken, staticRootOnly: true);
+    public string AppendToStaticOutputPath(string currentSource, Guid parentHandle, string qualifiedName, CancellationToken cancellationToken, bool allowRepeatAppend = false, string? literalText = null)
+        => AppendCore(currentSource, parentHandle, qualifiedName, null, cancellationToken, staticRootOnly: true, allowRepeatAppend: allowRepeatAppend, literalText: literalText);
 
     public string ConnectStaticRootField(string currentSource, Guid targetHandle, string sourceSchema, string sourcePath,
         string targetSchema, string targetPath, CancellationToken cancellationToken)
@@ -166,6 +173,36 @@ internal sealed class XsltStructuralInsertion
         var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
         if (checkedProposal.Classification != "FullySupported")
             throw new ArgumentException("The connection leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
+        return proposed;
+    }
+
+    public static bool IsRepeatSourcePath(string? path)
+        => path is { Length: > 0 and <= 2048 } && RepeatSourcePath.IsMatch(path);
+
+    public string RepeatStaticEmptyElement(string currentSource, Guid elementHandle, string sourcePath, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? namespaces = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(_source, currentSource, StringComparison.Ordinal))
+            throw new ArgumentException("The stylesheet changed; analyze it again before creating a repeat.");
+        if (!_parents.TryGetValue(elementHandle, out var index))
+            throw new ArgumentException("The repeat target is stale or does not belong to this analysis.");
+        if (!IsRepeatSourcePath(sourcePath))
+            throw new ArgumentException("Choose a simple element XPath for the repeated source.");
+        var document = XDocument.Parse(_source, LoadOptions.PreserveWhitespace);
+        var element = document.Root!.DescendantsAndSelf().ElementAt(index);
+        if (element.Parent is not XElement outputContainer || !IsBlankRepeatTemplate(element))
+            throw new ArgumentException("A repeat requires a blank literal output structure in a supported container.");
+        var nested = ValidateRepeatOutputContainer(outputContainer);
+        if (nested == sourcePath.StartsWith('/'))
+            throw new ArgumentException(nested ? "A nested repeat requires a relative source path." : "A repeat outside an existing loop requires an absolute source path.");
+        AddRepeatNamespaces(document, sourcePath, namespaces);
+        var repeat = new XElement(Xsl + "for-each", new XAttribute("select", sourcePath));
+        element.ReplaceWith(repeat);
+        repeat.Add(element);
+        var proposed = XsltVisualProposal.Serialize(document);
+        var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
+        if (checkedProposal.Classification != "FullySupported")
+            throw new ArgumentException("The repeat leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
         return proposed;
     }
 
@@ -245,13 +282,13 @@ internal sealed class XsltStructuralInsertion
         return proposed;
     }
 
-    public string AppendWithTargetSchema(string currentSource, Guid parentHandle, string qualifiedName, string targetSchema, CancellationToken cancellationToken)
+    public string AppendWithTargetSchema(string currentSource, Guid parentHandle, string qualifiedName, string targetSchema, CancellationToken cancellationToken, string? literalText = null)
     {
         if (string.IsNullOrWhiteSpace(targetSchema)) throw new ArgumentException("Supply the selected target schema explicitly.");
-        return AppendCore(currentSource, parentHandle, qualifiedName, targetSchema, cancellationToken);
+        return AppendCore(currentSource, parentHandle, qualifiedName, targetSchema, cancellationToken, literalText: literalText);
     }
 
-    private string AppendCore(string currentSource, Guid parentHandle, string qualifiedName, string? targetSchema, CancellationToken cancellationToken, bool staticRootOnly = false)
+    private string AppendCore(string currentSource, Guid parentHandle, string qualifiedName, string? targetSchema, CancellationToken cancellationToken, bool staticRootOnly = false, bool allowRepeatAppend = false, string? literalText = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(_source, currentSource, StringComparison.Ordinal))
@@ -260,10 +297,19 @@ internal sealed class XsltStructuralInsertion
             throw new ArgumentException("The insertion parent is stale or does not belong to this analysis.");
         if (string.IsNullOrEmpty(qualifiedName) || qualifiedName.Length > 256)
             throw new ArgumentException("Supply a qualified XML name of at most 256 characters.");
+        if (literalText is { Length: > 65_536 }) throw new ArgumentException("Literal text cannot exceed 65,536 characters.");
+        if (literalText?.Contains('\r') == true) throw new ArgumentException("Literal text cannot contain carriage returns because the renderer normalizes them. Use line feeds instead.");
+        try { if (literalText is not null) XmlConvert.VerifyXmlChars(literalText); }
+        catch (XmlException ex) { throw new ArgumentException("Literal text must contain valid XML characters.", nameof(literalText), ex); }
 
         var document = XDocument.Parse(_source, LoadOptions.PreserveWhitespace);
         var parent = document.Root!.DescendantsAndSelf().ElementAt(index);
-        var parts = qualifiedName.Split(':');
+        var attribute = qualifiedName.StartsWith('@');
+        if (attribute && targetSchema is not null)
+            throw new ArgumentException("Adding attributes with a target XSD is not supported; no schema validation was performed.");
+        if (attribute && literalText is not null && (literalText.Contains('{') || literalText.Contains('}')))
+            throw new ArgumentException("Literal attribute values cannot contain braces because XSLT treats them as attribute-value templates.");
+        var parts = (attribute ? qualifiedName[1..] : qualifiedName).Split(':');
         try
         {
             if (parts.Length is < 1 or > 2) throw new XmlException("Expected a single XML qualified name.");
@@ -277,20 +323,21 @@ internal sealed class XsltStructuralInsertion
         XNamespace nameSpace;
         if (parts.Length == 1)
         {
-            nameSpace = parent.GetDefaultNamespace();
+            nameSpace = attribute ? XNamespace.None : parent.GetDefaultNamespace();
         }
         else
         {
-            nameSpace = parent.GetNamespaceOfPrefix(parts[0]) ?? throw new ArgumentException("The element prefix is not bound in the insertion context.");
+            nameSpace = parent.GetNamespaceOfPrefix(parts[0]) ?? throw new ArgumentException("The output prefix is not bound in the insertion context.");
         }
-        if (nameSpace == Xsl || nameSpace == XNamespace.Xml || nameSpace == XNamespace.Xmlns)
-            throw new ArgumentException("The selected namespace cannot be used for a literal output element.");
+        if (nameSpace == Xsl || nameSpace == XNamespace.Xml || nameSpace == XNamespace.Xmlns
+            || attribute && (parts.Length == 1 && parts[0] == "xmlns" || parts.Length == 2 && parts[0].StartsWith("xml", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("The selected name or namespace cannot be used for a literal output.");
 
         var childName = nameSpace + parts[^1];
         XElement? outputRoot = null;
         if (targetSchema is not null || staticRootOnly)
         {
-            ValidateStaticOutputContainer(parent);
+            ValidateAppendOutputContainer(parent, allowRepeatAppend && targetSchema is null);
             outputRoot = FindStaticOutputRoot(parent);
         }
         if (targetSchema is not null)
@@ -299,13 +346,55 @@ internal sealed class XsltStructuralInsertion
             var children = parent.Elements().Select(element => element.Name).Append(childName).ToArray();
             ValidateTargetSequence(parent, parentPath, children, targetSchema, cancellationToken, allowIncompleteTail: true);
         }
-        parent.Add(new XElement(childName));
+        if (attribute)
+        {
+            if (parent.Attribute(childName) is not null) throw new ArgumentException("The output attribute already exists; it was not replaced.");
+            parent.SetAttributeValue(childName, literalText ?? string.Empty);
+        }
+        else
+        {
+            var child = new XElement(childName);
+            if (!string.IsNullOrEmpty(literalText)) child.Add(new XElement(Xsl + "text", literalText));
+            parent.Add(child);
+        }
         var proposed = XsltVisualProposal.Serialize(document);
         var checkedProposal = XsltVisualProposal.Analyze(new XsltVisualProposalRequest(proposed), cancellationToken);
         if (checkedProposal.Classification != "FullySupported")
             throw new ArgumentException("The insertion leaves the supported subset: " + string.Join(" ", checkedProposal.Diagnostics));
         return proposed;
     }
+
+    private static void AddRepeatNamespaces(XDocument document, string sourcePath, IReadOnlyDictionary<string, string>? namespaces)
+    {
+        if (namespaces is null || namespaces.Count == 0) return;
+        if (namespaces.Count > 32) throw new ArgumentException("A repeat supports at most 32 namespace bindings.");
+        var used = sourcePath.Split('/').Where(segment => segment.Contains(':')).Select(segment => segment[..segment.IndexOf(':')]).ToHashSet(StringComparer.Ordinal);
+        var root = document.Root!;
+        var declarations = root.DescendantsAndSelf().SelectMany(element => element.Attributes().Where(attribute => attribute.IsNamespaceDeclaration)).ToArray();
+        var uris = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (prefix, uri) in namespaces)
+        {
+            if (string.IsNullOrEmpty(prefix) || prefix.Length > 128 || prefix.StartsWith("xml", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrEmpty(uri) || uri.Length > 2048 || !used.Contains(prefix) || !uris.Add(uri)
+                || uri == Xsl.NamespaceName || uri == XNamespace.Xml.NamespaceName || uri == XNamespace.Xmlns.NamespaceName
+                || declarations.Any(attribute => attribute.Name.LocalName == prefix || attribute.Value == uri))
+                throw new ArgumentException("A repeat may only introduce unused prefixes and namespace URIs not already declared in the stylesheet.");
+            try { XmlConvert.VerifyNCName(prefix); XmlConvert.VerifyXmlChars(uri); }
+            catch (XmlException exception) { throw new ArgumentException("Invalid repeat namespace binding.", exception); }
+        }
+        foreach (var (prefix, uri) in namespaces.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+            root.Add(new XAttribute(XNamespace.Xmlns + prefix, uri));
+        var excluded = (string?)root.Attribute("exclude-result-prefixes");
+        root.SetAttributeValue("exclude-result-prefixes", string.Join(" ", new[] { excluded }.Where(value => !string.IsNullOrWhiteSpace(value))
+            .Concat(namespaces.Keys.OrderBy(prefix => prefix, StringComparer.Ordinal))));
+    }
+
+    private static bool IsBlankRepeatTemplate(XElement element)
+        => element.DescendantsAndSelf().All(node => node.Name.Namespace != Xsl
+            && node.Attributes().All(attribute => attribute.IsNamespaceDeclaration || attribute.Name == XNamespace.Xml + "space"
+                || attribute.Name.Namespace != Xsl && attribute.Name.Namespace != XNamespace.Xml && attribute.Value.Length == 0)
+            && node.Nodes().All(child => child is XElement || child is XText text && child is not XCData
+                && !PreservesWhitespace(node) && string.IsNullOrWhiteSpace(text.Value)));
 
     private static bool IsConnectableTarget(XElement element)
     {
@@ -422,18 +511,51 @@ internal sealed class XsltStructuralInsertion
         => element.AncestorsAndSelf().FirstOrDefault(candidate => candidate.Parent?.Name == Xsl + "template"
             && (string?)candidate.Parent.Attribute("match") == "/");
 
-    private static void ValidateStaticOutputContainer(XElement parent)
+    private static bool ValidateRepeatOutputContainer(XElement parent)
+    {
+        var outputRoot = FindStaticOutputRoot(parent);
+        if (outputRoot is null || parent.Name.Namespace == Xsl) throw new ArgumentException("A repeat requires a literal output container beneath one document-root template.");
+        ValidateStaticRoot(outputRoot, allowControlChildren: true);
+        var nested = false;
+        foreach (var container in parent.AncestorsAndSelf().TakeWhile(candidate => !ReferenceEquals(candidate, outputRoot)))
+        {
+            if (container.Name.Namespace == Xsl)
+            {
+                if (container.Name != Xsl + "for-each" || !IsRepeatSourcePath((string?)container.Attribute("select")))
+                    throw new ArgumentException("A nested repeat requires simple enclosing repeat contexts without other XSLT controls.");
+                nested = true;
+            }
+            if (container.Nodes().Any(node => node is XCData || node is XText text
+                && (PreservesWhitespace(container) || !string.IsNullOrWhiteSpace(text.Value))))
+                throw new ArgumentException("A repeat requires an output path without mixed or preserved text.");
+        }
+        return nested;
+    }
+
+    private static void ValidateAppendOutputContainer(XElement parent, bool allowRepeatAppend)
+    {
+        if (allowRepeatAppend && parent.Ancestors(Xsl + "for-each").Any())
+        {
+            ValidateRepeatOutputContainer(parent);
+            if (parent.Elements().Any(child => child.Name.Namespace == Xsl && XsltVisualProposal.CanonicalAttributeName(child) is null))
+                throw new ArgumentException("Insertion cannot append to a container with other XSLT instructions.");
+            return;
+        }
+        ValidateStaticOutputContainer(parent, allowCanonicalAttributes: true);
+    }
+
+    private static void ValidateStaticOutputContainer(XElement parent, bool allowCanonicalAttributes = false)
     {
         var outputRoot = FindStaticOutputRoot(parent);
         if (outputRoot is null || !parent.AncestorsAndSelf().Any(candidate => ReferenceEquals(candidate, outputRoot)))
             throw new ArgumentException("Insertion requires a static literal output container beneath one document-root template.");
-        ValidateStaticRoot(outputRoot);
+        ValidateStaticRoot(outputRoot, allowCanonicalAttributes: allowCanonicalAttributes);
         var containers = parent.AncestorsAndSelf().TakeWhile(candidate => !ReferenceEquals(candidate, outputRoot));
         foreach (var container in containers)
         {
             if (container.Nodes().Any(node => node is XCData || node is XText text
                 && (PreservesWhitespace(container) || !string.IsNullOrWhiteSpace(text.Value))
-                || node is XElement element && element.Name.Namespace == Xsl))
+                || node is XElement element && element.Name.Namespace == Xsl && (!allowCanonicalAttributes || XsltVisualProposal.CanonicalAttributeName(element) is null)))
                 throw new ArgumentException("Insertion requires a static output path without text or XSLT control instructions.");
         }
     }
@@ -455,7 +577,7 @@ internal sealed class XsltStructuralInsertion
     private static bool PreservesWhitespace(XElement element) => element.AncestorsAndSelf()
         .Select(ancestor => (string?)ancestor.Attribute(XNamespace.Xml + "space")).FirstOrDefault(value => value is not null) == "preserve";
 
-    private static void ValidateStaticRoot(XElement parent)
+    private static void ValidateStaticRoot(XElement parent, bool allowControlChildren = false, bool allowCanonicalAttributes = false)
     {
         if (parent.Parent?.Name != Xsl + "template" || (string?)parent.Parent.Attribute("match") != "/" || parent.Parent.Elements().Count() != 1)
             throw new ArgumentException("Insertion requires one static literal root directly in the document-root template.");
@@ -467,8 +589,9 @@ internal sealed class XsltStructuralInsertion
         if (parent.Parent.Nodes().Any(node => node is XCData || node is XText text && (PreservesWhitespace(parent.Parent) || !string.IsNullOrWhiteSpace(text.Value))))
             throw new ArgumentException("Insertion requires a static output root without surrounding text.");
         if (parent.Nodes().Any(node => node is XCData || node is XText text && (PreservesWhitespace(parent) || !string.IsNullOrWhiteSpace(text.Value))
-            || node is XElement element && element.Name.Namespace == Xsl))
-            throw new ArgumentException("Insertion requires static element children without text or XSLT control instructions.");
+            || !allowControlChildren && node is XElement element && element.Name.Namespace == Xsl
+                && (!allowCanonicalAttributes || XsltVisualProposal.CanonicalAttributeName(element) is null)))
+            throw new ArgumentException("The output root cannot contain mixed text or unsupported control instructions for this operation.");
     }
 
     private static void ValidateTargetSequence(XElement parent, XName childName, string schemaText, CancellationToken cancellationToken)

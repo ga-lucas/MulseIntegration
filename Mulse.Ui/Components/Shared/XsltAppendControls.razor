@@ -1,0 +1,72 @@
+@using Mulse.Ui.Models
+
+@if (Structure.Parents.Count == 0)
+{
+    <p role="status" aria-label="No eligible static output container">No eligible output container is available for this bounded append. The stylesheet remains unchanged.</p>
+}
+else
+{
+    @if (!FixedParent)
+    {
+        <label class="field-label">Insertion parent
+            <select aria-label="XSLT insertion parent" disabled="@Disabled" value="@Parent" @onchange="ParentChanged">
+                <option value="">Select a parent</option>
+                @foreach (var parent in Structure.Parents)
+                {
+                    <option value="@parent.Handle">Line @parent.Line: @parent.Path</option>
+                }
+            </select>
+        </label>
+    }
+    @if (AllowAttributes)
+    {
+        <label class="field-label">Output type
+            <select aria-label="XSLT new output type" disabled="@Disabled" value="@(IsAttribute ? "Attribute" : "Element")" @onchange="ChangeTypeAsync">
+                <option value="Element">Element</option><option value="Attribute">Attribute</option>
+            </select>
+        </label>
+    }
+    @if (!IsAttribute && Names.Count > 0)
+    {
+        <label class="field-label">Choose a target XSD child
+            <select aria-label="XSLT target XSD child name" disabled="@Disabled" value="@(Names.Contains(Name) ? Name : "")" @onchange="NameChanged">
+                <option value="">Select a child name</option>
+                @foreach (var name in Names) { <option value="@name">@name</option> }
+            </select>
+        </label>
+        <p class="field-hint">Names are suggestions; the proposal checks supported sequence order and cardinality. Only existing namespace bindings are offered.</p>
+    }
+    <label class="field-label">New @(IsAttribute ? "attribute" : "element") qualified name (prefix must already be declared)
+        <input aria-label="@(IsAttribute ? "XSLT new attribute name" : "XSLT new element name")" disabled="@Disabled" value="@(IsAttribute ? Name[1..] : Name)" @oninput="ChangeNameAsync" />
+    </label>
+    <label class="field-label">Literal text (optional)
+        <textarea aria-label="@(IsAttribute ? "XSLT new attribute literal text" : "XSLT new element literal text")" disabled="@Disabled" maxlength="65536" value="@LiteralText" @oninput="LiteralTextChanged"></textarea>
+    </label>
+    @if (IsAttribute)
+    { <p class="field-hint">Leave the value empty to connect it to a source after applying. Attribute values cannot contain braces or carriage returns. Attributes are not checked against a target XSD.</p> }
+    else
+    { <p class="field-hint">Leave the text empty to include an empty element. Spaces, tabs and line feeds are preserved; carriage returns are not supported. After applying, the empty element can be connected or contain child outputs. A target XSD checks structure, not the literal value.</p> }
+    <button type="button" class="secondary-button" disabled="@(Disabled || string.IsNullOrWhiteSpace(Parent) || string.IsNullOrWhiteSpace(IsAttribute ? Name[1..] : Name))" @onclick="Propose">@(IsAttribute ? (LiteralText.Length == 0 ? "Propose empty attribute" : "Propose attribute with literal text") : (LiteralText.Length == 0 ? "Propose empty element" : "Propose element with literal text"))</button>
+}
+
+@code {
+    [Parameter, EditorRequired] public XsltStructuralAnalysisResponseViewModel Structure { get; set; } = null!;
+    [Parameter] public string Parent { get; set; } = "";
+    [Parameter] public string Name { get; set; } = "";
+    [Parameter] public string LiteralText { get; set; } = "";
+    [Parameter] public IReadOnlyList<string> Names { get; set; } = [];
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool FixedParent { get; set; }
+    [Parameter] public bool AllowAttributes { get; set; }
+    private bool IsAttribute => Name.StartsWith('@');
+    private Task ChangeTypeAsync(ChangeEventArgs args)
+    {
+        var name = IsAttribute ? Name[1..] : Name;
+        return NameChanged.InvokeAsync(new ChangeEventArgs { Value = args.Value?.ToString() == "Attribute" ? "@" + name : name });
+    }
+    private Task ChangeNameAsync(ChangeEventArgs args) => NameChanged.InvokeAsync(new ChangeEventArgs { Value = (IsAttribute ? "@" : "") + args.Value?.ToString() });
+    [Parameter] public EventCallback<ChangeEventArgs> ParentChanged { get; set; }
+    [Parameter] public EventCallback<ChangeEventArgs> NameChanged { get; set; }
+    [Parameter] public EventCallback<ChangeEventArgs> LiteralTextChanged { get; set; }
+    [Parameter] public EventCallback Propose { get; set; }
+}

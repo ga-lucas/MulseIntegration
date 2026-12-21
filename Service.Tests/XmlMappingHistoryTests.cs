@@ -632,6 +632,46 @@ public sealed class XmlMappingHistoryTests
     }
 
     [Fact]
+    public async Task ChosenTransform_UsesLiveOwnerAndPreservesPendingWork()
+    {
+        var json = JsonSerializer.Serialize(new XmlMappingViewModel
+        {
+            Version = 1, TargetRoot = "Out", Fields = [new() { SourcePath = "/In/A", TargetPath = "A" }]
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var settings = new Dictionary<string, string> { ["mappingJson"] = json, ["other"] = "preserve" };
+        var editor = Create(settings);
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var field = Assert.Single(Map(editor).Fields);
+        Call(editor, "SelectField", field);
+        Call(editor, "UpdateInput", field, "source", "Source path", "unfinished");
+        await CallAsync(editor, "AddChosenOperationAsync", (field, "UppercaseAscii"));
+        Assert.Empty(field.Operations);
+        Assert.Equal(json, settings["mappingJson"]);
+        inputs.Clear();
+        await CallAsync(editor, "AddChosenOperationAsync", (field, "Unknown"));
+        Assert.Empty(field.Operations);
+        Assert.Equal(json, settings["mappingJson"]);
+        await CallAsync(editor, "AddChosenOperationAsync", (field, "UppercaseAscii"));
+        Assert.Equal("UppercaseAscii", Assert.Single(field.Operations).Kind);
+        Assert.Equal(2, Map(editor).Version);
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(settings["mappingJson"]).Transform("<In><A>abc é</A></In>", TestContext.Current.CancellationToken);
+        Assert.Equal("ABC é", System.Xml.Linq.XDocument.Parse(output).Root!.Element("A")!.Value);
+        await CallAsync(editor, "UndoAsync");
+        Assert.Equal(json, settings["mappingJson"]);
+        await CallAsync(editor, "AddChosenOperationAsync", (field, "Prefix"));
+        Assert.Equal(json, settings["mappingJson"]);
+        Assert.Contains("selected field changed", (string)GetField(editor, "_error")!);
+        var current = Assert.Single(Map(editor).Fields);
+        Call(editor, "SelectField", current);
+        settings["mappingJson"] = "external";
+        await CallAsync(editor, "AddChosenOperationAsync", (current, "Prefix"));
+        Assert.Empty(current.Operations);
+        Assert.Equal("external", settings["mappingJson"]);
+        Assert.Equal("preserve", settings["other"]);
+    }
+
+    [Fact]
     public async Task VisualOperationEditing_SharesDraftsReviewAndUndoWithFieldSettings()
     {
         var json = JsonSerializer.Serialize(new XmlMappingViewModel

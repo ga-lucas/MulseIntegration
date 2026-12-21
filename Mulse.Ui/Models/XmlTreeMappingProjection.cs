@@ -21,4 +21,65 @@ public static class XmlTreeMappingProjection
     }).ToArray();
 
     private static string Target(XmlMappingViewModel map, string target) => "/" + map.TargetRoot + (string.IsNullOrEmpty(target) ? "" : "/" + target.TrimStart('/'));
+
+    public sealed class DisplayTree
+    {
+        private readonly IReadOnlyDictionary<string, string> _paths;
+        private readonly IReadOnlyDictionary<string, string> _displayKeys;
+        private readonly IReadOnlyDictionary<string, string> _namespaces;
+        private readonly bool _ambiguous;
+        public IReadOnlyList<XmlMappingGraphNode> Nodes { get; }
+
+        public DisplayTree(IReadOnlyList<XmlMappingGraphNode> nodes, IReadOnlyDictionary<string, string> namespaces)
+        {
+            _namespaces = namespaces;
+            var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+            var display = new List<XmlMappingGraphNode>(nodes.Count);
+            _ambiguous = nodes.GroupBy(node => node.Path, StringComparer.Ordinal).Any(group => group.Count() > 1);
+            if (!_ambiguous)
+            {
+                foreach (var node in nodes)
+                {
+                    var separator = node.Key.LastIndexOf('/');
+                    var parent = separator > 0 ? node.Key[..separator] : string.Empty;
+                    var segment = node.Path[(node.Path.LastIndexOf('/') + 1)..];
+                    var path = parent.Length > 0 && paths.TryGetValue(parent, out var prefix) ? prefix + "/" + segment : node.Path;
+                    paths[node.Key] = path;
+                    display.Add(node with { Path = path, OriginalPath = node.OriginalPath ?? node.Path });
+                }
+                _ambiguous = display.GroupBy(node => node.Path, StringComparer.Ordinal).Any(group => group.Count() > 1);
+            }
+            Nodes = _ambiguous ? nodes : display;
+            _paths = _ambiguous ? new Dictionary<string, string>(StringComparer.Ordinal) : paths;
+            _displayKeys = _ambiguous ? new Dictionary<string, string>(StringComparer.Ordinal) : display.ToDictionary(node => node.Path, node => node.Key, StringComparer.Ordinal);
+        }
+
+        public string Path(string path, IReadOnlyDictionary<string, string>? namespaces = null)
+        {
+            if (_ambiguous || string.IsNullOrEmpty(path) || !path.StartsWith('/') || path.EndsWith('/') || path.Contains("//", StringComparison.Ordinal)) return path;
+            var bindings = namespaces ?? _namespaces;
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var length = segments.Length; length > 0; length--)
+            {
+                var prefix = "/" + string.Join("/", segments.Take(length));
+                if (!_paths.TryGetValue(XmlMappingGraph.Key(prefix, bindings), out var display)) continue;
+                for (var index = length; index < segments.Length; index++)
+                {
+                    display += "/" + segments[index];
+                    var originalPrefix = "/" + string.Join("/", segments.Take(index + 1));
+                    if (_displayKeys.TryGetValue(display, out var existingKey) && existingKey != XmlMappingGraph.Key(originalPrefix, bindings)) return path;
+                }
+                return display;
+            }
+            return path;
+        }
+    }
+
+    public static IReadOnlyList<TreeMappingConnection> DisplayConnections(XmlMappingViewModel map, DisplayTree source, DisplayTree target)
+        => Connections(map).Select(connection => connection with
+        {
+            TargetPath = target.Path(connection.TargetPath),
+            SourcePaths = connection.SourcePaths.Select(path => source.Path(path)).ToArray(),
+            AccessibleLabel = connection.AccessibleLabel is null ? null : connection.AccessibleLabel[..^connection.TargetPath.Length] + target.Path(connection.TargetPath)
+        }).ToArray();
 }

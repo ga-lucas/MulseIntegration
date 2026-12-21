@@ -5,6 +5,7 @@ using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Xsl;
 using Mulse.CompatibilityPack;
+using Mulse.Modules.Execution;
 using Mulse.Modules.Mapping;
 using Mulse.Modules.Payloads;
 using Service.Models;
@@ -43,19 +44,20 @@ public static class XmlMapWorkspacePreview
         }
         RequireInlineSettings(settings);
         var budget = new ExecutionBudget(cancellationToken);
+        var context = new FlowExecutionContext("mapping-preview", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
         string output;
         string? xslt;
         string outputFormat;
         IReadOnlyList<XmlMapStagePreview>? stages = null;
         if (string.Equals(module, RenderPipelineDefinition.ModuleId, StringComparison.OrdinalIgnoreCase))
         {
-            (output, stages, outputFormat) = PreviewPipeline(settings, request.SampleXml, budget, cancellationToken);
+            (output, stages, outputFormat) = PreviewPipeline(settings, request.SampleXml, budget, context, cancellationToken);
             xslt = null;
         }
         else
         {
             ValidateMap(module, settings);
-            var result = TransformMap(module, settings, request.SampleXml, budget, cancellationToken);
+            var result = TransformMap(module, settings, request.SampleXml, budget, context, cancellationToken);
             (output, xslt, outputFormat) = result;
         }
         bool? matches = null;
@@ -71,7 +73,7 @@ public static class XmlMapWorkspacePreview
     }
 
     private static (string Output, IReadOnlyList<XmlMapStagePreview> Stages, string OutputFormat) PreviewPipeline(
-        IReadOnlyDictionary<string, string> settings, string sample, ExecutionBudget budget, CancellationToken cancellationToken)
+        IReadOnlyDictionary<string, string> settings, string sample, ExecutionBudget budget, FlowExecutionContext context, CancellationToken cancellationToken)
     {
         var stages = RenderPipelineDefinition.Read(settings.GetValueOrDefault("stagesJson", ""));
         for (var index = 0; index < stages.Count; index++)
@@ -92,7 +94,7 @@ public static class XmlMapWorkspacePreview
                 budget.ThrowIfStopped();
                 if (string.IsNullOrWhiteSpace(output) || output.Length > Limit)
                     throw new ArgumentException("Each pipeline stage input must be nonempty XML of at most 1,000,000 characters.");
-                var result = TransformMap(stage.Module, stage.Settings, output, budget, cancellationToken);
+                var result = TransformMap(stage.Module, stage.Settings, output, budget, context, cancellationToken);
                 output = result.Output;
                 outputFormat = result.OutputFormat;
                 if (output.Length > Limit) throw new ArgumentException("Pipeline stage output exceeds 1,000,000 characters.");
@@ -119,12 +121,12 @@ public static class XmlMapWorkspacePreview
     }
 
     private static (string Output, string Xslt, string OutputFormat) TransformMap(string module, IReadOnlyDictionary<string, string> settings,
-        string sample, ExecutionBudget budget, CancellationToken cancellationToken)
+        string sample, ExecutionBudget budget, FlowExecutionContext context, CancellationToken cancellationToken)
     {
         budget.ThrowIfStopped();
         if (string.Equals(module, "xml-mapping-render", StringComparison.OrdinalIgnoreCase))
         {
-            var engine = new XmlMappingEngine(settings.GetValueOrDefault("mappingJson", ""));
+            var engine = new XmlMappingEngine(settings.GetValueOrDefault("mappingJson", ""), timeProvider: null, allowStubs: false, executionContext: context);
             var output = engine.Transform(sample, Limit, cancellationToken);
             budget.ThrowIfStopped();
             return (output, engine.Xslt, "XML");

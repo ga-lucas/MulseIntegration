@@ -161,6 +161,211 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal(before, editor.Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedRepeat_ReviewsNestedRecordsAndRejectsChangedDraftOrSource(bool sample)
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = sample ? XmlMappingGraph.InferTree("<In><Row><Item><Id>A</Id></Item><Item><Id>B</Id></Item></Row><Row><Item><Id>C</Id></Item></Row></In>", new Dictionary<string, string>(), out _)! : Tree(schema);
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 2, TargetRoot = "Out" }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs, SourceTree = sample ? null : tree };
+        if (sample) SetField(visual, "_inferredSource", tree);
+        SetField(editor, "_visual", visual);
+        visual.CreateRepeat = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => Invoke(editor, "RequestSchemaRepeat", pair));
+        visual.Connected = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => (Task)Invoke(editor, "AddSchemaFieldAsync", pair)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        SetField(visual, "_source", Select(tree, "/In/Row"));
+        Invoke(visual, "UpdateManualInput", key, "name", "Row");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Empty(map.Repeats);
+        Assert.Contains("Repeat source /In/Row into target Row", Assert.IsType<string>(GetField(editor, "_pendingDescription")));
+        Invoke(editor, "CancelChange");
+        Assert.Equal("Row", inputs.Get(key));
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "unavailable" });
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Empty(map.Repeats);
+        Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
+        Assert.Equal("Row", inputs.Get(key));
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "" });
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        SetField(visual, "_source", Select(tree, "/In/Row/Item"));
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Empty(map.Repeats);
+        Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
+        SetField(visual, "_source", Select(tree, "/In/Row"));
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal("Row", Assert.Single(map.Repeats).TargetPath);
+        Assert.Null(inputs.Get(key));
+
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        SetField(visual, "_source", Select(tree, "/In/Row/Item"));
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Item");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal(new[] { "Row", "Row/Item" }, map.Repeats.Select(repeat => repeat.TargetPath));
+        Assert.Null(inputs.Get(key));
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row/Item" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Value");
+        Invoke(visual, "SelectNamedXmlOutput");
+        SetField(visual, "_source", Select(tree, "/In/Row/Item/Id"));
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        var result = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item><Id>A</Id></Item><Item><Id>B</Id></Item></Row><Row><Item><Id>C</Id></Item></Row></In>", TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "A", "B", "C" }, System.Xml.Linq.XDocument.Parse(result).Descendants("Value").Select(value => value.Value));
+    }
+
+    [Fact]
+    public async Task NamedRepeat_ExplicitlyDeclaresSampleRecordsAndRejectsChangedHints()
+    {
+        var tree = XmlMappingGraph.InferTree("<In><Row><Item><Id>A</Id></Item></Row></In>", new Dictionary<string, string>(), out _)!;
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 2, TargetRoot = "Out" }, Options), SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(visual, "_inferredSource", tree);
+        SetField(editor, "_visual", visual);
+        visual.CreateRepeat = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => Invoke(editor, "RequestSchemaRepeat", pair));
+        visual.Connected = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => (Task)Invoke(editor, "AddSchemaFieldAsync", pair)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "SelectTreeSource", "/In/Row");
+        Assert.True((bool)Invoke(visual, "CanDeclareSampleRepeat")!);
+        visual.SourceTree = tree;
+        Assert.False((bool)Invoke(visual, "CanDeclareSampleRepeat")!);
+        visual.SourceTree = null;
+        Invoke(visual, "UpdateManualInput", key, "name", "Row");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("sample did not show", Assert.IsType<string>(GetField(editor, "_pendingDescription")));
+        SetField(visual, "_inferredSource", tree with { });
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Empty(map.Repeats);
+        Assert.Equal("Row", inputs.Get(key));
+        SetField(visual, "_inferredSource", tree);
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal("Row", Assert.Single(map.Repeats).TargetPath);
+        Assert.False(tree.Roots.Single().Fields.Single(field => field.Path == "/In/Row").SelfRepeating);
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        var nodes = XmlMappingGraph.Nodes(map, tree, true, inferred: true);
+        Assert.Equal("repeat configured in map", nodes.Single(node => node.Path == "/In/Row").Cardinality);
+        Assert.Equal("inside configured repeat", nodes.Single(node => node.Path == "/In/Row/Item/Id").Cardinality);
+        Invoke(visual, "SelectTreeSource", "/In/Row/Item");
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Item");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal(new[] { "Row", "Row/Item" }, map.Repeats.Select(repeat => repeat.TargetPath));
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row/Item" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Value");
+        Invoke(visual, "SelectNamedXmlOutput");
+        Invoke(visual, "SelectTreeSource", "/In/Row/Item/Id");
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        var result = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item><Id>A</Id></Item><Item><Id>B</Id></Item></Row><Row><Item><Id>C</Id></Item></Row></In>", TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "A", "B", "C" }, System.Xml.Linq.XDocument.Parse(result).Descendants("Value").Select(value => value.Value));
+    }
+
+    [Fact]
+    public async Task NamedRepeat_HonorsAliasedTargetSampleAndRejectsChangedDraft()
+    {
+        var source = XmlMappingGraph.InferTree("<In><Row><Id>A</Id></Row><Row><Id>B</Id></Row></In>", new Dictionary<string, string>(), out _)!;
+        var inputs = new PendingMappingInputs();
+        var original = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Namespaces = new() { ["x"] = "urn:target" } };
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(original, Options), SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs, SourceTree = source };
+        SetField(editor, "_visual", visual);
+        visual.CreateRepeat = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => Invoke(editor, "RequestSchemaRepeat", pair));
+        SetField(visual, "_source", Select(source, "/In/Row"));
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "x:Row");
+        var scalar = XmlMappingGraph.InferTree("<Out xmlns:y='urn:target'><y:Row>A</y:Row></Out>", new Dictionary<string, string>(), out _)!;
+        SetField(visual, "_inferredTarget", scalar);
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("sample shows a scalar", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("x:Row", inputs.Get(key));
+        Assert.Empty(map.Repeats);
+
+        var record = XmlMappingGraph.InferTree("<Out xmlns:y='urn:target'><y:Row><Id>A</Id></y:Row></Out>", new Dictionary<string, string>(), out _)!;
+        SetField(visual, "_inferredTarget", record);
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("target x:Row", Assert.IsType<string>(GetField(editor, "_pendingDescription")));
+        Invoke(visual, "UpdateManualInput", key, "name", "x:Other");
+        Invoke(visual, "UpdateManualInput", key, "name", "x:Row");
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Empty(map.Repeats);
+        Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Equal("x:Row", Assert.Single(map.Repeats).TargetPath);
+        Assert.Null(inputs.Get(key));
+    }
+
+    [Theory]
+    [InlineData("Item")]
+    [InlineData("NewItem")]
+    public async Task NamedRepeat_RejectsUnconfiguredObservedTargetAncestor(string name)
+    {
+        var source = XmlMappingGraph.InferTree("<In><Row><Id>A</Id></Row><Row><Id>B</Id></Row></In>", new Dictionary<string, string>(), out _)!;
+        var target = XmlMappingGraph.InferTree("<Out><Parent><Item><Id>A</Id></Item></Parent><Parent><Item><Id>B</Id></Item></Parent></Out>", new Dictionary<string, string>(), out _)!;
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Fields = [new() { SourcePath = "/In/Other", TargetPath = "Parent/Existing" }] };
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs, SourceTree = source };
+        SetField(visual, "_inferredTarget", target);
+        SetField(visual, "_source", Select(source, "/In/Row"));
+        var requested = false;
+        visual.CreateRepeat = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), _ => requested = true);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Parent" });
+        Invoke(visual, "UpdateManualInput", key, "name", name);
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.False(requested);
+        Assert.Empty(map.Repeats);
+        Assert.Equal(name, inputs.Get(key));
+        Assert.Contains("matching configured parent repeats", Assert.IsType<string>(GetField(visual, "_error")));
+    }
+
+    [Fact]
+    public async Task NamedRepeat_RejectsMissingScopesAttributesOverlapsAndTargetSchemas()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out" };
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs, SourceTree = tree };
+        var requested = false;
+        visual.CreateRepeat = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), _ => requested = true);
+        var key = GetField(visual, "_namedOutputKey")!;
+        SetField(visual, "_source", Select(tree, "/In/Row/Item"));
+        Invoke(visual, "UpdateManualInput", key, "name", "Items");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("matching configured parent repeats", Assert.IsType<string>(GetField(visual, "_error")));
+        SetField(visual, "_source", Select(tree, "/In/Row"));
+        Invoke(visual, "UpdateManualInput", key, "name", "@attribute");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("not an attribute", Assert.IsType<string>(GetField(visual, "_error")));
+        Invoke(visual, "UpdateManualInput", key, "name", "Row");
+        map.Fields.Add(new() { SourcePath = "/In/Row/Item/Id", TargetPath = "Other" });
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("cannot overlap", Assert.IsType<string>(GetField(visual, "_error")));
+        map.Fields.Clear();
+        map.TargetSchemas.Add("attached schema");
+        await (Task)Invoke(visual, "ReviewNamedRepeatAsync")!;
+        Assert.Contains("target schema changed", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.False(requested);
+        Assert.Empty(map.Repeats);
+        Assert.Equal("Row", inputs.Get(key));
+    }
+
     [Fact]
     public async Task SchemaConnection_DoesNotChangeTargetRootOfExistingRepeatOrCondition()
     {
@@ -194,6 +399,11 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.True(XmlMappingGraph.CanCreateRepeat(map, outer, outer));
         map.Repeats.Add(new() { SourcePath = "/Root/Rows", TargetPath = "Rows" });
         Assert.True(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.OutputContainers = ["Rows"];
+        Assert.True(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.OutputContainers = ["Rows/Items/Empty"];
+        Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
+        map.OutputContainers = null;
         map.Fields.Add(new() { SourcePath = "/Root/Rows/Items/Value", TargetPath = "Other" });
         Assert.False(XmlMappingGraph.CanCreateRepeat(map, inner, inner));
         map.Fields.Clear();
@@ -370,6 +580,713 @@ public sealed class XmlMappingVisualDesignerTests
     }
 
     [Fact]
+    public async Task ManualValueTarget_DisclosureAppearsBeforeTheCanvas()
+    {
+        var html = await Render(new XmlMappingViewModel { TargetRoot = "Out" }, new SchemaHandler());
+        var disclosure = html.IndexOf("Name an XML output without a target schema", StringComparison.Ordinal);
+        var canvas = html.IndexOf("Shared tree mapping view", StringComparison.Ordinal);
+        Assert.True(disclosure >= 0);
+        Assert.True(canvas > disclosure);
+    }
+
+    [Fact]
+    public async Task NamedXmlOutput_UsesExistingParentAndProtectsBothDrafts()
+    {
+        var map = new XmlMappingViewModel
+        {
+            Version = 2, TargetRoot = "Out", Namespaces = new() { ["t"] = "urn:target", ["alias"] = "urn:target" },
+            Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }, new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" }],
+            Fields = [new() { SourcePath = "/In/Name", TargetPath = "t:Details/t:Name" }, new() { SourcePath = "/In/Value", TargetPath = "Scalar" },
+                new() { SourcePath = "/In/Other", TargetPath = "Scalar/Child" }, new() { SourcePath = "/In/More", TargetPath = "alias:Details/Other" }]
+        };
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var parents = Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents"));
+        Assert.Contains("Row", parents);
+        Assert.Contains("Row/Item", parents);
+        Assert.Single(parents, parent => XmlMappingGraph.Key(parent, map.Namespaces) == XmlMappingGraph.Key("t:Details", map.Namespaces));
+        Assert.DoesNotContain("Scalar", parents);
+        var simpleKey = GetField(visual, "_namedOutputKey")!;
+        var pathKey = GetField(visual, "_manualValueTargetKey")!;
+        SetField(visual, "_namedOutputParent", "Row/Item");
+        Invoke(visual, "UpdateManualInput", simpleKey, "name", "@code");
+        Invoke(visual, "SelectNamedXmlOutput");
+        Assert.Null(inputs.Get(simpleKey));
+        Assert.Equal("/Out/Row/Item/@code", GetField(visual, "_treeTargetPath"));
+        Assert.Equal(2, ((XmlSchemaSelectionViewModel)GetField(visual, "_target")!).Root.Fields.Count);
+        Assert.Equal(4, map.Fields.Count);
+
+        Invoke(visual, "UpdateManualInput", simpleKey, "name", "next");
+        Invoke(visual, "UpdateManualInput", pathKey, "path", "Other/Value");
+        Invoke(visual, "SelectNamedXmlOutput");
+        Assert.Equal("next", inputs.Get(simpleKey));
+        Assert.Equal("Other/Value", inputs.Get(pathKey));
+        Assert.Contains("other output", Assert.IsType<string>(GetField(visual, "_error")));
+        await (Task)Invoke(visual, "AddConstantAsync")!;
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Equal("next", inputs.Get(simpleKey));
+        Assert.Equal("Other/Value", inputs.Get(pathKey));
+        inputs.Remove(pathKey);
+        map.Repeats.RemoveAt(1);
+        Invoke(visual, "SelectNamedXmlOutput");
+        Assert.Contains("parent changed", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("next", inputs.Get(simpleKey));
+        SetField(visual, "_namedOutputParent", "Row");
+        Invoke(visual, "UpdateManualInput", simpleKey, "name", "invalid/path");
+        Invoke(visual, "SelectNamedXmlOutput");
+        Assert.Contains("single XML field", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("invalid/path", inputs.Get(simpleKey));
+    }
+
+    [Fact]
+    public async Task NamedXmlParent_BuildsNestedOutputWithoutPersistingEmptyParents()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { TargetRoot = "t:Out", Namespaces = new() { ["t"] = "urn:target" } }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedConstantAsync", request)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "t:Details");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("t:Details", GetField(visual, "_namedOutputParent"));
+        Assert.Null(inputs.Get(key));
+        Assert.Equal(original, editor.Value);
+        Invoke(visual, "UpdateManualInput", key, "name", "t:More");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("t:Details/t:More", GetField(visual, "_namedOutputParent"));
+        Assert.Equal(original, editor.Value);
+        Invoke(visual, "UpdateManualInput", key, "name", "t:Empty");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        var result = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In/>", TestContext.Current.CancellationToken));
+        var ns = System.Xml.Linq.XNamespace.Get("urn:target");
+        Assert.Equal("", result.Root!.Element(ns + "Details")!.Element(ns + "More")!.Element(ns + "Empty")!.Value);
+        var reopened = new XmlMappingVisualDesigner { Map = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)! };
+        var parents = Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(reopened, "ManualOutputParents"));
+        Assert.Contains("t:Details", parents);
+        Assert.Contains("t:Details/t:More", parents);
+    }
+
+    [Fact]
+    public async Task NamedXmlContainer_PersistsAsParentAndCanBeRemovedWithoutDeletingChildren()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { TargetRoot = "Out" }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        visual.AddNamedContainer = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedContainerAsync", request)!);
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedConstantAsync", request)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Header");
+        await (Task)Invoke(visual, "AddNamedContainerAsync")!;
+        Assert.Null(inputs.Get(key));
+        Assert.Equal(2, map.Version);
+        Assert.Equal(["Header"], map.OutputContainers);
+        Assert.NotNull(System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In/>", TestContext.Current.CancellationToken)).Root!.Element("Header"));
+        Assert.Contains("Header", Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents")));
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Header");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        Assert.Empty(map.Fields);
+        Assert.Equal("Header", inputs.Get(key));
+        Assert.Contains("container", Assert.IsType<string>(GetField(editor, "_error")));
+        inputs.Remove(key);
+        SetField(visual, "_namedOutputParent", "Header");
+        Invoke(visual, "UpdateManualInput", key, "name", "Child");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        var result = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In/>", TestContext.Current.CancellationToken));
+        Assert.NotNull(result.Root!.Element("Header")!.Element("Child"));
+        Invoke(editor, "RequestRemoveContainer", "Header");
+        await (Task)Invoke(editor, "ConfirmChangeAsync")!;
+        Assert.Null(map.OutputContainers);
+        result = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In/>", TestContext.Current.CancellationToken));
+        Assert.NotNull(result.Root!.Element("Header")!.Element("Child"));
+        await (Task)Invoke(editor, "UndoAsync")!;
+        var restored = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!;
+        Assert.Equal(["Header"], restored.OutputContainers);
+        Assert.Single(restored.Fields);
+    }
+
+    [Fact]
+    public async Task NamedXmlContainer_RespectsRepeatAndProtectsConflictingOrStaleDrafts()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }] };
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(original, Options), SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        visual.AddNamedContainer = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedContainerAsync", request)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Box");
+        await (Task)Invoke(visual, "AddNamedContainerAsync")!;
+        Assert.Equal(["Row/Box"], map.OutputContainers);
+        var root = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken)).Root!;
+        Assert.Equal(2, root.Elements("Row").Count(row => row.Element("Box") is not null));
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Box");
+        await (Task)Invoke(visual, "AddNamedContainerAsync")!;
+        Assert.Equal("Box", inputs.Get(key));
+        Assert.Contains("already exists", Assert.IsType<string>(GetField(editor, "_error")));
+        inputs.Remove(key);
+        XmlNamedOutputRequest? captured = null;
+        visual.AddNamedContainer = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => captured = request);
+        Invoke(visual, "UpdateManualInput", key, "name", "Other");
+        await (Task)Invoke(visual, "AddNamedContainerAsync")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Changed");
+        Invoke(visual, "UpdateManualInput", key, "name", "Other");
+        await (Task)Invoke(editor, "AddNamedContainerAsync", captured!)!;
+        Assert.Equal(["Row/Box"], map.OutputContainers);
+        Assert.Equal("Other", inputs.Get(key));
+        Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
+    }
+
+    [Fact]
+    public void NamedXmlParent_RejectsConflictsAndInvalidatedNamespacesWithoutLosingName()
+    {
+        var inputs = new PendingMappingInputs();
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Namespaces = new() { ["t"] = "urn:one" } };
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "@attribute");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("@attribute", inputs.Get(key));
+        Assert.Contains("attribute cannot", Assert.IsType<string>(GetField(visual, "_error")));
+        Invoke(visual, "UpdateManualInput", key, "name", "t:Details");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Contains("t:Details", Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents")));
+        map.Namespaces["t"] = "urn:two";
+        Invoke(visual, "UpdateManualInput", key, "name", "Child");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("Child", inputs.Get(key));
+        Assert.Contains("parent changed", Assert.IsType<string>(GetField(visual, "_error")));
+        SetField(visual, "_namedOutputParent", "");
+        map.Fields.Add(new() { TargetPath = "t:Details", SourcePath = "/In/Value" });
+        Invoke(visual, "UpdateManualInput", key, "name", "t:Details");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("t:Details", inputs.Get(key));
+        Assert.Contains("already contains a value", Assert.IsType<string>(GetField(visual, "_error")));
+    }
+
+    [Fact]
+    public void NamedXmlParent_RevalidatesConflictsAfterMapChanges()
+    {
+        var inputs = new PendingMappingInputs();
+        var map = new XmlMappingViewModel { TargetRoot = "Out" };
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Parent");
+        Invoke(visual, "UseNamedXmlParent");
+        visual.MapRevision++;
+        Assert.Contains("Parent", Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents")));
+        map.Fields.Add(new() { TargetPath = "Parent", SourcePath = "/In/Value" });
+        visual.MapRevision++;
+        Invoke(visual, "UpdateManualInput", key, "name", "Child");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("Child", inputs.Get(key));
+        Assert.Contains("parent changed", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Single(map.Fields);
+    }
+
+    [Theory]
+    [InlineData("<Out><Parent>text</Parent></Out>", false)]
+    [InlineData("<Out><Parent><Value>1</Value></Parent><Parent><Value>2</Value></Parent></Out>", false)]
+    [InlineData("<Out><Parent><Value>1</Value></Parent></Out>", true)]
+    public void NamedXmlParent_RespectsSampleShapeAndOwner(string xml, bool allowed)
+    {
+        var inputs = new PendingMappingInputs();
+        var map = new XmlMappingViewModel { TargetRoot = "Out" };
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(visual, "_inferredTarget", XmlMappingGraph.InferTree(xml, map.Namespaces, out _));
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Parent");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Empty(map.Fields);
+        if (!allowed)
+        {
+            Assert.Equal("Parent", inputs.Get(key));
+            Assert.Contains("target sample shows", Assert.IsType<string>(GetField(visual, "_error")));
+            return;
+        }
+        Assert.Null(inputs.Get(key));
+        Assert.Contains("Parent", Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents")));
+        visual.Map = new XmlMappingViewModel { TargetRoot = "Out" };
+        SetField(visual, "_inferredTarget", null);
+        Invoke(visual, "UpdateManualInput", key, "name", "Child");
+        Invoke(visual, "UseNamedXmlParent");
+        Assert.Equal("Child", inputs.Get(key));
+        Assert.Contains("parent changed", Assert.IsType<string>(GetField(visual, "_error")));
+    }
+
+    [Fact]
+    public void NamedXmlParent_OffersOnlyCompatibleSampleRecordsAndConfiguredRepeats()
+    {
+        var inputs = new PendingMappingInputs();
+        var map = new XmlMappingViewModel { TargetRoot = "t:Out", Namespaces = new() { ["t"] = "urn:target" } };
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var sample = XmlMappingGraph.InferTree("<x:Out xmlns:x='urn:target'><x:Details><x:City>A</x:City></x:Details><x:Row><x:Nested><x:Value>A</x:Value></x:Nested></x:Row><x:Row><x:Nested><x:Value>B</x:Value></x:Nested></x:Row></x:Out>", map.Namespaces, out _);
+        SetField(visual, "_inferredTarget", sample);
+        var parents = Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents"));
+        Assert.Contains("t:Details", parents);
+        Assert.DoesNotContain("t:Details/t:City", parents);
+        Assert.DoesNotContain("t:Row", parents);
+        Assert.DoesNotContain("t:Row/t:Nested", parents);
+        map.Repeats.Add(new() { SourcePath = "/In/Row", TargetPath = "t:Row" });
+        parents = Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents"));
+        Assert.Contains("t:Row", parents);
+        Assert.Contains("t:Row/t:Nested", parents);
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "t:Row/t:Nested" });
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "t:New");
+        Invoke(visual, "SelectNamedXmlOutput");
+        Assert.Null(inputs.Get(key));
+        Assert.Equal("/t:Out/t:Row/t:Nested/t:New", GetField(visual, "_treeTargetPath"));
+        Assert.Empty(map.Fields);
+        SetField(visual, "_inferredTarget", XmlMappingGraph.InferTree("<Other><Parent><Value/></Parent></Other>", map.Namespaces, out _));
+        Assert.DoesNotContain("Parent", Assert.IsAssignableFrom<IReadOnlyList<string>>(Invoke(visual, "ManualOutputParents")));
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_AddsNestedConstantWithoutTargetSample()
+    {
+        var inputs = new PendingMappingInputs();
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { TargetRoot = "t:Out", Namespaces = new() { ["t"] = "urn:target" } }, Options);
+        var editor = new XmlMappingEditor { Value = original, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner { Map = (XmlMappingViewModel)GetField(editor, "_map")!, Inputs = inputs };
+        Set(visual, "AddConstant", EventCallback.Factory.Create<XmlSchemaSelectionViewModel>(new object(), target => (Task)Invoke(editor, "AddSchemaConstantAsync", target)!));
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "t:Details/t:Empty");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Null(inputs.Get(key));
+        Assert.Equal(original, editor.Value);
+        Assert.Equal("/t:Out/t:Details/t:Empty", GetField(visual, "_treeTargetPath"));
+        await (Task)Invoke(visual, "AddConstantAsync")!;
+        var result = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In/>", TestContext.Current.CancellationToken));
+        Assert.Equal("", result.Root!.Element(System.Xml.Linq.XName.Get("Details", "urn:target"))!.Element(System.Xml.Linq.XName.Get("Empty", "urn:target"))!.Value);
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_UsesConfiguredRepeatForRuntimeValue()
+    {
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }] };
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(map, Options) };
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner { Map = (XmlMappingViewModel)GetField(editor, "_map")! };
+        Set(visual, "AddRuntimeValue", EventCallback.Factory.Create<(XmlSchemaSelectionViewModel Target, string Function)>(new object(), request => (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", request)!));
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Row/Id");
+        Invoke(visual, "SelectManualValueTarget");
+        SetField(visual, "_runtimeValue", "NewGuid");
+        await (Task)Invoke(visual, "AddRuntimeValueAsync")!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken);
+        var ids = System.Xml.Linq.XDocument.Parse(output).Root!.Elements("Row").Select(row => Guid.Parse(row.Element("Id")!.Value)).ToArray();
+        Assert.Equal(2, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_ConnectsSourceInsideConfiguredNestedRepeats()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }, new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" }] };
+        var editor = new XmlMappingEditor();
+        Set(editor, "Value", JsonSerializer.Serialize(map, Options));
+        Invoke(editor, "OnParametersSet");
+        var visual = new XmlMappingVisualDesigner();
+        Set(visual, "Map", (XmlMappingViewModel)GetField(editor, "_map")!);
+        Set(visual, "Connected", EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => (Task)Invoke(editor, "AddSchemaFieldAsync", pair)!));
+        SetField(visual, "_source", Select(Tree(schema), "/In/Row/Item/Id"));
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Row/Item/Value");
+        Invoke(visual, "SelectManualValueTarget");
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item><Id>A</Id></Item><Item><Id>B</Id></Item></Row></In>", TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "A", "B" }, System.Xml.Linq.XDocument.Parse(output).Descendants("Value").Select(value => value.Value));
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_SharedTreeDropUsesNamedTargetAndRejectsPendingOrStaleWork()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out" };
+        var sourceTree = Tree(NativeMapImportTests.SourceXsd);
+        var sourcePath = sourceTree.Roots.Single().Fields.Single(field => field.LocalPath == "/Order/Id").Path;
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = map, SourceTree = sourceTree, Inputs = inputs };
+        XmlSchemaFieldPairViewModel? connected = null;
+        visual.Connected = EventCallback.Factory.Create<XmlSchemaFieldPairViewModel>(new object(), pair => connected = pair);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Details/Value");
+        Invoke(visual, "SelectManualValueTarget");
+        var nodes = Assert.IsAssignableFrom<IReadOnlyList<XmlMappingGraphNode>>(Invoke(visual, "TargetNodes"));
+        var node = Assert.Single(nodes, item => item.Path == "/Out/Details/Value");
+        Assert.Same(GetField(visual, "_manualValueSelection"), node.Selection);
+        var details = (IReadOnlyDictionary<string, TreeMappingNodeDetails>)Invoke(visual, "NodeDetails", nodes)!;
+        Assert.Contains("not checked against a schema", details[node.Path].Description);
+        var identity = Invoke(visual, "TargetDragIdentity");
+        Assert.Same(identity, Invoke(visual, "TargetDragIdentity"));
+        await (Task)Invoke(visual, "DropTreePathsAsync", (sourcePath, node.Path))!;
+        Assert.NotNull(connected);
+        Assert.Equal("Details/Value", connected.Target.Field.LocalPath);
+        Assert.Empty(map.Fields);
+
+        connected = null;
+        Invoke(visual, "UpdateManualInput", key, "output", "Another");
+        await (Task)Invoke(visual, "DropTreePathsAsync", (sourcePath, node.Path))!;
+        Assert.Null(connected);
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        inputs.Remove(key);
+        Invoke(visual, "UpdateManualInput", key, "output", "Another");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.NotSame(identity, Invoke(visual, "TargetDragIdentity"));
+        visual.MapRevision++;
+        Assert.DoesNotContain(Assert.IsAssignableFrom<IReadOnlyList<XmlMappingGraphNode>>(Invoke(visual, "TargetNodes")), item => item.Path == "/Out/Another");
+        await (Task)Invoke(visual, "DropTreePathsAsync", (sourcePath, "/Out/Another"))!;
+        Assert.Null(connected);
+        Assert.Empty(map.Fields);
+    }
+
+    [Fact]
+    public void ManualValueTarget_SharedTreeDoesNotMaskSampleMetadataOrSurviveOwnerChange()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out" };
+        var visual = new XmlMappingVisualDesigner { Map = map };
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Value");
+        Invoke(visual, "SelectManualValueTarget");
+        var identity = Invoke(visual, "TargetDragIdentity");
+        var sample = XmlMappingGraph.InferTree("<Out><Value>text</Value></Out>", map.Namespaces, out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        Assert.NotSame(identity, Invoke(visual, "TargetDragIdentity"));
+        var nodes = Assert.IsAssignableFrom<IReadOnlyList<XmlMappingGraphNode>>(Invoke(visual, "TargetNodes"));
+        var node = Assert.Single(nodes, item => item.Path == "/Out/Value");
+        Assert.True(node.Inferred);
+        Assert.NotSame(GetField(visual, "_manualValueSelection"), node.Selection);
+        Assert.False((bool)Invoke(visual, "ManualTargetCurrent")!);
+        visual.Map = new XmlMappingViewModel { TargetRoot = "Other" };
+        SetField(visual, "_inferredTarget", null);
+        Assert.DoesNotContain(Assert.IsAssignableFrom<IReadOnlyList<XmlMappingGraphNode>>(Invoke(visual, "TargetNodes")), item => item.Path == "/Out/Value");
+        Assert.False((bool)Invoke(visual, "ManualTargetCurrent")!);
+    }
+
+    [Theory]
+    [InlineData("<Out><Value>A</Value><Value>B</Value></Out>")]
+    [InlineData("<Out><Value><Child>A</Child></Value></Out>")]
+    public async Task ManualValueTarget_ImmediatelyHonorsMatchingSampleMetadata(string xml)
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out" };
+        var visual = new XmlMappingVisualDesigner { Map = map };
+        var sample = XmlMappingGraph.InferTree(xml, map.Namespaces, out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        var invoked = false;
+        visual.AddConstant = EventCallback.Factory.Create<XmlSchemaSelectionViewModel>(new object(), _ => invoked = true);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Value");
+        Invoke(visual, "SelectManualValueTarget");
+        var selection = Assert.IsType<XmlSchemaSelectionViewModel>(GetField(visual, "_target"));
+        Assert.False(XmlMappingGraph.CanAddConstant(map, selection));
+        await (Task)Invoke(visual, "AddConstantAsync")!;
+        Assert.False(invoked);
+        Assert.Contains("unmapped scalar target", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Empty(map.Fields);
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_MatchesSampleNamespaceAliasesWithoutMaskingShape()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Namespaces = new() { ["x"] = "urn:target" } };
+        var sample = XmlMappingGraph.InferTree("<Out xmlns:y='urn:target'><y:Value>A</y:Value><y:Value>B</y:Value></Out>", new Dictionary<string, string>(), out _)!;
+        var visual = new XmlMappingVisualDesigner { Map = map };
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "x:Value");
+        Invoke(visual, "SelectManualValueTarget");
+        SetField(visual, "_inferredTarget", sample);
+        var nodes = Assert.IsAssignableFrom<IReadOnlyList<XmlMappingGraphNode>>(Invoke(visual, "TargetNodes"));
+        var node = Assert.Single(nodes, item => item.Key == XmlMappingGraph.Key("/Out/x:Value", map.Namespaces));
+        Assert.True(node.Inferred);
+        Assert.True(node.Selection!.Field.SelfRepeating);
+        Assert.False((bool)Invoke(visual, "ManualTargetCurrent")!);
+
+        visual = new XmlMappingVisualDesigner { Map = map };
+        SetField(visual, "_inferredTarget", sample);
+        key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "x:Value");
+        Invoke(visual, "SelectManualValueTarget");
+        var selected = Assert.IsType<XmlSchemaSelectionViewModel>(GetField(visual, "_target"));
+        Assert.Equal("/Out/y:Value", selected.Field.Path);
+        Assert.True(selected.Field.SelfRepeating);
+        var invoked = false;
+        visual.AddConstant = EventCallback.Factory.Create<XmlSchemaSelectionViewModel>(new object(), _ => invoked = true);
+        await (Task)Invoke(visual, "AddConstantAsync")!;
+        Assert.False(invoked);
+        Assert.Empty(map.Fields);
+    }
+
+    [Fact]
+    public void ManualValueTarget_HonorsSampleAncestorsAndConfiguredNamespaceAliases()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Namespaces = new() { ["x"] = "urn:target", ["y"] = "urn:target" } };
+        var visual = new XmlMappingVisualDesigner { Map = map };
+        var sample = XmlMappingGraph.InferTree("<Out xmlns:z='urn:target'><z:Row><Existing>A</Existing></z:Row><z:Row><Existing>B</Existing></z:Row></Out>", new Dictionary<string, string>(), out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "y:Row/New");
+        Invoke(visual, "SelectManualValueTarget");
+        var selected = Assert.IsType<XmlSchemaSelectionViewModel>(GetField(visual, "_target"));
+        Assert.True(selected.Field.Repeating);
+        Assert.False(XmlMappingGraph.CanAddConstant(map, selected));
+        map.Repeats.Add(new() { SourcePath = "/In/Row", TargetPath = "x:Row" });
+        Assert.True(XmlMappingGraph.CanAddConstant(map, selected));
+
+        visual = new XmlMappingVisualDesigner { Map = new XmlMappingViewModel { TargetRoot = "Out" } };
+        sample = XmlMappingGraph.InferTree("<Out><Parent>text</Parent></Out>", new Dictionary<string, string>(), out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Parent/New");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Null(GetField(visual, "_target"));
+        Assert.Contains("parent in the target sample", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("Parent/New", visual.Inputs.Get(key));
+    }
+
+    [Fact]
+    public void ManualValueTarget_UsesConfiguredScopesAndRejectsSampleNamespaceConflicts()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }, new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" }] };
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var sample = XmlMappingGraph.InferTree("<Out><Row><Item><Value>A</Value></Item></Row></Out>", map.Namespaces, out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Row/Item/Value");
+        Invoke(visual, "SelectManualValueTarget");
+        var selection = Assert.IsType<XmlSchemaSelectionViewModel>(GetField(visual, "_target"));
+        Assert.True(selection.Field.Repeating);
+        Assert.False(selection.Field.SelfRepeating);
+        Assert.True(XmlMappingGraph.CanAddConstant(map, selection));
+        Assert.False(sample.Roots.Single().Fields.Single(field => field.Path == "/Out/Row/Item/Value").Repeating);
+
+        map = new XmlMappingViewModel { TargetRoot = "Out", Namespaces = new() { ["x"] = "urn:map" } };
+        visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var conflicting = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["x"] = "urn:sample" },
+            [new XmlSchemaRootViewModel("Out", "/Out", [new XmlSchemaFieldViewModel("/Out/x:Value", "/Out/Value", true, true, false, false, null)])]);
+        SetField(visual, "_inferredTarget", conflicting);
+        key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "x:Value");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Contains("conflicts", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("x:Value", inputs.Get(key));
+        Assert.Null(GetField(visual, "_target"));
+    }
+
+    [Fact]
+    public async Task NamedEmptyOutput_ExecutesWithinAliasedSampleRepeat()
+    {
+        var original = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Namespaces = new() { ["x"] = "urn:target" }, Repeats = [new() { SourcePath = "/In/Row", TargetPath = "x:Row" }] };
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(original, Options), SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        var sample = XmlMappingGraph.InferTree("<Out xmlns:z='urn:target'><z:Row><Existing>A</Existing></z:Row><z:Row><Existing>B</Existing></z:Row></Out>", new Dictionary<string, string>(), out _)!;
+        SetField(visual, "_inferredTarget", sample);
+        SetField(editor, "_visual", visual);
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedConstantAsync", request)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "x:Row" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Empty");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        Assert.Equal("x:Row/Empty", Assert.Single(map.Fields).TargetPath);
+        Assert.Null(inputs.Get(key));
+        var result = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken);
+        var rows = System.Xml.Linq.XDocument.Parse(result).Root!.Elements(System.Xml.Linq.XName.Get("Row", "urn:target")).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal(string.Empty, Assert.Single(row.Elements("Empty")).Value));
+    }
+
+    [Fact]
+    public async Task NamedEmptyOutput_CreatesNestedValuesAndPreservesRejectedDrafts()
+    {
+        var original = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }, new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" }] };
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(original, Options), SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedConstantAsync", request)!);
+        var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row/Item" });
+        Invoke(visual, "UpdateManualInput", key, "name", "Empty");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        var field = Assert.Single(map.Fields);
+        Assert.Equal("Row/Item/Empty", field.TargetPath);
+        Assert.Equal("", field.Constant);
+        Assert.Null(inputs.Get(key));
+        Assert.Equal("/Out/Row/Item/Empty", GetField(visual, "_treeTargetPath"));
+        var result = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item/><Item/></Row></In>", TestContext.Current.CancellationToken);
+        Assert.Equal(2, System.Xml.Linq.XDocument.Parse(result).Descendants("Empty").Count());
+
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Empty");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        Assert.Single(map.Fields);
+        Assert.Equal("Empty", inputs.Get(key));
+        Assert.Contains("overlaps", Assert.IsType<string>(GetField(editor, "_error")));
+        inputs.Remove(key);
+        XmlNamedOutputRequest? captured = null;
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => captured = request);
+        Invoke(visual, "UpdateManualInput", key, "name", "Later");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        Assert.NotNull(captured);
+        Invoke(visual, "UpdateManualInput", key, "name", "Changed");
+        Invoke(visual, "UpdateManualInput", key, "name", "Later");
+        await (Task)Invoke(editor, "AddNamedConstantAsync", captured)!;
+        Assert.Single(map.Fields);
+        Assert.Equal("Later", inputs.Get(key));
+        Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
+        inputs.Remove(key);
+        var hints = XmlMappingGraph.InferTree("<Out><Row><Item><Bad>A</Bad><Bad>B</Bad></Item></Row></Out>", map.Namespaces, out _)!;
+        SetField(visual, "_inferredTarget", hints);
+        visual.AddNamedConstant = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedConstantAsync", request)!);
+        Invoke(visual, "UpdateManualInput", key, "name", "Bad");
+        await (Task)Invoke(visual, "AddNamedEmptyOutputAsync")!;
+        Assert.Single(map.Fields);
+        Assert.Equal("Bad", inputs.Get(key));
+        Assert.Contains("supported scalar", Assert.IsType<string>(GetField(editor, "_error")));
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_RejectsRepeatRecordAndStaleOrBlockedSourceConnection()
+    {
+        var map = new XmlMappingViewModel { TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }] };
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner();
+        Set(visual, "Map", map);
+        Set(visual, "Inputs", inputs);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Row");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Contains("repeating record", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("Row", inputs.Get(key));
+        map.Repeats[0].TargetPath = "Row/Item";
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Contains("repeating record", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("Row", inputs.Get(key));
+        Invoke(visual, "UpdateManualInput", key, "output", "Value");
+        Invoke(visual, "SelectManualValueTarget");
+        SetField(visual, "_source", Select(Tree(NativeMapImportTests.SourceXsd), "/Order/Id"));
+        Set(visual, "MapRevision", 1);
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        Assert.Contains("changed", Assert.IsType<string>(GetField(visual, "_error")));
+        Set(visual, "MapRevision", 0);
+        Invoke(visual, "UpdateManualInput", key, "output", "Another");
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("Another", inputs.Get(key));
+        inputs.Remove(key);
+        Set(visual, "CanSelectManualValueTarget", (Func<bool>)(() => false));
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        await (Task)Invoke(visual, "AddConstantAsync")!;
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        SetField(visual, "_runtimeValue", "FlowId");
+        await (Task)Invoke(visual, "AddRuntimeValueAsync")!;
+        Assert.Contains("pending", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Empty(map.Fields);
+    }
+
+    [Fact]
+    public async Task ManualValueTarget_RejectsSourceFromDifferentRepeatScope()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="In"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element><xs:element name="Other" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }] };
+        var visual = new XmlMappingVisualDesigner();
+        Set(visual, "Map", map);
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Row/Value");
+        Invoke(visual, "SelectManualValueTarget");
+        SetField(visual, "_source", Select(Tree(schema), "/In/Other/Id"));
+        await (Task)Invoke(visual, "ConnectAsync")!;
+        Assert.Contains("matching configured repeat scopes", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Empty(map.Fields);
+    }
+
+    [Theory]
+    [InlineData(32, true)]
+    [InlineData(33, false)]
+    public void ManualValueTarget_EnforcesRuntimePathDepth(int segments, bool allowed)
+    {
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = new XmlMappingViewModel { TargetRoot = "Out" }, Inputs = inputs };
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        var path = string.Join('/', Enumerable.Repeat("Node", segments));
+        Invoke(visual, "UpdateManualInput", key, "output", path);
+        Invoke(visual, "SelectManualValueTarget");
+        if (allowed)
+        {
+            Assert.Null(inputs.Get(key));
+            Assert.NotNull(GetField(visual, "_target"));
+        }
+        else
+        {
+            Assert.Equal(path, inputs.Get(key));
+            Assert.Null(GetField(visual, "_target"));
+            Assert.Contains("32 segments", Assert.IsType<string>(GetField(visual, "_error")));
+        }
+    }
+
+    [Fact]
+    public void ManualValueTarget_RejectsAttributeAsRoot()
+    {
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = new XmlMappingViewModel { TargetRoot = "@Out" }, Inputs = inputs };
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "Value");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Equal("Value", inputs.Get(key));
+        Assert.Null(GetField(visual, "_target"));
+        Assert.Contains("target root", Assert.IsType<string>(GetField(visual, "_error")));
+    }
+
+    [Fact]
+    public void ManualValueTarget_RejectsInvalidPathsStaleOwnerAndPendingWork()
+    {
+        var inputs = new PendingMappingInputs();
+        var visual = new XmlMappingVisualDesigner { Map = new XmlMappingViewModel { TargetRoot = "Out" }, Inputs = inputs };
+        var key = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", key, "output", "bad/*");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Contains("relative path", Assert.IsType<string>(GetField(visual, "_error")));
+        Assert.Equal("bad/*", inputs.Get(key));
+        Invoke(visual, "UpdateManualInput", key, "output", "Details/Value");
+        visual.CanSelectManualValueTarget = () => false;
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Equal("Details/Value", inputs.Get(key));
+        Assert.Null(GetField(visual, "_target"));
+        visual.CanSelectManualValueTarget = () => true;
+        var other = new object();
+        inputs.Set(other, "other", "pending");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Null(inputs.Get(key));
+        Assert.Equal("pending", inputs.Get(other));
+        Assert.NotNull(GetField(visual, "_target"));
+        Invoke(visual, "UpdateManualInput", key, "output", "Another");
+        visual.Map.TargetSchemas.Add("schema");
+        Invoke(visual, "SelectManualValueTarget");
+        Assert.Equal("Another", inputs.Get(key));
+        Assert.Contains("target schema changed", Assert.IsType<string>(GetField(visual, "_error")));
+    }
+
+    [Fact]
     public async Task ManualConnectionDrafts_SurviveInvalidInputAndOwnerChangesAndClearOnlyAfterSuccess()
     {
         var inputs = new PendingMappingInputs();
@@ -498,6 +1415,28 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal("unknown", id.Cardinality);
         Assert.Equal("repeats in sample", nodes.Single(node => node.Path == "/s:Order/s:Line").Cardinality);
         Assert.False(nodes.Single(node => node.Path == "/s:Order/s:Line").CanConnect);
+        Assert.True(fields["/s:Order/s:Line"].SelfRepeating);
+        var nested = XmlMappingGraph.InferTree("<In><Row><Item code='a'><Id>A</Id></Item><Item code='b'><Id>B</Id></Item></Row><Row><Item code='c'><Id>C</Id></Item></Row><Other/></In>", map.Namespaces, out error)!.Roots.Single().Fields.ToDictionary(field => field.Path);
+        Assert.True(nested["/In/Row"].SelfRepeating);
+        Assert.True(nested["/In/Row/Item"].SelfRepeating);
+        Assert.True(nested["/In/Row/Item/Id"].Repeating);
+        Assert.False(nested["/In/Row/Item/Id"].SelfRepeating);
+        Assert.True(nested["/In/Row/Item/@code"].Repeating);
+        Assert.False(nested["/In/Row/Item/@code"].SelfRepeating);
+        Assert.False(nested["/In/Other"].Repeating);
+        var nestedTree = XmlMappingGraph.InferTree("<In><Row><Id>A</Id></Row><Row><Id>B</Id></Row></In>", map.Namespaces, out error)!;
+        Assert.Equal("inside repeat in sample", XmlMappingGraph.Nodes(map, nestedTree, true, inferred: true).Single(node => node.Path == "/In/Row/Id").Cardinality);
+        var singletonTree = XmlMappingGraph.InferTree("<In xmlns='urn:source'><Row><Id>A</Id></Row></In>", map.Namespaces, out error)!;
+        map.Repeats.Add(new XmlRepeatMappingViewModel { SourcePath = "/s:In/s:Row", TargetPath = "Row" });
+        var singletonNodes = XmlMappingGraph.Nodes(map, singletonTree, true, inferred: true);
+        Assert.Equal("repeat configured in map", singletonNodes.Single(node => node.Path == "/s:In/s:Row").Cardinality);
+        Assert.Equal("inside configured repeat", singletonNodes.Single(node => node.Path == "/s:In/s:Row/s:Id").Cardinality);
+        Assert.False(singletonTree.Roots.Single().Fields.Single(field => field.Path == "/s:In/s:Row").Repeating);
+        Assert.False(XmlMappingGraph.Nodes(map, singletonTree, true).Single(node => node.Path == "/s:In/s:Row").Selection!.Field.Repeating);
+        var aliasTree = XmlMappingGraph.InferTree("<In xmlns='urn:source'><Row><Id>A</Id></Row></In>", new Dictionary<string, string>(), out error)!;
+        var aliasPrefix = Assert.Single(aliasTree.Namespaces).Key;
+        Assert.Equal("inside configured repeat", XmlMappingGraph.Nodes(map, aliasTree, true, inferred: true).Single(node => node.Path == $"/{aliasPrefix}:In/{aliasPrefix}:Row/{aliasPrefix}:Id").Cardinality);
+        map.Repeats.Clear();
 
         Assert.Null(XmlMappingGraph.InferTree("<!DOCTYPE a [<!ENTITY e SYSTEM 'file:///c:/windows/win.ini'>]><a>&e;</a>", map.Namespaces, out error));
         Assert.Contains("prohibited", error);
@@ -912,7 +1851,7 @@ public sealed class XmlMappingVisualDesignerTests
         var handler = new SchemaHandler();
         var html = await Render(map, handler);
         Assert.Equal(2, handler.Requests);
-        Assert.Contains("Visual mapping designer", html);
+        Assert.Contains("Design map", html);
         Assert.Contains("Connect fields", html);
         Assert.Contains("source-node", html);
         Assert.Contains("target-node", html);
@@ -1071,6 +2010,122 @@ public sealed class XmlMappingVisualDesignerTests
         Assert.Equal(original, editor.Value);
         Assert.Contains("32 prefixes", (string)GetField(editor, "_error")!);
         Assert.Equal(3, XmlMappingGraph.Key("/s:Root/s:Id", new Dictionary<string, string> { ["s"] = "urn:x}/{}Name" }).Split('/').Length);
+    }
+
+    [Fact]
+    public async Task SchemaConstant_RequiresAllRepeatingTargetScopesAndRejectsRepeatedScalars()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/><xs:element name="Many" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var target = Select(tree, "/Out/Row/Item/Value");
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out" };
+        Assert.False(XmlMappingGraph.CanAddConstant(map, target));
+        map.Repeats.Add(new() { SourcePath = "/In/Row", TargetPath = "Row" });
+        Assert.False(XmlMappingGraph.CanAddConstant(map, target));
+        map.Repeats.Add(new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" });
+        Assert.True(XmlMappingGraph.CanAddConstant(map, target));
+        Assert.False(XmlMappingGraph.CanAddConstant(map, Select(tree, "/Out/Row/Item/Many")));
+        Assert.False(XmlMappingGraph.CanAddConstant(map, target with { Field = target.Field with { GroupRepeating = true } }));
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(map, Options) };
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", target)!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item/><Item/></Row><Row><Item/></Row></In>", TestContext.Current.CancellationToken);
+        var rows = System.Xml.Linq.XDocument.Parse(output).Root!.Elements("Row").ToArray();
+        Assert.Equal(new[] { 2, 1 }, rows.Select(row => row.Elements("Item").Count()));
+        Assert.All(rows.SelectMany(row => row.Elements("Item")), item => Assert.Equal("", item.Element("Value")!.Value));
+    }
+
+    [Fact]
+    public async Task SchemaRuntimeValue_CreatesOnlyAllowedFunctionAndSupportsUndo()
+    {
+        var selection = Select(Tree(NativeMapImportTests.TargetXsd), "/Result/Number");
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 1, TargetRoot = "t:Result", Namespaces = new() { ["t"] = "urn:target" } }, Options);
+        var editor = new XmlMappingEditor { Value = original };
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, "Other"))!;
+        Assert.Equal(original, editor.Value);
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, "UtcDateTime"))!;
+        var result = JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!;
+        Assert.Equal(2, result.Version);
+        var field = Assert.Single(result.Fields);
+        Assert.Equal("UtcDateTime", field.Expression!.Function);
+        Assert.Null(field.Constant);
+        var xml = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<Input/>", TestContext.Current.CancellationToken);
+        Assert.True(DateTimeOffset.TryParse(System.Xml.Linq.XDocument.Parse(xml).Root!.Element("Number")!.Value, out var parsed));
+        Assert.Equal(TimeSpan.Zero, parsed.Offset);
+        await (Task)Invoke(editor, "UndoAsync")!;
+        Assert.Equal(original, editor.Value);
+    }
+
+    [Theory]
+    [InlineData("FlowId")]
+    [InlineData("ExecutionId")]
+    [InlineData("ExecutionStartUtc")]
+    public async Task SchemaRuntimeValue_CanCreateExecutionContextValue(string function)
+    {
+        var selection = Select(Tree(NativeMapImportTests.TargetXsd), "/Result/Number");
+        var editor = new XmlMappingEditor();
+        Set(editor, "Value", JsonSerializer.Serialize(new XmlMappingViewModel { Version = 1, TargetRoot = "t:Result", Namespaces = new() { ["t"] = "urn:target" } }, Options));
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, function))!;
+        var field = Assert.Single(JsonSerializer.Deserialize<XmlMappingViewModel>(editor.Value, Options)!.Fields);
+        Assert.Equal(function, field.Expression!.Function);
+        Assert.Equal(function switch { "FlowId" => "flow", "ExecutionId" => "execution", _ => "1970-01-01T00:00:00.0000000+00:00" },
+            System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value, timeProvider: null, allowStubs: false, executionContext: new("flow", "execution", DateTimeOffset.UnixEpoch))
+                .Transform("<Input/>", TestContext.Current.CancellationToken)).Root!.Element("Number")!.Value);
+    }
+
+    [Fact]
+    public async Task SchemaRuntimeValue_ExecutesForEachNestedRepeatItem()
+    {
+        const string schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Out"><xs:complexType><xs:sequence><xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Item" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="When" type="xs:string"/><xs:element name="Id" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>""";
+        var tree = Tree(schema);
+        var map = new XmlMappingViewModel { Version = 2, TargetRoot = "Out", Repeats = [new() { SourcePath = "/In/Row", TargetPath = "Row" }, new() { SourcePath = "/In/Row/Item", TargetPath = "Row/Item" }] };
+        var editor = new XmlMappingEditor { Value = JsonSerializer.Serialize(map, Options) };
+        Invoke(editor, "OnParametersSet");
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (Select(tree, "/Out/Row/Item/When"), "UtcDateTime"))!;
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (Select(tree, "/Out/Row/Item/Id"), "NewGuid"))!;
+        var output = new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row><Item/><Item/></Row><Row><Item/></Row></In>", TestContext.Current.CancellationToken);
+        var items = System.Xml.Linq.XDocument.Parse(output).Root!.Elements("Row").SelectMany(row => row.Elements("Item")).ToArray();
+        Assert.Equal(3, items.Length);
+        Assert.All(items, item => { Assert.True(DateTimeOffset.TryParse(item.Element("When")!.Value, out var time)); Assert.Equal(TimeSpan.Zero, time.Offset); });
+        var ids = items.Select(item => Guid.Parse(item.Element("Id")!.Value)).ToArray();
+        Assert.Equal(3, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task SchemaConstant_RejectsPendingDraftAndStaleOwnerBeforeMutatingMap()
+    {
+        var selection = Select(Tree(NativeMapImportTests.TargetXsd), "/Result/Number");
+        var original = JsonSerializer.Serialize(new XmlMappingViewModel { Version = 2, TargetRoot = "t:Result", Namespaces = new() { ["t"] = "urn:target" } }, Options);
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        var inputs = new PendingMappingInputs();
+        var editor = new XmlMappingEditor { Value = original, Owner = settings, SharedInputs = inputs };
+        Invoke(editor, "OnParametersSet");
+        var map = (XmlMappingViewModel)GetField(editor, "_map")!;
+        Invoke(editor, "UpdateInput", map, "target-root", "XML target root", "draft");
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, "UtcDateTime"))!;
+        Assert.Empty(map.Fields);
+        Assert.Equal(original, editor.Value);
+        Assert.True(inputs.HasEntries);
+        inputs.Clear();
+        var visual = new XmlMappingVisualDesigner { Map = map, Inputs = inputs };
+        SetField(editor, "_visual", visual);
+        var valueKey = GetField(visual, "_manualValueTargetKey")!;
+        Invoke(visual, "UpdateManualInput", valueKey, "output", "NewValue");
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, "UtcDateTime"))!;
+        Assert.Empty(map.Fields);
+        Assert.Equal(original, editor.Value);
+        Assert.Equal("NewValue", inputs.Get(valueKey));
+        inputs.Clear();
+        settings["mappingJson"] = "changed";
+        await (Task)Invoke(editor, "AddSchemaConstantAsync", selection)!;
+        await (Task)Invoke(editor, "AddSchemaRuntimeValueAsync", (selection, "UtcDateTime"))!;
+        Assert.Empty(map.Fields);
+        Assert.Equal(original, editor.Value);
+        Assert.Contains("owner or source changed", (string)GetField(editor, "_error")!);
     }
 
     [Fact]

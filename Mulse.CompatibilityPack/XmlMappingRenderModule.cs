@@ -13,7 +13,7 @@ public sealed class XmlMappingRenderModule : IRenderModule
     public Task<IntegrationBatch> RenderAsync(FlowExecutionContext context, IntegrationBatch batch, ModuleStepDefinition step, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var engine = new XmlMappingEngine(ModuleSettings.GetRequired(step.Settings, "mappingJson", Descriptor.Id));
+        var engine = new XmlMappingEngine(ModuleSettings.GetRequired(step.Settings, "mappingJson", Descriptor.Id), timeProvider: null, allowStubs: false, executionContext: context);
         var payloads = batch.Payloads.Select(payload => new IntegrationPayload(
             Path.ChangeExtension(payload.Name, ".xml"), BinaryData.FromString(engine.Transform(payload.GetText(), cancellationToken)), "application/xml",
             new Dictionary<string, string>(payload.Metadata, StringComparer.OrdinalIgnoreCase)

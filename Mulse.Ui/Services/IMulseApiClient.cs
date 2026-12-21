@@ -83,6 +83,9 @@ public interface IMulseApiClient
     Task<XsltStructuralAppendResponseViewModel> ProposeXsltReorderAsync(XsltStructuralReorderRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support structural XSLT reordering.");
 
+    Task<XsltStructuralAppendResponseViewModel> ProposeXsltRepeatAsync(XsltStructuralRepeatRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structural XSLT repeats.");
+
     Task<ConditionPreviewResponseViewModel> PreviewConditionsAsync(ConditionPreviewRequestViewModel request, CancellationToken cancellationToken)
         => throw new NotSupportedException("This API client does not support condition preview.");
 
@@ -203,6 +206,8 @@ public interface IMulseApiClient
     Task<IReadOnlyList<ConfigValueViewModel>> GetConfigValuesAsync(CancellationToken cancellationToken);
 
     Task<IReadOnlyList<string>> GetConfigReferencesAsync(CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<string>> GetMappingEnvironmentNamesAsync(CancellationToken cancellationToken);
 
     Task<RuntimeEncryptionViewModel> GetEncryptionAsync(CancellationToken cancellationToken);
 

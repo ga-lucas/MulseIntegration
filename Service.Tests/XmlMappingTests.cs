@@ -41,6 +41,58 @@ public sealed class XmlMappingTests
         Assert.DoesNotContain("script", engine.Xslt);
     }
 
+    [Fact]
+    public void OutputContainers_EmitEmptyElementsAndPermitMappedDescendants()
+    {
+        var map = new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "Out", Namespaces = new() { ["t"] = "urn:target" },
+            OutputContainers = ["Other", "t:Header", "t:Header/t:Empty", "Last"],
+            Fields = [new() { TargetPath = "t:Header/@id", Constant = "42" }, new() { TargetPath = "t:Header/t:Child", Constant = "value" }]
+        };
+        var root = XDocument.Parse(new XmlMappingEngine(Json(map)).Transform("<In/>", TestContext.Current.CancellationToken)).Root!;
+        var header = root.Element(XName.Get("Header", "urn:target"))!;
+        Assert.Equal(new[] { XName.Get("Header", "urn:target"), XName.Get("Other"), XName.Get("Last") }, root.Elements().Select(element => element.Name));
+        Assert.Equal(new[] { XName.Get("Child", "urn:target"), XName.Get("Empty", "urn:target") }, header.Elements().Select(element => element.Name));
+        Assert.Equal("42", (string?)header.Attribute("id"));
+        Assert.Equal("value", header.Element(XName.Get("Child", "urn:target"))!.Value);
+        Assert.Empty(header.Element(XName.Get("Empty", "urn:target"))!.Nodes());
+        var onlyEmpty = map with { Fields = [], OutputContainers = ["t:Header/t:Empty"] };
+        Assert.NotNull(XDocument.Parse(new XmlMappingEngine(Json(onlyEmpty)).Transform("<In/>", TestContext.Current.CancellationToken)).Root!.Element(XName.Get("Header", "urn:target"))!.Element(XName.Get("Empty", "urn:target")));
+        Assert.DoesNotContain("outputContainers", Json(Map), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("@id")]
+    [InlineData("Header/@id")]
+    [InlineData("/Header")]
+    [InlineData("Header/../Child")]
+    public void OutputContainers_RejectInvalidPaths(string path)
+        => Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(new() { Version = 2, OutputContainers = [path] })));
+
+    [Fact]
+    public void OutputContainers_RejectDuplicatesAndScalarOverlap()
+    {
+        var map = new XmlMappingDefinition { Version = 2, Namespaces = new() { ["a"] = "urn:x", ["b"] = "urn:x" }, OutputContainers = ["a:Node", "b:Node"] };
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map)));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map with { OutputContainers = ["a:Node"], Fields = [new() { TargetPath = "b:Node", Constant = "x" }] })));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map with { OutputContainers = ["a:Node/Child"], Fields = [new() { TargetPath = "b:Node", Constant = "x" }] })));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map with { Version = 1, OutputContainers = ["a:Node"] })));
+    }
+
+    [Fact]
+    public void OutputContainers_EnforceCountAndPathDepthBoundaries()
+    {
+        var names = Enumerable.Range(0, 256).Select(index => "Node" + index).ToArray();
+        var map = new XmlMappingDefinition { Version = 2, OutputContainers = names };
+        var output = XDocument.Parse(new XmlMappingEngine(Json(map)).Transform("<In/>", TestContext.Current.CancellationToken));
+        Assert.Equal(256, output.Root!.Elements().Count());
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map with { OutputContainers = [.. names, "Extra"] })));
+        var deepest = string.Join('/', Enumerable.Repeat("Node", 32));
+        Assert.NotNull(new XmlMappingEngine(Json(map with { OutputContainers = [deepest] })));
+        Assert.Throws<ArgumentException>(() => new XmlMappingEngine(Json(map with { OutputContainers = [deepest + "/Extra"] })));
+    }
+
     [Theory]
     [InlineData("<Order xmlns='urn:source' id='x'><Empty /></Order>")]
     [InlineData("<Order xmlns='urn:source' id='x'><Id>1</Id><Id>2</Id><Empty /></Order>")]

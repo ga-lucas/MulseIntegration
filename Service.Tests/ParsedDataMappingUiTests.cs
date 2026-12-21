@@ -71,6 +71,7 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("aria-label=\"Get started with mapping\"", html);
             Assert.Contains("Set up inputs and examples", html);
             Assert.Contains("Discover from target sample", html);
+            Assert.Matches("<details(?![^>]*\\bopen\\b)[^>]*>\\s*<summary[^>]*>Add paths manually</summary>", html);
             Assert.Contains("aria-label=\"Add tree paths\"", html);
             Assert.Contains("Add source path", html);
             Assert.Contains("Add target path", html);
@@ -78,6 +79,559 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("aria-label=\"Test mapping view\"", html);
             Assert.Contains("aria-label=\"Load mapping JSON file\"", html);
         });
+    }
+
+    [Fact]
+    public void RuntimeValue_RequiresAvailableModuleAndCurrentOwnerWithoutPendingInput()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["other"] = "retained" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var module = new ModuleViewModel("runtime-value-transform", "Runtime value", "Transform", "Runtime value", [], [], [], []);
+        editor.TransformModules = [module];
+        Invoke(editor, "SelectCanvasOutput", "/first");
+        Field(editor, "_runtimeValue").SetValue(editor, "flow-id");
+        Invoke(editor, "SelectCanvasOutput", "/second");
+        Assert.Equal("", Field(editor, "_runtimeValue").GetValue(editor));
+        Field(editor, "_runtimeValue").SetValue(editor, "environment");
+        Invoke(editor, "AddRuntimeValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Field(editor, "_runtimeValue").SetValue(editor, "flow-id");
+        editor.TransformModules = [];
+        Invoke(editor, "AddRuntimeValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        editor.TransformModules = [module];
+        Invoke(editor, "UpdateInput", Property(editor, "CurrentScopeOwner").GetValue(editor)!, "new-output", "New output", "pending");
+        Invoke(editor, "AddRuntimeValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        inputs.Clear();
+        editor.Settings = new(settings);
+        Invoke(editor, "AddRuntimeValue");
+        Assert.Equal("{}", editor.Settings["mappingJson"]);
+        editor.Settings = settings;
+        Invoke(editor, "AddRuntimeValue");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Equal("Transform", field.Kind);
+        Assert.Equal("/second", field.TargetPath);
+        Assert.Equal(module.Id, field.TransformModule);
+        Assert.Equal("flow-id", field.TransformSettings["value"]);
+        Assert.Empty(field.TransformInputs);
+        Assert.Equal("retained", settings["other"]);
+        Invoke(editor, "Undo");
+        Assert.Equal("{}", settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void StoredValue_RequiresReviewAndDoesNotOverwritePendingOrStaleWork()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        editor.TransformModules = [new("stored-value-transform", "Stored value", "Transform", "Stored value", [], [], [], [])];
+        editor.References = ["configured", "other"];
+        Invoke(editor, "SelectCanvasOutput", "/target");
+        Field(editor, "_storedReference").SetValue(editor, "configured");
+        Invoke(editor, "ReviewStoredValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.Contains("including any secret", (string)Field(editor, "_pendingDescription").GetValue(editor)!);
+        Invoke(editor, "SelectCanvasOutput", "/other");
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Field(editor, "_storedReference").SetValue(editor, "configured");
+        Invoke(editor, "ReviewStoredValue");
+        Invoke(editor, "UpdateInput", Property(editor, "CurrentScopeOwner").GetValue(editor)!, "new-output", "New output", "pending");
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal("{}", settings["mappingJson"]);
+        inputs.Clear();
+        Invoke(editor, "ReviewStoredValue");
+        editor.References = ["other"];
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal("{}", settings["mappingJson"]);
+        editor.References = ["configured"];
+        Invoke(editor, "ReviewStoredValue");
+        Invoke(editor, "ConfirmChange");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Equal("stored-value-transform", field.TransformModule);
+        Assert.Equal("configured", field.TransformSettings["reference"]);
+        Assert.Single(field.TransformSettings);
+        Assert.Empty(field.TransformInputs);
+        Invoke(editor, "Undo");
+        Assert.Equal("{}", settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void EnvironmentValue_RequiresLoadedAllowedNameAndExplicitReview()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        editor.TransformModules = [new("stored-value-transform", "Stored value", "Transform", "Stored value", [], [], [], [])];
+        Invoke(editor, "SelectCanvasOutput", "/env");
+        Field(editor, "_environmentReference").SetValue(editor, "ALLOWED");
+        Invoke(editor, "ReviewEnvironmentValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Field(editor, "_environmentLoaded").SetValue(editor, true);
+        Field(editor, "_environmentNames").SetValue(editor, new[] { "ALLOWED" });
+        Invoke(editor, "ReviewEnvironmentValue");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.Contains("including any secret", (string)Field(editor, "_pendingDescription").GetValue(editor)!);
+        Field(editor, "_environmentNames").SetValue(editor, Array.Empty<string>());
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Field(editor, "_environmentNames").SetValue(editor, new[] { "ALLOWED" });
+        Invoke(editor, "ReviewEnvironmentValue");
+        Invoke(editor, "ConfirmChange");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Equal("environment", field.TransformSettings["source"]);
+        Assert.Equal("ALLOWED", field.TransformSettings["reference"]);
+        Assert.Empty(field.TransformInputs);
+        Invoke(editor, "Undo");
+        Assert.Equal("{}", settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void EmptyOutput_CreatesNamedTextInRepeatAndKeepsRejectedDrafts()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var initial = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows" });
+        var settings = new Dictionary<string, string> { ["mappingJson"] = initial };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "Empty output", "a/b~c");
+        Invoke(editor, "AddEmptyOutput");
+        var field = Assert.Single(repeat.Fields);
+        Assert.Equal("/a~1b~0c", field.TargetPath);
+        Assert.Equal("\"\"", field.ConstantJson);
+        Assert.False(inputs.HasEntries);
+        Assert.Equal("[{\"rows\":[{\"a/b~c\":\"\"},{\"a/b~c\":\"\"}]}]", ParsedDataMapping.Map(settings["mappingJson"], "{\"items\":[{},{}]}", cancellationToken: TestContext.Current.CancellationToken));
+        var saved = settings["mappingJson"];
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "Empty output", "a/b~c");
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Contains("overlaps", (string)Field(editor, "_error").GetValue(editor)!);
+        editor.Settings = new(settings);
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Equal(saved, editor.Settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+    }
+
+    [Fact]
+    public void EditableOutputObject_PersistsAndCreatesChildrenForNullRepeatItems()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows" }) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "details");
+        Invoke(editor, "AddOutputObject");
+        var obj = Assert.Single(repeat.Fields);
+        Assert.True(obj.EmitObjectOnNull);
+        scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "note");
+        Invoke(editor, "AddEmptyOutput");
+        var saved = settings["mappingJson"];
+        Assert.True(ParsedDataMapping.ReadMap(saved).Fields[0].Fields[0].EmitObjectOnNull);
+        Assert.Equal("[{\"rows\":[{\"details\":{\"note\":\"\"}},{\"details\":{\"note\":\"\"}}]}]", ParsedDataMapping.Map(saved, "{\"items\":[{},null]}", cancellationToken: TestContext.Current.CancellationToken));
+        using var reopened = Editor(new(settings), new MulseApiClient(http));
+        var restored = Assert.Single(Assert.Single(((ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!).Fields).Fields);
+        Assert.True(restored.EmitObjectOnNull);
+        Assert.Single(restored.Fields);
+    }
+
+    [Theory]
+    [InlineData("Null", "null")]
+    [InlineData("Array", "[]")]
+    [InlineData("Object", "{}")]
+    public void EmptyOutput_CreatesChosenValueInRepeatAndSupportsUndo(string type, string expected)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows" }) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "empty/value");
+        Field(editor, "_newOutputType").SetValue(editor, type);
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Equal(expected, Assert.Single(repeat.Fields).ConstantJson);
+        Assert.Equal("Text", Field(editor, "_newOutputType").GetValue(editor));
+        var saved = settings["mappingJson"];
+        Assert.Equal($"[{{\"rows\":[{{\"empty/value\":{expected}}},{{\"empty/value\":{expected}}}]}}]", ParsedDataMapping.Map(saved, "{\"items\":[{},null]}", cancellationToken: TestContext.Current.CancellationToken));
+        Invoke(editor, "Undo");
+        Assert.NotEqual(saved, settings["mappingJson"]);
+        Invoke(editor, "Redo");
+        Assert.Equal(saved, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData("Null")]
+    [InlineData("Array")]
+    [InlineData("Object")]
+    public void EmptyOutput_KeepsDraftWhenTargetOverlapsOrOwnerChanges(string type)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var original = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Constant", TargetPath = "/occupied", ConstantJson = "null" });
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        Property(editor, "SharedInputs").SetValue(editor, inputs);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "occupied");
+        Field(editor, "_newOutputType").SetValue(editor, type);
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Contains("overlaps", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Property(editor, "Settings").SetValue(editor, new Dictionary<string, string>(settings));
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Equal(original, editor.Settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+    }
+
+    [Fact]
+    public void NamedOutput_CanSelectNewTargetForRuntimeValueWithoutSample()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        editor.TransformModules = [new("runtime-value-transform", "Runtime value", "Transform", "Runtime value", [], [], [], [])];
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "run/id");
+        Invoke(editor, "SelectNamedOutput");
+        Assert.Equal("/run~1id", Field(editor, "_selectedOutput").GetValue(editor));
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Assert.Contains("/run~1id", map.OutputFields);
+        Assert.Empty(map.Fields);
+        Field(editor, "_runtimeValue").SetValue(editor, "execution-id");
+        Invoke(editor, "AddRuntimeValue");
+        Assert.Equal("runtime-value-transform", Assert.Single(map.Fields).TransformModule);
+        var saved = settings["mappingJson"];
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "run/id");
+        Invoke(editor, "SelectNamedOutput");
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.Contains("overlaps", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        editor.Settings = new(settings);
+        Invoke(editor, "SelectNamedOutput");
+        Assert.Equal(saved, editor.Settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void NamedTarget_CreatesRepeatWithoutTargetSampleAndSupportsUndo()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "rows");
+        Invoke(editor, "SelectNamedOutput");
+        Field(editor, "_connectionKind").SetValue(editor, "Array");
+        Invoke(editor, "SelectCanvasInput", "/items");
+        Invoke(editor, "ConnectCanvas");
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        var child = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", child, "new-empty-output", "New output", "blank");
+        Invoke(editor, "AddEmptyOutput");
+        var mapped = settings["mappingJson"];
+        Assert.Equal("[{\"rows\":[{\"blank\":\"\"},{\"blank\":\"\"}]}]", ParsedDataMapping.Map(mapped, "{\"items\":[{},{}]}", cancellationToken: TestContext.Current.CancellationToken));
+        Invoke(editor, "Undo");
+        Assert.NotEqual(mapped, settings["mappingJson"]);
+        Invoke(editor, "Redo");
+        Assert.Equal(mapped, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData(false, 4095, true)]
+    [InlineData(true, 2047, true)]
+    [InlineData(true, 2048, false)]
+    public void NamedOutput_EnforcesEscapedPathLimit(bool slash, int length, bool allowed)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", new string(slash ? '/' : 'a', length));
+        Invoke(editor, "AddEmptyOutput");
+        if (allowed)
+        {
+            Assert.False(inputs.HasEntries);
+            Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields);
+        }
+        else
+        {
+            Assert.True(inputs.HasEntries);
+            Assert.Equal("{}", settings["mappingJson"]);
+            Assert.Contains("mapping limit", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        }
+    }
+
+    [Fact]
+    public void NamedObject_RejectsNinthTemplateLevelWithoutDiscardingDraft()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        for (var index = 0; index < 7; index++)
+        {
+            var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+            Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "level" + index);
+            Invoke(editor, "AddOutputObject");
+        }
+        var before = settings["mappingJson"];
+        var lastScope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", lastScope, "new-empty-output", "New output", "tooDeep");
+        Invoke(editor, "AddOutputObject");
+        Assert.Equal(before, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Contains("8 template levels", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "AddEmptyOutput");
+        Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields);
+    }
+
+    [Fact]
+    public void NamedTarget_RejectsOtherPendingInputWithoutConsumingDraft()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", scope, "new-empty-output", "New output", "new");
+        Invoke(editor, "UpdateInput", scope, "new-input", "New input", "pending");
+        Invoke(editor, "SelectNamedOutput");
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Contains("pending mapping input", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Assert.Null(Field(editor, "_selectedOutput").GetValue(editor));
+    }
+
+    [Fact]
+    public void NamedObject_CreatesNestedFieldsUsingCurrentInputAndPreservesGuards()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { Kind = "Array", SourcePath = "/items", TargetPath = "/rows" }) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        var parent = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "UpdateInput", parent, "new-empty-output", "New output", "details/one");
+        Invoke(editor, "AddOutputObject");
+        var nested = Assert.Single(repeat.Fields);
+        Assert.Equal("/details~1one", nested.TargetPath);
+        Assert.Equal("", nested.SourcePath);
+        var child = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Assert.Same(nested, child);
+        Invoke(editor, "UpdateInput", child, "new-empty-output", "New output", "value");
+        Invoke(editor, "AddEmptyOutput");
+        var original = settings["mappingJson"];
+        Assert.Equal("[{\"rows\":[{\"details/one\":{\"value\":\"\"}},{\"details/one\":{\"value\":\"\"}}]}]", ParsedDataMapping.Map(original, "{\"items\":[{},null]}", cancellationToken: TestContext.Current.CancellationToken));
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "UpdateInput", parent, "new-empty-output", "New output", "details/one");
+        Invoke(editor, "AddOutputObject");
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.Contains("overlaps", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        editor.Settings = new(settings);
+        Invoke(editor, "AddOutputObject");
+        Assert.Equal(original, editor.Settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void SimpleTransform_UsesSelectedScopeAndRejectsStaleOrPendingWork()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["other"] = "retained" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        editor.TransformModules = [new("lowercase-transform", "Lower case", "Transform", "Lowercase text", [], [], [], [])];
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "Connect");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var field = Assert.Single(map.Fields);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        var before = settings["mappingJson"];
+        Invoke(editor, "AddSimpleTransform", field, new object(), "lowercase-transform");
+        Assert.Empty(field.TransformChain);
+        Invoke(editor, "AddSimpleTransform", field, scope, "unknown");
+        Assert.Empty(field.TransformChain);
+        Invoke(editor, "UpdateInput", field, "source", "Source path", "unfinished");
+        Invoke(editor, "AddSimpleTransform", field, scope, "lowercase-transform");
+        Assert.Empty(field.TransformChain);
+        Assert.Equal(before, settings["mappingJson"]);
+        inputs.Clear();
+        Invoke(editor, "AddSimpleTransform", field, scope, "lowercase-transform");
+        var step = Assert.Single(field.TransformChain);
+        Assert.Equal("lowercase-transform", step.Module);
+        Assert.Equal("Previous", Assert.Single(step.Inputs).Kind);
+        Assert.Equal("retained", settings["other"]);
+        Invoke(editor, "Undo");
+        Assert.Equal(before, settings["mappingJson"]);
+        Invoke(editor, "AddSimpleTransform", field, scope, "lowercase-transform");
+        Assert.Equal(before, settings["mappingJson"]);
+        Invoke(editor, "Redo");
+        var restored = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Assert.Equal("lowercase-transform", Assert.Single(Assert.Single(restored.Fields).TransformChain).Module);
+    }
+
+    [Fact]
+    public void SimpleTransform_RejectsUnavailableModulesLimitsAndReplacedOwner()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var module = new ModuleViewModel("lowercase-transform", "Lower case", "Transform", "Lowercase text", [], [], [], []);
+        editor.TransformModules = [module];
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "Connect");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        var before = settings["mappingJson"];
+        editor.TransformModules = [];
+        Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
+        Assert.Empty(field.TransformChain);
+        Assert.Equal(before, settings["mappingJson"]);
+        editor.TransformModules = [module];
+        for (var i = 0; i < 16; i++) Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
+        Assert.Equal(16, field.TransformChain.Count);
+        var atLimit = settings["mappingJson"];
+        Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
+        Assert.Equal(16, field.TransformChain.Count);
+        Assert.Equal(atLimit, settings["mappingJson"]);
+        field.TransformChain.RemoveAt(15);
+        field.TargetPath = new string('x', 262_144);
+        Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
+        Assert.Equal(15, field.TransformChain.Count);
+        Assert.Equal(atLimit, settings["mappingJson"]);
+        editor.Settings = new(settings);
+        Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
+        Assert.Equal(15, field.TransformChain.Count);
+        Assert.Equal(atLimit, editor.Settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void LiteralTransform_RetainsDraftOnRejectionAndCreatesOrderedConcatInputs()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        editor.TransformModules = [new("concat-transform", "Concatenate text", "Transform", "Join text", [], [], [], [])];
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "Connect");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        var before = settings["mappingJson"];
+        Invoke(editor, "UpdateInput", field, "simple-literal", "Literal transform text", " X\" ");
+        Invoke(editor, "AddLiteralTransform", field, new object(), true);
+        Assert.Equal(before, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        var other = new object();
+        inputs.Set(other, "Other draft", "pending");
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        Assert.Empty(field.TransformChain);
+        inputs.Remove(other);
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        var prefix = Assert.Single(field.TransformChain);
+        Assert.Equal("concat-transform", prefix.Module);
+        Assert.Equal(new[] { "Constant", "Previous" }, prefix.Inputs.Select(input => input.Kind));
+        Assert.Equal(" X\" ", JsonSerializer.Deserialize<string>(prefix.Inputs[0].ConstantJson));
+        Assert.False(inputs.HasEntries);
+        Invoke(editor, "UpdateInput", field, "simple-literal", "Literal transform text", "!");
+        Invoke(editor, "AddLiteralTransform", field, scope, false);
+        Assert.Equal(new[] { "Previous", "Constant" }, field.TransformChain[1].Inputs.Select(input => input.Kind));
+        Invoke(editor, "UpdateInput", field, "simple-literal", "Literal transform text", new string('x', 4097));
+        var saved = settings["mappingJson"];
+        Invoke(editor, "AddLiteralTransform", field, scope, false);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Equal(2, field.TransformChain.Count);
+        editor.TransformModules = [];
+        Invoke(editor, "UpdateInput", field, "simple-literal", "Literal transform text", "draft");
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        editor.TransformModules = [new("concat-transform", "Concatenate text", "Transform", "Join text", [], [], [], [])];
+        while (field.TransformChain.Count < 16) field.TransformChain.Add(new() { Module = "concat-transform" });
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        Assert.Equal(16, field.TransformChain.Count);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        field.TransformChain.RemoveAt(15);
+        field.TargetPath = new string('x', 262_144);
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        Assert.Equal(15, field.TransformChain.Count);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        editor.Settings = new(settings);
+        Invoke(editor, "AddLiteralTransform", field, scope, true);
+        Assert.Equal(15, field.TransformChain.Count);
+        Assert.Equal(saved, editor.Settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+    }
+
+    [Fact]
+    public void SelectedTransform_ReordersAndReviewsRemovalWithStaleGuards()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        editor.TransformModules = [new("trim-transform", "Trim", "Transform", "Trim text", [], [], [], []), new("lowercase-transform", "Lower case", "Transform", "Lowercase text", [], [], [], [])];
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "Connect");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        Invoke(editor, "AddSimpleTransform", field, scope, "trim-transform");
+        Invoke(editor, "AddSimpleTransform", field, scope, "lowercase-transform");
+        var step = field.TransformChain[1];
+        var before = settings["mappingJson"];
+        Invoke(editor, "MoveSelectedTransform", field, new object(), step, -1);
+        Assert.Equal(before, settings["mappingJson"]);
+        inputs.Set(new object(), "Unapplied input", "draft");
+        Invoke(editor, "RequestRemoveSelectedTransform", field, scope, step);
+        Assert.Null(Field(editor, "_pendingChange").GetValue(editor));
+        inputs.Clear();
+        Invoke(editor, "MoveSelectedTransform", field, scope, step, -1);
+        Assert.Same(step, field.TransformChain[0]);
+        Invoke(editor, "RequestRemoveSelectedTransform", field, scope, step);
+        Invoke(editor, "CancelChange");
+        Assert.Equal(2, field.TransformChain.Count);
+        Invoke(editor, "RequestRemoveSelectedTransform", field, scope, step);
+        inputs.Set(new object(), "New input", "draft");
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal(2, field.TransformChain.Count);
+        inputs.Clear();
+        Invoke(editor, "RequestRemoveSelectedTransform", field, scope, step);
+        Invoke(editor, "ConfirmChange");
+        Assert.Equal("trim-transform", Assert.Single(field.TransformChain).Module);
+        var afterRemoval = settings["mappingJson"];
+        Invoke(editor, "MoveSelectedTransform", field, scope, step, 1);
+        Assert.Equal(afterRemoval, settings["mappingJson"]);
+        Invoke(editor, "Undo");
+        var restored = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Assert.Equal(new[] { "lowercase-transform", "trim-transform" }, Assert.Single(restored.Fields).TransformChain.Select(item => item.Module));
     }
 
     [Fact]
@@ -114,6 +668,224 @@ public sealed class ParsedDataMappingUiTests
         Invoke(editor, "SetRecordPath", "/other");
         Assert.DoesNotContain("/id", (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!);
         Assert.Null(Field(editor, "_parsed").GetValue(editor));
+    }
+
+    [Fact]
+    public async Task ExpectedOutputDiscovery_ObjectIsTransientAndRequiresJson()
+    {
+        using var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "{\"customer\":{\"name\":\"A\"}}" });
+        await (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        Assert.Equal("Json", handler.LastInspect!.Format);
+        Assert.Contains("/customer/name", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Assert.Empty((IEnumerable)Field(editor, "_undo").GetValue(editor)!);
+        Assert.Equal("{}", settings["mappingJson"]);
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "<customer><name>A</name></customer>" });
+        await (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        Assert.Contains("Unable to discover output fields", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Assert.Contains("/customer/name", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+    }
+
+    [Fact]
+    public async Task ExpectedOutputDiscovery_UsesRootSnapshotAndPreservesSeparateSample()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Invoke(editor, "SetTargetSample", new ChangeEventArgs { Value = "{\"untouched\":true}" });
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "[{\"lines\":[{\"code\":\"A\"}]}]" });
+        await (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.Equal("{\"untouched\":true}", Field(editor, "_targetSample").GetValue(editor));
+        Assert.Contains("/lines/0/code", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Invoke(editor, "SelectCanvasInput", "/orders");
+        Invoke(editor, "SelectCanvasOutput", "/lines");
+        Invoke(editor, "AddCanvasTemplate", "Array");
+        var repeat = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        Assert.Contains("/code", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "[{\"lines\":[{\"new\":0}]}]" });
+        Assert.Contains("/code", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Assert.DoesNotContain("/new", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        await (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        var hints = (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!;
+        Assert.Contains("/new", hints);
+        Assert.DoesNotContain("/code", hints);
+        Assert.DoesNotContain("\"new\"", settings["mappingJson"], StringComparison.Ordinal);
+        Assert.Equal("{\"untouched\":true}", Field(editor, "_targetSample").GetValue(editor));
+        var before = settings["mappingJson"];
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "{invalid" });
+        await (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        Assert.Contains("Unable to discover output fields", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Assert.Null(Field(editor, "_notice").GetValue(editor));
+        Assert.Contains("/new", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Assert.Equal(before, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData("owner")]
+    [InlineData("revert")]
+    [InlineData("oversized")]
+    [InlineData("dispose")]
+    public async Task ExpectedOutputDiscovery_DiscardsChangedOrReplacedOwnerResult(string change)
+    {
+        using var handler = new DelayedHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var original = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(original, new MulseApiClient(http));
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "[{\"old\":1}]" });
+        var pending = (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        if (change == "owner")
+        {
+            editor.Settings = new(original);
+            Invoke(editor, "OnParametersSet");
+        }
+        else if (change == "oversized")
+            Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = new string('x', MappingWorkspaceSession.MaxArtifactCharacters + 1) });
+        else if (change == "dispose") editor.Dispose();
+        else
+        {
+            Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "[{\"new\":1}]" });
+            Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "[{\"old\":1}]" });
+        }
+        handler.Completion.SetResult(new(HttpStatusCode.OK) { Content = JsonContent.Create(ParsedDataMapping.Inspect("[{\"old\":1}]", "Json", "", TestContext.Current.CancellationToken)) });
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("/old", (IReadOnlyList<string>)Property(editor, "VisibleOutputFields").GetValue(editor)!);
+        Assert.Equal("{}", original["mappingJson"]);
+        Assert.Equal("{}", editor.Settings["mappingJson"]);
+        if (change == "oversized") Assert.Contains("Expected output cannot exceed", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        else Assert.Null(Field(editor, "_error").GetValue(editor));
+    }
+
+    [Fact]
+    public async Task ExpectedOutputDiscovery_SupersededResultCannotUnlockNewerInspection()
+    {
+        using var handler = new TwoInspectionHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "{\"old\":1}" });
+        var first = (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        await handler.Entered[0].Task.WaitAsync(TestContext.Current.CancellationToken);
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "{\"new\":1}" });
+        var second = (Task)Invoke(editor, "InspectExpectedTargetAsync")!;
+        await handler.Entered[1].Task.WaitAsync(TestContext.Current.CancellationToken);
+        handler.Completion[0].SetResult(new(HttpStatusCode.OK) { Content = JsonContent.Create(ParsedDataMapping.Inspect("{\"old\":1}", "Json", "", TestContext.Current.CancellationToken)) });
+        await first.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.True((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.DoesNotContain("/old", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        handler.Completion[1].SetResult(new(HttpStatusCode.OK) { Content = JsonContent.Create(ParsedDataMapping.Inspect("{\"new\":1}", "Json", "", TestContext.Current.CancellationToken)) });
+        await second.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.Contains("/new", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Assert.Equal("{}", settings["mappingJson"]);
+    }
+
+    [Fact]
+    public void CanvasTemplateConnection_DragAndKeyboardCreateNestedScopesAndRejectUnsafeEdits()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        Field(editor, "_connectionKind").SetValue(editor, "Array");
+        inputs.Set(new object(), "Unapplied input", "draft");
+        Invoke(editor, "DropCanvasPaths", ("/orders", "/lines"));
+        Assert.Equal("{}", settings["mappingJson"]);
+        inputs.Clear();
+        Invoke(editor, "DropCanvasPaths", ("/orders", "/" + new string('x', 262_144)));
+        Assert.Equal("{}", settings["mappingJson"]);
+        Assert.Empty(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Contains("262144", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Invoke(editor, "DropCanvasPaths", ("/orders", "/lines"));
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var repeat = Assert.Single(map.Fields);
+        Assert.Equal("Array", repeat.Kind);
+        Assert.Equal("Field", Field(editor, "_connectionKind").GetValue(editor));
+        Assert.False((bool)Field(editor, "_showDetails").GetValue(editor)!);
+        var repeatSnapshot = settings["mappingJson"];
+        Field(editor, "_connectionKind").SetValue(editor, "Object");
+        Invoke(editor, "DropCanvasPaths", ("/other", "/lines"));
+        Assert.Equal(repeatSnapshot, settings["mappingJson"]);
+        Assert.Single(map.Fields);
+        Invoke(editor, "OpenChildren", repeat);
+        Assert.Equal("Field", Field(editor, "_connectionKind").GetValue(editor));
+        Field(editor, "_connectionKind").SetValue(editor, "Object");
+        Invoke(editor, "SelectCanvasInput", "/details");
+        Invoke(editor, "SelectCanvasOutput", "/item");
+        Invoke(editor, "ConnectCanvas");
+        var item = Assert.Single(repeat.Fields);
+        Assert.Equal("Object", item.Kind);
+        Assert.Equal("Field", Field(editor, "_connectionKind").GetValue(editor));
+        Invoke(editor, "OpenChildren", item);
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "ConnectCanvas");
+        Assert.Equal("[{\"lines\":[{\"item\":{\"code\":1}},{\"item\":{\"code\":2}}]}]", ParsedDataMapping.Map(settings["mappingJson"], "{\"orders\":[{\"details\":{\"id\":1}},{\"details\":{\"id\":2}}]}", cancellationToken: TestContext.Current.CancellationToken));
+        var before = settings["mappingJson"];
+        editor.Settings = new(settings);
+        Field(editor, "_connectionKind").SetValue(editor, "Array");
+        Invoke(editor, "DropCanvasPaths", ("/new", "/new"));
+        Assert.Equal(before, editor.Settings["mappingJson"]);
+        Assert.Single(item.Fields);
+    }
+
+    [Fact]
+    public async Task TargetSampleHints_ProjectThroughNestedScopesWithoutSavingAndInvalidate()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Invoke(editor, "SetTargetSample", new ChangeEventArgs { Value = "{\"box\":{\"lines\":[{\"a/b\":0,\"inner\":{\"value\":1,\"parts\":[{\"sku\":\"x\"}]}}]}}" });
+        await (Task)Invoke(editor, "InspectTargetAsync")!;
+        Assert.Equal("{}", settings["mappingJson"]);
+        Invoke(editor, "SelectCanvasInput", "/order");
+        Invoke(editor, "SelectCanvasOutput", "/box");
+        Invoke(editor, "AddCanvasTemplate", "Object");
+        var box = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Invoke(editor, "OpenChildren", box);
+        Assert.Contains("/lines/0/a~1b", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Invoke(editor, "SelectCanvasInput", "/items");
+        Invoke(editor, "SelectCanvasOutput", "/lines");
+        Invoke(editor, "AddCanvasTemplate", "Array");
+        var lines = Assert.Single(box.Fields);
+        Invoke(editor, "OpenChildren", lines);
+        var hints = (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!;
+        Assert.Contains("/a~1b", hints);
+        Assert.Contains("/inner/value", hints);
+        Assert.Same(hints, Property(editor, "TargetHints").GetValue(editor));
+        Assert.Empty(lines.OutputFields);
+        Assert.DoesNotContain("a~1b", settings["mappingJson"]);
+        Invoke(editor, "SelectCanvasInput", "/inner");
+        Invoke(editor, "SelectCanvasOutput", "/inner");
+        Invoke(editor, "AddCanvasTemplate", "Object");
+        var inner = Assert.Single(lines.Fields);
+        Invoke(editor, "OpenChildren", inner);
+        Assert.Contains("/parts/0/sku", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Invoke(editor, "SelectCanvasInput", "/parts");
+        Invoke(editor, "SelectCanvasOutput", "/parts");
+        Invoke(editor, "AddCanvasTemplate", "Array");
+        var parts = Assert.Single(inner.Fields);
+        Invoke(editor, "OpenChildren", parts);
+        Assert.Contains("/sku", (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!);
+        Assert.Empty(parts.OutputFields);
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "LeaveScope");
+        Invoke(editor, "SetTargetSample", new ChangeEventArgs { Value = "{\"box\":{\"lines\":[{\"new\":0}]}}" });
+        await (Task)Invoke(editor, "InspectTargetAsync")!;
+        Invoke(editor, "OpenChildren", box);
+        Invoke(editor, "OpenChildren", lines);
+        var updated = (IReadOnlyList<string>)Property(editor, "TargetHints").GetValue(editor)!;
+        Assert.Contains("/new", updated);
+        Assert.DoesNotContain("/a~1b", updated);
+        Assert.NotSame(hints, updated);
+        Assert.Empty(lines.OutputFields);
     }
 
     [Fact]
@@ -303,6 +1075,95 @@ public sealed class ParsedDataMappingUiTests
         Property(editor, "Settings").SetValue(editor, new Dictionary<string, string>(settings));
         Invoke(editor, "OnParametersSet");
         Assert.DoesNotContain("/root", (IReadOnlyList<string>)Property(editor, "VisibleOutputFields").GetValue(editor)!);
+    }
+
+    [Fact]
+    public async Task ConfiguredValuePreview_UsesOnlyExplicitSyntheticTextAndDoesNotMutateTheMap()
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var map = new ParsedDataMap { Fields = [new() { Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [
+            new() { Kind = "Transform", TargetPath = "/stored", TransformModule = "stored-value-transform", TransformSettings = new() { ["reference"] = "stored-name" } },
+            new() { Kind = "Transform", TargetPath = "/env", TransformModule = "stored-value-transform", TransformSettings = new() { ["source"] = "environment", ["reference"] = "ALLOWED" } }
+        ] }] };
+        var original = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_parsed").SetValue(editor, "{\"items\":[{},{}]}");
+        Field(editor, "_useSyntheticConfiguredValues").SetValue(editor, true);
+        Invoke(editor, "SetSyntheticConfiguredValue", new ChangeEventArgs { Value = "sample {{config:not-real}}" });
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.Equal("[{\"rows\":[{\"stored\":\"sample {{config:not-real}}\",\"env\":\"sample {{config:not-real}}\"},{\"stored\":\"sample {{config:not-real}}\",\"env\":\"sample {{config:not-real}}\"}]}]", Field(editor, "_preview").GetValue(editor));
+        Assert.DoesNotContain("stored-value-transform", handler.LastPreview!.MappingJson);
+        Assert.DoesNotContain("stored-name", handler.LastPreview.MappingJson);
+        editor.Settings = new(settings);
+        Invoke(editor, "OnParametersSet");
+        Assert.False((bool)Field(editor, "_useSyntheticConfiguredValues").GetValue(editor)!);
+        Assert.Equal("", Field(editor, "_syntheticConfiguredValue").GetValue(editor));
+    }
+
+    [Fact]
+    public async Task SyntheticConfiguredPreview_PreservesConditionsAndSupportsEmptyText()
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var map = new ParsedDataMap { Fields = [new() { Kind = "Transform", TargetPath = "/value", TransformModule = "stored-value-transform",
+            TransformSettings = new() { ["reference"] = "name" }, Conditions = [new() { SourcePath = "/include", Operator = "Exists" }],
+            Otherwise = "Constant", OtherwiseJson = "\"omitted\"" }] };
+        var original = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_parsed").SetValue(editor, "[{\"include\":true},{}]");
+        Field(editor, "_useSyntheticConfiguredValues").SetValue(editor, true);
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+        Assert.Equal("[{\"value\":\"\"},{\"value\":\"omitted\"}]", Field(editor, "_preview").GetValue(editor));
+        Assert.Equal(original, settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData("missing-reference")]
+    [InlineData("invalid-source")]
+    [InlineData("input")]
+    [InlineData("chain")]
+    public async Task SyntheticConfiguredPreview_RejectsUnsupportedConnections(string scenario)
+    {
+        var handler = new MappingHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var field = new ParsedDataFieldMap { Kind = "Transform", TargetPath = "/value", TransformModule = "stored-value-transform",
+            TransformSettings = new() { ["reference"] = "name" } };
+        if (scenario == "missing-reference") field.TransformSettings.Clear();
+        if (scenario == "invalid-source") field.TransformSettings["source"] = "unknown";
+        if (scenario == "input") field.TransformInputs.Add(new() { Kind = "Constant", ConstantJson = "null" });
+        if (scenario == "chain") field.TransformChain.Add(new() { Module = "stored-value-transform" });
+        var original = JsonSerializer.Serialize(new ParsedDataMap { Fields = [field] }, ParsedDataMapping.JsonOptions);
+        var settings = new Dictionary<string, string> { ["mappingJson"] = original };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_parsed").SetValue(editor, "{}");
+        Field(editor, "_useSyntheticConfiguredValues").SetValue(editor, true);
+        await (Task)Invoke(editor, "PreviewAsync")!;
+        Assert.Contains("not supported", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        Assert.Null(handler.LastPreview);
+        Assert.Equal(original, settings["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task SyntheticConfiguredPreview_DiscardsResultAfterTextChanges()
+    {
+        using var handler = new DelayedHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var map = new ParsedDataMap { Fields = [new() { Kind = "Transform", TargetPath = "/value", TransformModule = "stored-value-transform",
+            TransformSettings = new() { ["reference"] = "name" } }] };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_parsed").SetValue(editor, "{}");
+        Field(editor, "_useSyntheticConfiguredValues").SetValue(editor, true);
+        var pending = (Task)Invoke(editor, "PreviewAsync")!;
+        Invoke(editor, "SetSyntheticConfiguredValue", new ChangeEventArgs { Value = "new" });
+        handler.Completion.SetResult(new(HttpStatusCode.OK) { Content = JsonContent.Create(new ParsedDataPreviewViewModel("{\"value\":\"old\"}")) });
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
     }
 
     [Fact]
@@ -1194,6 +2055,29 @@ public sealed class ParsedDataMappingUiTests
         await (Task)Invoke(valueEditor, "ConfirmTypeChangeAsync")!;
         Assert.Equal("null", saved);
         Assert.Null(Field(valueEditor, "_error").GetValue(valueEditor));
+    }
+
+    [Theory]
+    [InlineData("[]", "EmptyArray")]
+    [InlineData("{ }", "EmptyObject")]
+    [InlineData("[1]", "Json")]
+    [InlineData("{\"x\":1}", "Json")]
+    public async Task TypedConstants_RecognizeEmptyCollectionsAndReviewReplacement(string original, string type)
+    {
+        var editor = new ParsedMappingValueInput();
+        string? saved = null;
+        Property(editor, "Value").SetValue(editor, original);
+        Property(editor, "ValueChanged").SetValue(editor, EventCallback.Factory.Create<string>(new object(), value => saved = value));
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal(type, Field(editor, "_type").GetValue(editor));
+        await (Task)Invoke(editor, "TypeChangedAsync", new ChangeEventArgs { Value = "EmptyArray" })!;
+        if (type == "EmptyArray") Assert.Null(saved);
+        else
+        {
+            Assert.Null(saved);
+            await (Task)Invoke(editor, "ConfirmTypeChangeAsync")!;
+            Assert.Equal("[]", saved);
+        }
     }
 
     [Fact]

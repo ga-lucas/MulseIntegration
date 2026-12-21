@@ -196,6 +196,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<XsltStructuralAppendResponseViewModel>(response, cancellationToken, "XSLT structural reorder proposal").ConfigureAwait(false);
     }
 
+    public async Task<XsltStructuralAppendResponseViewModel> ProposeXsltRepeatAsync(XsltStructuralRepeatRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xslt/structure/repeat", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<XsltStructuralAppendResponseViewModel>(response, cancellationToken, "XSLT structural repeat proposal").ConfigureAwait(false);
+    }
+
     public async Task<XmlMappingCompiledViewModel> CompileXmlMappingAsync(XmlMappingCompileRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/compile", request, cancellationToken).ConfigureAwait(false);
@@ -417,6 +423,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
 
     public Task<IReadOnlyList<string>> GetConfigReferencesAsync(CancellationToken cancellationToken)
         => GetListAsync<string>("/api/config-values/references", cancellationToken);
+
+    public async Task<IReadOnlyList<string>> GetMappingEnvironmentNamesAsync(CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync("/api/config-values/mapping-environment-names", cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<string[]>(response, cancellationToken, "mapping environment names").ConfigureAwait(false);
+    }
 
     public async Task<RuntimeEncryptionViewModel> GetEncryptionAsync(CancellationToken cancellationToken)
     {

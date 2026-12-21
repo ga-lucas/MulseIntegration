@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Service.Tests;
@@ -81,6 +82,49 @@ public sealed class FlowRuntimeTests
         Assert.Equal(["fake-deliver"], result.DeliverModules);
         Assert.Single(delivered);
         Assert.Empty(retryStore.States);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ConfiguredParsedValuesUseExecutionSnapshotAndDeliverLiteralText()
+    {
+        const string storedValue = "quoted \"text\" \\ path\n{{config:not-recursive}}";
+        const string environmentValue = "environment {{secret:not-recursive}}";
+        var environment = new MappingEnvironmentPolicy(["MULSE_TEST_ALLOWED"], _ => environmentValue);
+        var state = new RuntimeMulseState { ConfigValues = { ["mapping-value"] = storedValue } };
+        var catalog = new FakeExecutableModuleCatalog();
+        var delivered = new List<IntegrationBatch>();
+        catalog.AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch(content: "[{\"id\":1},{\"id\":2}]")))
+            .AddParse(DelegateModuleFactory.PassthroughParse("fake-parse"))
+            .AddRender(DelegateModuleFactory.PassthroughRender("fake-render"))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered))
+            .AddTransform(new Mulse.Modules.BuiltIn.Transform.StoredValueTransformModule());
+        using var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
+        catalog.AddAugment(new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule(new Service.Modules.ModuleInvoker(services)));
+        var mapping = new Mulse.Modules.Mapping.ParsedDataMap { Fields = [new()
+        {
+            Kind = "Transform", TargetPath = "/value", TransformModule = "stored-value-transform", TransformSettings = new() { ["reference"] = "mapping-value" }
+        }, new()
+        {
+            Kind = "Transform", TargetPath = "/environment", TransformModule = "stored-value-transform", TransformSettings = new() { ["reference"] = "MULSE_TEST_ALLOWED", ["source"] = "environment" }
+        }] };
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Augments.Add(new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = System.Text.Json.JsonSerializer.Serialize(mapping, Mulse.Modules.Mapping.ParsedDataMapping.JsonOptions) } });
+        var runtime = new FlowRuntime(new FakeFlowDefinitionService(pipeline), catalog, new InMemoryFlowOrchestrationStateStore(),
+            new InMemoryFlowRetryStateStore(), new ConfigValueResolver(new FakeRuntimeConfigurationStore(state), environment), TimeProvider.System, NullLogger<FlowRuntime>.Instance);
+        var result = await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        using var output = System.Text.Json.JsonDocument.Parse(Assert.Single(Assert.Single(delivered).Payloads).GetText());
+        Assert.Equal(new[] { storedValue, storedValue }, output.RootElement.EnumerateArray().Select(item => item.GetProperty("value").GetString()).ToArray());
+        Assert.Equal(new[] { environmentValue, environmentValue }, output.RootElement.EnumerateArray().Select(item => item.GetProperty("environment").GetString()).ToArray());
+        state.ConfigValues["mapping-value"] = "";
+        await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+        using var updated = System.Text.Json.JsonDocument.Parse(Assert.Single(delivered[1].Payloads).GetText());
+        Assert.Equal(new[] { "", "" }, updated.RootElement.EnumerateArray().Select(item => item.GetProperty("value").GetString()).ToArray());
+        state.ConfigValues.Clear();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken));
+        Assert.Contains("mapping-value", exception.Message);
+        Assert.Equal(2, delivered.Count);
     }
 
     [Fact]

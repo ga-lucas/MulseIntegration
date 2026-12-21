@@ -59,6 +59,105 @@ public sealed class MappingRuntimeBackendParityTests
         Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XElement.Parse("<Result><Value>42</Value></Result>"), System.Xml.Linq.XElement.Parse(preview.OutputXml)));
     }
 
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("pipeline")]
+    [InlineData("dispatch")]
+    public async Task XmlContextValues_UseRuntimeContextAndSyntheticWorkspaceContext(string owner)
+    {
+        var map = XmlMappingTests.Json(new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "Result",
+            Fields =
+            [
+                new() { TargetPath = "Flow", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.FlowId } },
+                new() { TargetPath = "Execution", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionId } },
+                new() { TargetPath = "Start", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionStartUtc } }
+            ]
+        });
+        var mapSettings = new Dictionary<string, string> { ["mappingJson"] = map };
+        var module = owner switch { "pipeline" => "render-pipeline", "dispatch" => "render-dispatch", _ => "xml-mapping-render" };
+        var settings = owner switch
+        {
+            "pipeline" => new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(new[] { new RenderPipelineStage("xml-mapping-render", mapSettings) }, WebOptions) },
+            "dispatch" => new Dictionary<string, string> { ["metadataKey"] = "route", ["casesJson"] = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "map", Module = "xml-mapping-render", Settings = mapSettings } }, WebOptions) },
+            _ => mapSettings
+        };
+        var preview = XmlMapWorkspacePreview.Evaluate(new(module, settings, "<Input/>", SelectionValue: owner == "dispatch" ? "map" : null), TestContext.Current.CancellationToken);
+        var synthetic = System.Xml.Linq.XElement.Parse(preview.OutputXml);
+        Assert.Equal("mapping-preview", synthetic.Element("Flow")!.Value);
+        Assert.True(Guid.TryParseExact(synthetic.Element("Execution")!.Value, "N", out _));
+        Assert.True(DateTimeOffset.TryParse(synthetic.Element("Start")!.Value, out var previewStart));
+        Assert.Equal(TimeSpan.Zero, previewStart.Offset);
+
+        using var services = RenderServices();
+        var invoker = services.GetRequiredService<IRenderModuleInvoker>();
+        var source = Payload("input.xml", "<Input/>", "application/xml", ("route", "map"));
+        var batch = new IntegrationBatch([source]);
+        var step = new ModuleStepDefinition { Module = module, Settings = settings };
+        var result = owner switch
+        {
+            "pipeline" => await new RenderPipelineModule(invoker).RenderAsync(Context, batch, step, TestContext.Current.CancellationToken),
+            "dispatch" => await new RenderDispatchModule(invoker).RenderAsync(Context, batch, step, TestContext.Current.CancellationToken),
+            _ => await invoker.RenderAsync(module, Context, batch, settings, TestContext.Current.CancellationToken)
+        };
+        var output = System.Xml.Linq.XElement.Parse(Assert.Single(result.Payloads).GetText());
+        Assert.Equal("mapping-parity", output.Element("Flow")!.Value);
+        Assert.Equal("synthetic", output.Element("Execution")!.Value);
+        Assert.Equal("1970-01-01T00:00:00.0000000+00:00", output.Element("Start")!.Value);
+    }
+
+    [Fact]
+    public async Task XmlRuntimePreview_UsesSyntheticExecutionContext()
+    {
+        var map = XmlMappingTests.Json(new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "Result",
+            Fields =
+            [
+                new() { TargetPath = "Flow", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.FlowId } },
+                new() { TargetPath = "Execution", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionId } }
+            ]
+        });
+        var stages = new[] { new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = map }) };
+        var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
+            new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(stages, WebOptions) }, [PreviewPayload("input.xml", "<Input/>", "application/xml")]);
+        using var services = RenderServices();
+        var preview = await MappingRuntimePreview.EvaluateAsync(request, services, TestContext.Current.CancellationToken);
+        var output = System.Xml.Linq.XElement.Parse(Assert.Single(preview.Outputs).Content);
+        Assert.Equal("mapping-preview", output.Element("Flow")!.Value);
+        Assert.True(Guid.TryParseExact(output.Element("Execution")!.Value, "N", out _));
+    }
+
+    [Fact]
+    public void XmlPipelineWorkspacePreview_SharesSyntheticExecutionContextAcrossStages()
+    {
+        var first = XmlMappingTests.Json(new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "First",
+            Fields = [new() { TargetPath = "Execution", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionId } }]
+        });
+        var second = XmlMappingTests.Json(new XmlMappingDefinition
+        {
+            Version = 2, TargetRoot = "Second",
+            Fields =
+            [
+                new() { TargetPath = "Previous", SourcePath = "/First/Execution" },
+                new() { TargetPath = "Current", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionId } }
+            ]
+        });
+        var stages = new[]
+        {
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = first }),
+            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = second })
+        };
+        var settings = new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(stages, WebOptions) };
+        var preview = XmlMapWorkspacePreview.Evaluate(new("render-pipeline", settings, "<Input/>"), TestContext.Current.CancellationToken);
+        var output = System.Xml.Linq.XElement.Parse(preview.OutputXml);
+        Assert.True(Guid.TryParseExact(output.Element("Previous")!.Value, "N", out _));
+        Assert.Equal(output.Element("Previous")!.Value, output.Element("Current")!.Value);
+    }
+
     [Fact]
     public async Task XsltWorkspacePreview_EqualsRuntimeRendererOutput()
     {

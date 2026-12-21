@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mulse.Modules;
 using Mulse.Modules.BuiltIn.Augment;
+using Mulse.Modules.BuiltIn.Transform;
 using Mulse.Modules.Mapping;
 using Service.Modules;
 
@@ -94,6 +95,7 @@ public static class ParsedDataMappingEndpoints
         CheckRequestSize(Length(request.MappingJson) + Length(request.ParsedData) + Length(request.Format) + Length(request.ExpectedJson));
         CheckFormat(request.Format);
         var map = ParsedDataMapping.ReadMap(request.MappingJson);
+        RejectStoredValuePreview(map);
         if (!request.AllowTrustedPlugins && ParsedDataMapping.TransformModules(map).Any())
             throw new ArgumentException("Mapping preview with transform plugins requires explicit AllowTrustedPlugins=true. Plugin code is trusted and is not sandboxed by preview.");
         JsonNode? expected = null;
@@ -272,12 +274,18 @@ public static class ParsedDataMappingEndpoints
             var settings = new Dictionary<string, string>(step.Settings, StringComparer.OrdinalIgnoreCase);
             if (!settings.TryGetValue("mappingJson", out var mapping))
                 throw new ArgumentException("An upstream mapping stage has no mapping JSON.");
-            ParsedDataMapping.ReadMap(mapping);
+            RejectStoredValuePreview(ParsedDataMapping.ReadMap(mapping));
             if (settings.TryGetValue("inputFormat", out var inputFormat) && !string.IsNullOrWhiteSpace(inputFormat)) CheckFormat(inputFormat);
             using var document = JsonDocument.Parse(mapping);
             if (ContainsReference(document.RootElement))
                 throw new ArgumentException("Upstream mapping JSON cannot contain configuration or secret references.");
         }
+    }
+
+    private static void RejectStoredValuePreview(ParsedDataMap map)
+    {
+        if (ParsedDataMapping.TransformModules(map).Any(module => module.Equals(StoredValueTransformModule.ModuleId, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Synthetic preview does not resolve stored application values or environment variables. Use a separate synthetic mapping without these connections.");
     }
 
     private static bool ContainsReference(JsonElement element) => element.ValueKind switch

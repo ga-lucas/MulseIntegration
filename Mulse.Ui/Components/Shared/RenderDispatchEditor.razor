@@ -58,6 +58,8 @@
         @foreach (var choice in _choices)
         {
             var descriptor = Modules.FirstOrDefault(module => module.Kind == "Render" && string.Equals(module.Id, choice.Module, StringComparison.OrdinalIgnoreCase));
+            var choiceSettings = choice.Settings;
+            var choiceModule = choice.Module;
             <div class="setting-row" @key="choice">
                 <label>Selection value <input class="mapping-input" aria-label="Renderer selection value" @bind="choice.Value" @bind:after="() => PersistChoice(choice)" /></label>
                 <label>Renderer
@@ -86,7 +88,7 @@
                         }
                         else
                         {
-                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="() => PersistChildChoice(choice)" />
+                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="() => PersistChildChoice(choice)" ChoiceSample="@(!OdxMode && !NativeSelectionMode ? () => ChoiceSampleFor(choice, choiceSettings, choiceModule) : null)" />
                         }
                     }
                     else if (!string.IsNullOrEmpty(choice.Module))
@@ -225,6 +227,10 @@
             : "The renderer choice owner or source changed; reopen the choice before editing.";
         return false;
     }
+    private string? ChoiceSampleFor(RendererChoice choice, Dictionary<string, string> settings, string module)
+        => !OdxMode && !NativeSelectionMode && (MappingEditorActive ?? true) && ReferenceEquals(_selectedChoice, choice)
+            && IsCurrent(choice) && ReferenceEquals(choice.Settings, settings) && choice.Module == module
+            ? _testPreview?.SampleFixture : null;
     private static void Push(List<ChoiceSnapshot> history, ChoiceSnapshot snapshot) { if (history.Count == 32) history.RemoveAt(0); history.Add(snapshot); }
     private async Task RestoreAsync(ChoiceSnapshot snapshot)
     {

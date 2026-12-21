@@ -5,7 +5,7 @@
         && !ExcludedKeys.Any(key => XmlMapEditor.OwnsSetting(Descriptor.Id, key));
     @if (unifiedMap)
     {
-        <XmlMapEditor Module="@Descriptor.Id" Settings="Settings" References="References" Changed="Changed" />
+        <XmlMapEditor Module="@Descriptor.Id" Settings="Settings" References="References" Changed="Changed" PipelineSample="PipelineSample" ChoiceSample="ChoiceSample" />
     }
     @foreach (var setting in Descriptor.Settings.Where(setting => !ExcludedKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase)
         && !(unifiedMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))))
@@ -46,6 +46,8 @@
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public IReadOnlyList<string> ExcludedKeys { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public Func<string?>? PipelineSample { get; set; }
+    [Parameter] public Func<string?>? ChoiceSample { get; set; }
     private string _key = "";
     private async Task Set(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
     private async Task Remove(string key) { Settings.Remove(key); await Changed.InvokeAsync(); }

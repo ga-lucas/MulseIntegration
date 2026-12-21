@@ -1,7 +1,11 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using Mulse.Modules;
+using Mulse.Modules.BuiltIn.Transform;
+using Mulse.Modules.Mapping;
 
 namespace Service.ConfigValues;
 
@@ -36,8 +40,17 @@ public interface IConfigValueResolver
 public sealed record ConfigReferenceUsage(string Reference, string FlowId, string SettingPath, bool IsResolved);
 
 
-public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runtimeConfigurationStore) : IConfigValueResolver
+public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runtimeConfigurationStore, MappingEnvironmentPolicy? mappingEnvironment = null) : IConfigValueResolver
 {
+    private static readonly JsonSerializerOptions ResolvedMapOptions = CreateResolvedMapOptions();
+
+    private static JsonSerializerOptions CreateResolvedMapOptions()
+    {
+        var characters = new TextEncoderSettings(UnicodeRanges.BasicLatin);
+        characters.ForbidCharacters('{', '}');
+        return new JsonSerializerOptions(ParsedDataMapping.JsonOptions) { Encoder = JavaScriptEncoder.Create(characters) };
+    }
+
     [GeneratedRegex(@"\{\{(?:config|secret):(?<reference>[^{}\r\n]+)\}\}")]
     internal static partial Regex TokenPattern();
 
@@ -74,7 +87,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         return resolved;
     }
 
-    private static FetchNodeDefinition ResolveFetchNode(FetchNodeDefinition fetch, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
+    private FetchNodeDefinition ResolveFetchNode(FetchNodeDefinition fetch, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
     {
         return new FetchNodeDefinition
         {
@@ -84,7 +97,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         };
     }
 
-    private static ParseNodeDefinition ResolveParseNode(ParseNodeDefinition parse, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
+    private ParseNodeDefinition ResolveParseNode(ParseNodeDefinition parse, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
     {
         return new ParseNodeDefinition
         {
@@ -94,7 +107,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         };
     }
 
-    private static ModuleStepDefinition ResolveStep(ModuleStepDefinition step, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
+    private ModuleStepDefinition ResolveStep(ModuleStepDefinition step, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
     {
         return new ModuleStepDefinition
         {
@@ -104,7 +117,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         };
     }
 
-    private static DeliveryRouteDefinition ResolveDelivery(DeliveryRouteDefinition route, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
+    private DeliveryRouteDefinition ResolveDelivery(DeliveryRouteDefinition route, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
     {
         return new DeliveryRouteDefinition
         {
@@ -119,7 +132,7 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         };
     }
 
-    private static Dictionary<string, string> ResolveSettings(string module, Dictionary<string, string> settings, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
+    private Dictionary<string, string> ResolveSettings(string module, Dictionary<string, string> settings, IReadOnlyDictionary<string, string> configValues, List<string> missingReferences)
     {
         var resolved = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase);
         var structured = module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase)
@@ -129,11 +142,63 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
         {
             resolved[key] = module.Equals("native-control-flow-augment", StringComparison.OrdinalIgnoreCase) && key.Equals("flowJson", StringComparison.OrdinalIgnoreCase)
                 ? SubstituteJson(value, configValues, missingReferences.Add, sizeLimit: 1_000_000)
+                : module.Equals("parsed-data-map-augment", StringComparison.OrdinalIgnoreCase) && key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
+                    ? ResolveParsedMapValues(value, configValues, missingReferences.Add, mappingEnvironment)
                 : structured && key is "stagesJson" or "casesJson" or "sendsJson"
                     ? SubstituteJson(value, configValues, missingReferences.Add, deferStored: key.Equals("casesJson", StringComparison.OrdinalIgnoreCase))
                     : Substitute(value, configValues, missingReferences.Add);
         }
         return resolved;
+    }
+
+    private static IEnumerable<Dictionary<string, string>> StoredValueSettings(IEnumerable<ParsedDataFieldMap> fields)
+    {
+        foreach (var field in fields)
+        {
+            if (field.Kind == "Transform" && field.TransformModule.Equals(StoredValueTransformModule.ModuleId, StringComparison.OrdinalIgnoreCase))
+                yield return field.TransformSettings;
+            foreach (var step in field.TransformChain)
+                if (step.Module.Equals(StoredValueTransformModule.ModuleId, StringComparison.OrdinalIgnoreCase)) yield return step.Settings;
+            if (field.Kind is "Object" or "Array")
+                foreach (var settings in StoredValueSettings(field.Fields)) yield return settings;
+        }
+    }
+
+    private static string StoredReference(Dictionary<string, string> settings)
+    {
+        if (!settings.TryGetValue(StoredValueTransformModule.ReferenceSetting, out var reference) || string.IsNullOrWhiteSpace(reference)
+            || reference.Length > 512 || reference.Contains("{{", StringComparison.Ordinal))
+            throw new ArgumentException("A stored-value mapping requires a valid stored reference name of at most 512 characters.");
+        return reference;
+    }
+
+    private static string ResolveParsedMapValues(string value, IReadOnlyDictionary<string, string> values, Action<string> onMissing, MappingEnvironmentPolicy? environment)
+    {
+        var substituted = Substitute(value, values, onMissing);
+        var hasLiteralName = substituted.Contains(StoredValueTransformModule.ModuleId, StringComparison.OrdinalIgnoreCase);
+        if (!hasLiteralName && !substituted.Contains("\\u", StringComparison.Ordinal)) return substituted;
+        ParsedDataMap map;
+        try { map = ParsedDataMapping.ReadMap(substituted); }
+        catch (ArgumentException) when (!hasLiteralName) { return substituted; }
+        var storedSettings = StoredValueSettings(map.Fields).ToArray();
+        if (storedSettings.Length == 0) return substituted;
+        foreach (var settings in storedSettings)
+        {
+            var reference = StoredReference(settings);
+            var source = settings.GetValueOrDefault("source", "stored");
+            if (source == "environment")
+                settings[StoredValueTransformModule.ResolvedValueSetting] = (environment ?? throw new InvalidOperationException("Environment values are not configured for mapping by the host.")).Resolve(reference);
+            else if (source == "stored")
+            {
+                if (!values.TryGetValue(reference, out var stored)) { onMissing(reference); continue; }
+                settings[StoredValueTransformModule.ResolvedValueSetting] = stored;
+            }
+            else throw new ArgumentException("Stored-value mapping source must be stored or environment.");
+        }
+        // Dependency discovery scans the resolved JSON for tokens; braces in values must remain literal.
+        var result = JsonSerializer.Serialize(map, ResolvedMapOptions);
+        if (result.Length > 262_144) throw new ArgumentException("Resolved parsed-data mapping exceeds 262144 characters.");
+        return result;
     }
 
     /// <summary>Choice settings that may hold one large definition (a map or stylesheet) stored as a config value.</summary>
@@ -189,6 +254,8 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
             if (level > maxDepth) throw new ArgumentException($"Structured configuration JSON exceeds {maxDepth} levels.");
             if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
             {
+                if (dependenciesOnly && key == "mappingJson" && string.IsNullOrWhiteSpace(text))
+                    return JsonValue.Create(text);
                 if (deferStored && IsStoredDefinitionKey(key) && WholeConfigTokenPattern().Match(text) is { Success: true } stored)
                 {
                     var reference = stored.Groups["reference"].Value;
@@ -271,6 +338,18 @@ public sealed partial class ConfigValueResolver(IRuntimeConfigurationStore runti
             foreach (var reference in references)
             {
                 usages.Add(new ConfigReferenceUsage(reference, flowId, $"{settingPathPrefix}.{key}", configValues.ContainsKey(reference)));
+            }
+            if (step.Module.Equals("parsed-data-map-augment", StringComparison.OrdinalIgnoreCase)
+                && key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
+                && (value.Contains(StoredValueTransformModule.ModuleId, StringComparison.OrdinalIgnoreCase) || value.Contains("\\u", StringComparison.Ordinal)))
+            {
+                ParsedDataMap map;
+                try { map = ParsedDataMapping.ReadMap(value); }
+                catch (ArgumentException) { continue; }
+                foreach (var reference in StoredValueSettings(map.Fields).Where(settings => settings.GetValueOrDefault("source", "stored") == "stored")
+                    .Select(settings => settings.GetValueOrDefault(StoredValueTransformModule.ReferenceSetting))
+                    .Where(reference => !string.IsNullOrWhiteSpace(reference)).Distinct(StringComparer.OrdinalIgnoreCase))
+                    usages.Add(new ConfigReferenceUsage(reference!, flowId, $"{settingPathPrefix}.{key}", configValues.ContainsKey(reference!)));
             }
         }
     }
