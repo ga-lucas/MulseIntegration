@@ -220,11 +220,57 @@ public static class ParsedDataMapping
         IModuleInvoker? moduleInvoker = null, FlowExecutionContext? context = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var map = PrepareMap(mappingJson, moduleInvoker, context);
+        var result = await MapNormalizedAsync(map, Normalize(text, format), cancellationToken, moduleInvoker, context).ConfigureAwait(false);
+        return result.ToJsonString();
+    }
+
+    /// <summary>
+    /// Maps an in-memory JSON-like value without requiring the caller to serialize it. The input is not modified;
+    /// the returned array and its descendants are independent of it. XML must first be projected explicitly,
+    /// and the existing XML projection is not a lossless XML representation. Size checks serialize values internally.
+    /// </summary>
+    public static Task<JsonArray> MapDataAsync(string mappingJson, JsonNode? data, CancellationToken cancellationToken = default,
+        IModuleInvoker? moduleInvoker = null, FlowExecutionContext? context = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var map = PrepareMap(mappingJson, moduleInvoker, context);
+        return MapNormalizedAsync(map, CheckNormalizedSize(data), cancellationToken, moduleInvoker, context);
+    }
+
+    /// <summary>
+    /// Maps exactly one selected input record to an independent, unattached object. Empty or multi-record
+    /// selections are rejected before transforms run. This uses the same limits as the array-returning API.
+    /// </summary>
+    public static async Task<JsonObject> MapSingleDataAsync(string mappingJson, JsonNode? data, CancellationToken cancellationToken = default,
+        IModuleInvoker? moduleInvoker = null, FlowExecutionContext? context = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var map = PrepareMap(mappingJson, moduleInvoker, context);
+        var rows = Rows(CheckNormalizedSize(data), map.RecordPath);
+        if (rows.Count != 1) throw new ArgumentException("Single-record mapping requires exactly one selected input record.");
+        var result = await MapRowsAsync(map, rows, cancellationToken, moduleInvoker, context).ConfigureAwait(false);
+        var output = result[0]!.AsObject();
+        result.RemoveAt(0);
+        return output;
+    }
+
+    private static ParsedDataMap PrepareMap(string mappingJson, IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
+    {
         var map = ReadMap(mappingJson);
         if (map.Fields.Count == 0) throw new ArgumentException("Add at least one field mapping before previewing or running.");
         if (TransformModules(map).Any() && (moduleInvoker is null || context is null))
             throw new InvalidOperationException("Transform mappings require a module invoker and execution context. Use MapAsync with the host's module invoker.");
-        var rows = Rows(Normalize(text, format), map.RecordPath);
+        return map;
+    }
+
+    private static Task<JsonArray> MapNormalizedAsync(ParsedDataMap map, JsonNode? data, CancellationToken cancellationToken,
+        IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
+        => MapRowsAsync(map, Rows(data, map.RecordPath), cancellationToken, moduleInvoker, context);
+
+    private static async Task<JsonArray> MapRowsAsync(ParsedDataMap map, IReadOnlyList<JsonNode?> rows, CancellationToken cancellationToken,
+        IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
+    {
         var state = new MappingState(moduleInvoker, context, cancellationToken);
         var result = new JsonArray();
         var length = 1;
@@ -235,7 +281,7 @@ public static class ParsedDataMapping
             CheckOutputSize(length);
             result.Add(output);
         }
-        return result.ToJsonString();
+        return result;
     }
 
     private sealed record MappingScope(JsonNode? Current, JsonNode? Parent, JsonNode? Root)
@@ -400,7 +446,7 @@ public static class ParsedDataMapping
         return parts.Select(part => part.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal)).ToArray();
     }
 
-    private static bool TryRead(JsonNode? node, string path, out JsonNode? value)
+    internal static bool TryRead(JsonNode? node, string path, out JsonNode? value)
     {
         foreach (var part in Segments(path))
         {

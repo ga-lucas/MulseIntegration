@@ -85,6 +85,83 @@ public sealed class FlowRuntimeTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_StructuredXmlPassesThroughMappingAndDelivery()
+    {
+        const string xml = "<?xml version='1.0' encoding='iso-8859-1'?><r xmlns='urn:test' id='A'>caf\u00e9<x/>after</r>";
+        var payload = new IntegrationPayload("input.xml", BinaryData.FromBytes(System.Text.Encoding.Latin1.GetBytes(xml)), "application/xml", new Dictionary<string, string> { ["correlationId"] = "kept" });
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", new IntegrationBatch([payload])))
+            .AddParse(new Mulse.Modules.BuiltIn.Parse.StructuredXmlParseModule())
+            .AddAugment(new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule())
+            .AddRender(new Mulse.Modules.BuiltIn.Render.StructuredXmlRenderModule())
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Parses[0] = new() { Id = "primary", Parse = new() { Module = "structured-xml-parse" }, FetchNodeIds = ["primary-fetch"] };
+        pipeline.Augments.Add(new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = ParsedDataMappingTests.MapJson(new Mulse.Modules.Mapping.ParsedDataFieldMap { TargetPath = "/document" }) } });
+        pipeline.Deliveries[0] = new() { Render = new() { Module = "structured-xml-render", Settings = new() { ["documentPath"] = "/document" } }, Delivers = [new() { Deliver = new() { Module = "fake-deliver" } }] };
+        var (runtime, _, _) = CreateRuntime(catalog, pipeline);
+        var result = await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        var output = Assert.Single(Assert.Single(delivered).Payloads);
+        Assert.Equal("application/xml", output.ContentType);
+        Assert.Equal("kept", output.Metadata["correlationId"]);
+        Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XDocument.Parse(xml), System.Xml.Linq.XDocument.Parse(output.GetText())));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_MapsJsonToExplicitNestedXmlShape()
+    {
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch(content: "{\"id\":\"A\",\"lines\":[{\"sku\":\"X\",\"quantity\":2}]}")))
+            .AddParse(DelegateModuleFactory.PassthroughParse("fake-parse"))
+            .AddAugment(new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule())
+            .AddRender(new Mulse.Modules.BuiltIn.Render.StructuredXmlShapeRenderModule())
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        var mapping = ParsedDataMappingTests.MapJson(
+            new Mulse.Modules.Mapping.ParsedDataFieldMap { SourcePath = "/id", TargetPath = "/id" },
+            new Mulse.Modules.Mapping.ParsedDataFieldMap { SourcePath = "/lines", TargetPath = "/lines" });
+        pipeline.Augments.Add(new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = mapping } });
+        pipeline.Deliveries[0] = new() { Render = new() { Module = "structured-xml-shape-render", Settings = new() { ["shapeJson"] = StructuredXmlShapeTests.InvoiceShape } }, Delivers = [new() { Deliver = new() { Module = "fake-deliver" } }] };
+        var (runtime, _, _) = CreateRuntime(catalog, pipeline);
+        var result = await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        var output = Assert.Single(Assert.Single(delivered).Payloads);
+        Assert.Equal("application/xml", output.ContentType);
+        Assert.Equal("primary", output.Metadata["sourceId"]);
+        var document = System.Xml.Linq.XDocument.Load(output.Content.ToStream());
+        System.Xml.Linq.XNamespace ns = "urn:invoice";
+        Assert.Equal("A", document.Root!.Attribute("id")!.Value);
+        var line = Assert.Single(document.Root.Elements(ns + "line"));
+        Assert.Equal("X", line.Attribute("sku")!.Value);
+        Assert.Equal("2", line.Element(ns + "quantity")!.Value);
+        Assert.Equal(string.Empty, line.Element(ns + "note")!.Value);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_StructuredSdkAugmentUsesExistingFlowContract()
+    {
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", SinglePayloadBatch(content: "{\"id\":\"A-1\"}")))
+            .AddParse(DelegateModuleFactory.PassthroughParse("fake-parse"))
+            .AddAugment(new StructuredSdkExample())
+            .AddRender(DelegateModuleFactory.PassthroughRender("fake-render"))
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Augments.Add(new() { Module = "structured-sdk-example" });
+        var (runtime, _, _) = CreateRuntime(catalog, pipeline);
+        var result = await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        var output = Assert.Single(Assert.Single(delivered).Payloads);
+        Assert.Equal("application/json", output.ContentType);
+        Assert.Equal("{\"id\":\"A-1\",\"flow\":\"flow-1\"}", output.GetText());
+        Assert.Equal("primary", output.Metadata["sourceId"]);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_ConfiguredParsedValuesUseExecutionSnapshotAndDeliverLiteralText()
     {
         const string storedValue = "quoted \"text\" \\ path\n{{config:not-recursive}}";
@@ -706,5 +783,21 @@ public sealed class FlowRuntimeTests
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.ExecuteAsync("flow-1", CancellationToken.None));
         Assert.Contains("cyclic source graph involving: a-fetch, b-fetch, a, b", exception.Message);
+    }
+
+    private sealed class StructuredSdkExample : Mulse.Modules.Sdk.StructuredAugmentModule
+    {
+        public override ModuleDescriptor Descriptor { get; } = new("structured-sdk-example", "Structured SDK example", ModuleKind.OrchestrationAugment, "Test module");
+
+        protected override Task<System.Text.Json.Nodes.JsonNode?> TransformAsync(FlowExecutionContext context, System.Text.Json.Nodes.JsonNode? input,
+            IntegrationPayload sourcePayload, ModuleStepDefinition step, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<System.Text.Json.Nodes.JsonNode?>(new System.Text.Json.Nodes.JsonObject
+            {
+                ["id"] = input!["id"]!.GetValue<string>(),
+                ["flow"] = context.FlowId
+            });
+        }
     }
 }

@@ -113,6 +113,11 @@ public sealed class XmlSchemaFreeRepeatWorkflowTests
                 if (owner == "single") await Expect(editor.GetByText("The sample did not show this record repeating", new() { Exact = false })).ToBeVisibleAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm change", Exact = true }).ClickAsync();
                 await Expect(editor.GetByRole(AriaRole.Button, new() { Name = "Select XML repeat /Out/Row/Item", Exact = true })).ToBeVisibleAsync();
+                await editor.GetByLabel("New XML output name").FillAsync("Item");
+                await editor.GetByLabel("XML output action").SelectOptionAsync("Container");
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Add empty container", Exact = true }).ClickAsync();
+                await Expect(editor.GetByLabel("New XML output name")).ToHaveValueAsync("");
+                await editor.GetByLabel("XML output action").SelectOptionAsync("Select");
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Collapse target /Out", Exact = true }).ClickAsync();
                 await editor.GetByText("Find paths and connections", new() { Exact = true }).ClickAsync();
                 await editor.GetByLabel("Find target paths").FillAsync("not-found");

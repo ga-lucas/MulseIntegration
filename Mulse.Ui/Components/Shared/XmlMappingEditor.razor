@@ -1384,9 +1384,12 @@
             || !ReferenceEquals(owner, _visual) || !owner.NamedConstantCurrent(request) || _pendingChange is not null || HasPendingInput)
         { _error = "The map, output name or pending work changed; review the output again."; return; }
         var target = request.Target;
+        var targetKey = XmlMappingGraph.Key(target.Field.Path, target.Namespaces);
+        var configuredRepeat = map.Repeats.Any(repeat => XmlMappingGraph.Key("/" + map.TargetRoot + "/" + repeat.TargetPath, map.Namespaces) == targetKey);
+        var containerField = target.Field with { Scalar = true, SelfRepeating = configuredRepeat ? false : target.Field.SelfRepeating, Repeating = configuredRepeat ? false : target.Field.Repeating };
         if (!target.Field.Path.StartsWith(target.Root.Path + "/", StringComparison.Ordinal)
             || target.Field.Path.Split('/').Last().StartsWith('@')
-            || !XmlMappingGraph.CanAddConstant(map, target with { Field = target.Field with { Scalar = true } }))
+            || !XmlMappingGraph.CanAddConstant(map, target with { Field = containerField }))
         { _error = "Choose an element within configured repeat scopes; independently repeating or unsupported outputs cannot be added as containers."; return; }
         if (map.OutputContainers is { Count: >= 256 }) { _error = "Each mapping supports at most 256 explicit output containers."; return; }
         var namespaces = new Dictionary<string, string>(map.Namespaces, StringComparer.Ordinal);

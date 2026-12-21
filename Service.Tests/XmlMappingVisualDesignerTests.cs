@@ -726,11 +726,17 @@ public sealed class XmlMappingVisualDesignerTests
         SetField(editor, "_visual", visual);
         visual.AddNamedContainer = EventCallback.Factory.Create<XmlNamedOutputRequest>(new object(), request => (Task)Invoke(editor, "AddNamedContainerAsync", request)!);
         var key = GetField(visual, "_namedOutputKey")!;
+        Invoke(visual, "UpdateManualInput", key, "name", "Row");
+        await (Task)Invoke(visual, "AddNamedContainerAsync")!;
+        Assert.Equal(["Row"], map.OutputContainers);
+        var root = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken)).Root!;
+        Assert.Equal(2, root.Elements("Row").Count(row => !row.Nodes().Any()));
+        visual.MapRevision = (int)GetField(editor, "_revision")!;
         Invoke(visual, "SetNamedOutputParent", new ChangeEventArgs { Value = "Row" });
         Invoke(visual, "UpdateManualInput", key, "name", "Box");
         await (Task)Invoke(visual, "AddNamedContainerAsync")!;
-        Assert.Equal(["Row/Box"], map.OutputContainers);
-        var root = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken)).Root!;
+        Assert.Equal(["Row", "Row/Box"], map.OutputContainers);
+        root = System.Xml.Linq.XDocument.Parse(new Mulse.CompatibilityPack.XmlMappingEngine(editor.Value).Transform("<In><Row/><Row/></In>", TestContext.Current.CancellationToken)).Root!;
         Assert.Equal(2, root.Elements("Row").Count(row => row.Element("Box") is not null));
         visual.MapRevision = (int)GetField(editor, "_revision")!;
         Invoke(visual, "UpdateManualInput", key, "name", "Box");
@@ -745,7 +751,7 @@ public sealed class XmlMappingVisualDesignerTests
         Invoke(visual, "UpdateManualInput", key, "name", "Changed");
         Invoke(visual, "UpdateManualInput", key, "name", "Other");
         await (Task)Invoke(editor, "AddNamedContainerAsync", captured!)!;
-        Assert.Equal(["Row/Box"], map.OutputContainers);
+        Assert.Equal(["Row", "Row/Box"], map.OutputContainers);
         Assert.Equal("Other", inputs.Get(key));
         Assert.Contains("changed", Assert.IsType<string>(GetField(editor, "_error")));
     }

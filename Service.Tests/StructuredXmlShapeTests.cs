@@ -1,0 +1,105 @@
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Mulse.Modules.BuiltIn;
+using Mulse.Modules.BuiltIn.Render;
+using Mulse.Modules.Mapping;
+
+namespace Service.Tests;
+
+public sealed class StructuredXmlShapeTests
+{
+    public const string InvoiceShape = """
+        {"version":1,"root":{"name":"{urn:invoice}invoice","attributes":[{"name":"id","path":"/id"}],"children":[
+          {"name":"{urn:invoice}line","path":"/lines","repeat":true,"attributes":[{"name":"sku","path":"/sku"}],"children":[
+            {"name":"{urn:invoice}quantity","text":{"path":"/quantity"}},
+            {"name":"{urn:invoice}note","text":{"path":"/note","missing":"Empty","null":"Empty"}}
+          ]},
+          {"name":"{urn:invoice}empty"}
+        ]}}
+        """;
+
+    [Fact]
+    public void BuildsNamespacedNestedElementsAttributesRepeatsAndEmptyValues()
+    {
+        var input = JsonNode.Parse("""{"id":"A&1","lines":[{"sku":"X","quantity":2,"note":null},{"sku":"Y","quantity":true}]}""")!;
+        var original = input.ToJsonString();
+        var shape = StructuredXmlShape.Read(InvoiceShape);
+        var tree = shape.Build(input, TestContext.Current.CancellationToken);
+        var actual = XDocument.Parse(StructuredXml.Render(tree, TestContext.Current.CancellationToken));
+        XNamespace ns = "urn:invoice";
+        var root = Assert.IsType<XElement>(actual.Root);
+        Assert.Equal(ns + "invoice", root.Name);
+        Assert.Equal("A&1", root.Attribute("id")!.Value);
+        Assert.Equal(new[] { ns + "line", ns + "line", ns + "empty" }, root.Elements().Select(element => element.Name));
+        var lines = root.Elements(ns + "line").ToArray();
+        Assert.Equal(new[] { "X", "Y" }, lines.Select(line => line.Attribute("sku")!.Value));
+        Assert.Equal(new[] { "2", "true" }, lines.Select(line => line.Element(ns + "quantity")!.Value));
+        Assert.All(lines, line => Assert.Equal(string.Empty, line.Element(ns + "note")!.Value));
+        Assert.Empty(root.Element(ns + "empty")!.Elements());
+        Assert.Equal(original, input.ToJsonString());
+        tree["children"]![0]!["attributes"]![0]!["value"] = "changed";
+        Assert.Equal("A&1", input["id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ExplicitPoliciesDistinguishMissingNullEmptyAndRepeatedNullItems()
+    {
+        var shape = StructuredXmlShape.Read("""{"root":{"name":"r","children":[{"name":"missing","path":"/missing","missing":"Omit"},{"name":"null","path":"/value","null":"Empty"},{"name":"item","path":"/items","repeat":true,"null":"Empty","text":{"path":""}}]}}""");
+        var token = TestContext.Current.CancellationToken;
+        Assert.Equal("<r><null /><item /><item>x</item></r>", StructuredXml.Render(shape.Build(JsonNode.Parse("""{"value":null,"items":[null,"x"]}"""), token), token));
+        Assert.Equal("<r><null /></r>", StructuredXml.Render(shape.Build(JsonNode.Parse("""{"value":null,"items":[]}"""), token), token));
+        var strict = StructuredXmlShape.Read("""{"root":{"name":"r","children":[{"name":"x","path":"/x"}]}}""");
+        Assert.Contains("missing", Assert.Throws<ArgumentException>(() => strict.Build(new JsonObject(), token)).Message);
+        Assert.Contains("null", Assert.Throws<ArgumentException>(() => strict.Build(JsonNode.Parse("""{"x":null}"""), token)).Message);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"version\":2,\"root\":{\"name\":\"r\"}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"repeat\":true}}")]
+    [InlineData("{\"root\":{\"name\":\"bad:name\"}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"text\":{},\"children\":[{\"name\":\"x\"}]}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"children\":[{\"name\":\"x\",\"path\":\"/bad~2\"}]}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"attributes\":[{\"name\":\"a\"},{\"name\":\"a\"}]}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"attributes\":[{\"name\":\"xmlns\"}]}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"unexpected\":true}}")]
+    [InlineData("{\"root\":{\"name\":\"r\",\"children\":null}}")]
+    public void RejectsInvalidAndUnsupportedShapes(string shape)
+        => Assert.Throws<ArgumentException>(() => StructuredXmlShape.Read(shape));
+
+    [Fact]
+    public void RejectsIncompatibleValuesAndHonorsLimitsAndCancellation()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repeated = StructuredXmlShape.Read("""{"root":{"name":"r","children":[{"name":"item","path":"/items","repeat":true}]}}""");
+        Assert.Throws<ArgumentException>(() => repeated.Build(JsonNode.Parse("""{"items":{}}"""), token));
+        var scalar = StructuredXmlShape.Read("""{"root":{"name":"r","text":{"path":"/value"}}}""");
+        Assert.Throws<ArgumentException>(() => scalar.Build(JsonNode.Parse("""{"value":{}}"""), token));
+        var tooMany = new JsonArray(Enumerable.Range(0, StructuredXml.MaxNodes).Select(_ => (JsonNode?)JsonValue.Create(1)).ToArray());
+        Assert.Throws<ArgumentException>(() => repeated.Build(new JsonObject { ["items"] = tooMany }, token));
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cancelled.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => repeated.Build(new JsonObject(), cancelled.Token));
+    }
+
+    [Fact]
+    public async Task RendererUsesExistingPayloadContractAndRejectsAmbiguousRecords()
+    {
+        var builder = new ModuleRegistryBuilder();
+        new BuiltInModuleInstaller().Install(builder);
+        Assert.Contains(builder.Registrations, registration => registration.ImplementationType == typeof(StructuredXmlShapeRenderModule) && registration.Kind == ModuleKind.Render);
+        var renderer = new StructuredXmlShapeRenderModule();
+        Assert.Null(renderer.Descriptor.Recommendation);
+        var step = new ModuleStepDefinition { Settings = new() { ["shapeJson"] = InvoiceShape } };
+        var payload = new IntegrationPayload("invoice.json", BinaryData.FromString("""[{"id":"a","lines":[]}]"""), "application/json", new Dictionary<string, string> { ["sourceId"] = "source" });
+        var token = TestContext.Current.CancellationToken;
+        var output = Assert.Single((await renderer.RenderAsync(ParsedDataMappingTests.Context, new([payload]), step, token)).Payloads);
+        Assert.Equal("invoice.xml", output.Name);
+        Assert.Equal("application/xml", output.ContentType);
+        Assert.Equal("source", output.Metadata["sourceId"]);
+        Assert.Equal("structured-xml-shape-render", output.Metadata["renderedBy"]);
+        Assert.Equal("a", XDocument.Load(output.Content.ToStream()).Root!.Attribute("id")!.Value);
+        foreach (var invalid in new[] { "[]", "[{},{}]" })
+            await Assert.ThrowsAsync<ArgumentException>(() => renderer.RenderAsync(ParsedDataMappingTests.Context, new([payload with { Content = BinaryData.FromString(invalid) }]), step, token));
+    }
+}

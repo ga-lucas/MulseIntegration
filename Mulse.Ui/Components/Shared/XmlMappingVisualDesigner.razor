@@ -1150,7 +1150,7 @@
         _error = null;
     }
 
-    private bool TryResolveManualValueTarget(string targetPath, object inputKey, out XmlSchemaSelectionViewModel target)
+    private bool TryResolveManualValueTarget(string targetPath, object inputKey, out XmlSchemaSelectionViewModel target, bool allowRepeatTarget = false)
     {
         target = null!;
         if (!CanSelectManualValueTarget())
@@ -1165,9 +1165,9 @@
         if (Map.Repeats.Any(repeat =>
         {
             var repeatKey = XmlMappingGraph.Key(repeat.TargetPath, Map.Namespaces);
-            return repeatKey == targetKey || repeatKey.StartsWith(targetKey + "/", StringComparison.Ordinal);
+            return (!allowRepeatTarget && repeatKey == targetKey) || repeatKey.StartsWith(targetKey + "/", StringComparison.Ordinal);
         }))
-        { _error = "A scalar output cannot overlap a configured repeating record. Name a field inside the record."; return false; }
+        { _error = "This output overlaps a configured repeating record. Name a field inside the record or choose its exact path as an empty container."; return false; }
         var hints = TargetTree ?? _savedTarget ?? _inferredTarget;
         var nodes = XmlMappingGraph.Nodes(Map, hints, false, _inferredTarget is not null && ReferenceEquals(hints, _inferredTarget));
         var repeatKeys = Map.Repeats.Select(repeat => XmlMappingGraph.Key(candidate.Root.Path + "/" + repeat.TargetPath, Map.Namespaces))
@@ -1213,10 +1213,12 @@
     }
     private async Task AddNamedContainerAsync()
     {
-        if (!TryNamedXmlOutputPath(out var path) || !TryResolveManualValueTarget(path, _namedOutputKey, out var target)) return;
+        if (!TryNamedXmlOutputPath(out var path) || !TryResolveManualValueTarget(path, _namedOutputKey, out var target, allowRepeatTarget: true)) return;
         if (path.Split('/').Last().StartsWith('@')) { _error = "An empty container must be an element, not an attribute."; return; }
-        if (target.Root.Fields.Contains(target.Field) && (target.Field.Scalar || target.Field.SelfRepeating || target.Field.GroupRepeating || target.Field.UnsupportedReason is not null))
-        { _error = "The target sample shows a scalar, repeating or unsupported field at this name. Choose a non-repeating element instead; the name is preserved."; return; }
+        var key = XmlMappingGraph.Key(path, Map.Namespaces);
+        var configuredRepeat = Map.Repeats.Any(repeat => XmlMappingGraph.Key(repeat.TargetPath, Map.Namespaces) == key);
+        if (target.Root.Fields.Contains(target.Field) && (target.Field.Scalar || target.Field.SelfRepeating && !configuredRepeat || target.Field.GroupRepeating || target.Field.UnsupportedReason is not null))
+        { _error = "The target sample shows a scalar, unconfigured repeating or unsupported field at this name. Choose a supported element instead; the name is preserved."; return; }
         _namedConstantMap = Map;
         _namedConstantMapRevision = MapRevision;
         _namedConstantInputRevision = Inputs.Revision;

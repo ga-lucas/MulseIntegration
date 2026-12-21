@@ -8,6 +8,7 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddFetch<SftpFetchModule>();
         builder.AddFetch<FlowLinkFetchModule>();
         builder.AddParse<JsonParseModule>();
+        builder.AddParse<StructuredXmlParseModule>();
         builder.AddOrchestrationAugment<JsonEnvelopeAugmentTransformModule>();
         builder.AddOrchestrationAugment<DecisionAugmentModule>();
         builder.AddOrchestrationAugment<NativeControlFlowAugmentModule>();
@@ -22,6 +23,8 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddOrchestrationAugment<MapDispatchAugmentModule>();
         builder.AddRender<JsonRenderModule>();
         builder.AddRender<XmlRenderModule>();
+        builder.AddRender<StructuredXmlRenderModule>();
+        builder.AddRender<StructuredXmlShapeRenderModule>();
         builder.AddRender<RenderDispatchModule>();
         builder.AddRender<RenderPipelineModule>();
         builder.AddRender<XmlPartsRenderModule>();
