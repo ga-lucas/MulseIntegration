@@ -1,0 +1,3 @@
+# These component unit tests intentionally assign parameters without a renderer.
+[{XmlMappingVisualDesignerTests,ParsedDataMappingUiTests,MappingPluginUiTests,XmlMappingUiTests,XmlMappingHistoryTests,MappingPrimingUiTests,TreeMappingCanvasTests,XmlCustomFunctionUiTests}.cs]
+dotnet_diagnostic.BL0005.severity = none

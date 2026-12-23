@@ -128,7 +128,7 @@ public sealed class UnifiedEmbeddedMappingUiTests
             Assert.Equal("missing-renderer", sequence.Children[1].Module);
             Assert.Equal("preserve", sequence.Children[1].Settings["opaque"]);
             Assert.Equal("unavailable", sequence.Children[1].Id);
-            Assert.NotNull(savedDocument.RootElement.GetProperty("nodes"));
+            Assert.Equal(JsonValueKind.Array, savedDocument.RootElement.GetProperty("nodes").ValueKind);
 
             parameters["Value"] = saved;
             var reopened = await renderer.RenderComponentAsync<NativeFlowEditor>(ParameterView.FromDictionary(parameters));

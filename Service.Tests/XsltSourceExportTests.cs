@@ -138,6 +138,7 @@ public sealed class XsltSourceExportTests
             return component;
         }
     }
+#pragma warning disable BL0016 // This test double does not invoke JavaScript.
     private sealed class Browser : IJSRuntime, IJSObjectReference
     {
         public TaskCompletionSource<bool>? Pause { get; init; }
@@ -168,4 +169,5 @@ public sealed class XsltSourceExportTests
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+#pragma warning restore BL0016
 }

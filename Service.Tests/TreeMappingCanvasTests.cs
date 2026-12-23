@@ -676,12 +676,14 @@ public sealed class TreeMappingCanvasTests
             return component;
         }
     }
+#pragma warning disable BL0016 // This test double does not invoke JavaScript.
     private sealed class NoJs : Microsoft.JSInterop.IJSRuntime
     {
         public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args)
             => identifier == "Blazor._internal.InputFile.init" ? ValueTask.FromResult(default(T)!) : throw new NotSupportedException(identifier);
         public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args) => InvokeAsync<T>(identifier, args);
     }
+#pragma warning restore BL0016
 
 #pragma warning disable BL0006
     private sealed class CanvasRenderer(IServiceProvider services) : Renderer(services, services.GetRequiredService<ILoggerFactory>())

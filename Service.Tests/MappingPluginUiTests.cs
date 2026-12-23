@@ -264,6 +264,7 @@ public sealed class MappingPluginUiTests
             return await respond(request, linked.Token);
         }
     }
+#pragma warning disable BL0016 // These test doubles do not invoke JavaScript.
     private sealed class DownloadJs : IJSRuntime
     {
         public List<object?[]> Downloads { get; } = [];
@@ -282,4 +283,5 @@ public sealed class MappingPluginUiTests
             }
         }
     }
+#pragma warning restore BL0016
 }

@@ -3594,6 +3594,7 @@ public sealed class XsltVisualProposalUiTests
             return component;
         }
     }
+#pragma warning disable BL0016 // These test doubles do not invoke JavaScript.
     private sealed class ExportBrowser : Microsoft.JSInterop.IJSRuntime, Microsoft.JSInterop.IJSObjectReference
     {
         public string? Content { get; private set; }
@@ -3630,6 +3631,7 @@ public sealed class XsltVisualProposalUiTests
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
+#pragma warning restore BL0016
     private sealed class ProposalHandler : HttpMessageHandler
     {
         private readonly Service.Mapping.XsltStructuralProposal _structural = new(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());

@@ -425,9 +425,9 @@ public sealed class MappingPrimingUiTests
         Invoke(preview, "Invalidate");
         var firstPreviewOwner = Assert.IsType<MappingOwnerScope>(Field(preview, "_workspaceScope").GetValue(preview));
         var firstArtifacts = session.GetArtifacts(firstPreviewOwner.Identity);
-        Assert.Equal(MappingArtifactProvenance.SyntheticFixture, Assert.Single(firstArtifacts.Where(item => item.Id == "join-left-input")).Provenance);
-        Assert.Equal(MappingArtifactEnd.Source, Assert.Single(firstArtifacts.Where(item => item.Id == "join-left-input")).End);
-        Assert.Equal(MappingArtifactKind.ExpectedOutput, Assert.Single(firstArtifacts.Where(item => item.Id == "join-expected-output")).Kind);
+        Assert.Equal(MappingArtifactProvenance.SyntheticFixture, Assert.Single(firstArtifacts, item => item.Id == "join-left-input").Provenance);
+        Assert.Equal(MappingArtifactEnd.Source, Assert.Single(firstArtifacts, item => item.Id == "join-left-input").End);
+        Assert.Equal(MappingArtifactKind.ExpectedOutput, Assert.Single(firstArtifacts, item => item.Id == "join-expected-output").Kind);
 
         Property(preview, "ParentOwnerScope").SetValue(preview, secondOwner);
         Property(preview, "Settings").SetValue(preview, secondSettings);

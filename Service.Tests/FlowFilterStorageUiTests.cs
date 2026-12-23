@@ -201,6 +201,7 @@ public sealed class FlowFilterStorageUiTests
     }
 #pragma warning restore BL0006
 
+#pragma warning disable BL0016 // This test double does not invoke JavaScript.
     private sealed class BrowserStorage : IJSRuntime
     {
         public string? Value { get; set; }
@@ -227,4 +228,5 @@ public sealed class FlowFilterStorageUiTests
             return default!;
         }
     }
+#pragma warning restore BL0016
 }

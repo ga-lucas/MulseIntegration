@@ -451,11 +451,13 @@ public sealed class ModulePackageLifecycleTests : IDisposable
         var path = Path.Combine(AppContext.BaseDirectory, "plugin-fixtures", "Mulse.SamplePlugin", framework, "Mulse.SamplePlugin.deps.json");
         using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
         var libraries = document.RootElement.GetProperty("libraries").EnumerateObject().Select(property => property.Name).ToArray();
-        foreach (var package in new[] { "Microsoft.Extensions.Http", "System.Memory.Data", "System.Text.Json" })
-        {
-            var entry = Assert.Single(libraries, name => name.StartsWith(package + "/", StringComparison.OrdinalIgnoreCase));
-            Assert.True(Version.Parse(entry[(entry.IndexOf('/') + 1)..]).Major < 11, $"{framework} has an unsupported dependency: {entry}");
-        }
+        foreach (var package in new[] { "Microsoft.Extensions.Http", "Microsoft.Extensions.DependencyInjection", "System.Memory.Data" })
+            Assert.Single(libraries, name => name.StartsWith(package + "/", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var entry in libraries.Where(name => name.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase)
+                     || name.StartsWith("Microsoft.Bcl.", StringComparison.OrdinalIgnoreCase)
+                     || name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)))
+            Assert.True(Version.Parse(entry[(entry.IndexOf('/') + 1)..]).Major <= 8, $"{framework} has an unsupported dependency: {entry}");
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

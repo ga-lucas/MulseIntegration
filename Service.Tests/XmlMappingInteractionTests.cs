@@ -849,6 +849,7 @@ public sealed class XmlMappingInteractionTests
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(tree) };
         }
     }
+#pragma warning disable BL0016 // This test double does not invoke JavaScript.
     private sealed class NoJs : IJSRuntime
     {
         public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args)
@@ -856,5 +857,6 @@ public sealed class XmlMappingInteractionTests
         public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
             => InvokeAsync<T>(identifier, args);
     }
+#pragma warning restore BL0016
 }
 #pragma warning restore BL0006
