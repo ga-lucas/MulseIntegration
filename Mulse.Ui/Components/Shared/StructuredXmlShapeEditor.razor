@@ -1,0 +1,495 @@
+@using System.Text.Json
+@using System.Text.Json.Nodes
+@using Mulse.Ui.Models
+@using Mulse.Ui.Services
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<section aria-label="Structured XML output editor">
+    <h3>Build XML output</h3>
+    <p class="field-hint">Add outputs, connect their values, then apply and save the flow.</p>
+    <div class="map-tabs" role="group" aria-label="XML shape mapping views">
+        @foreach (var view in Enum.GetValues<ShapeView>())
+        {
+            <button type="button" aria-pressed="@(_view == view ? "true" : "false")" @onclick="() => SetView(view)">@view</button>
+        }
+    </div>
+    @if (_error is not null) { <p role="alert" class="status-banner error">@_error</p> }
+    @if (_notice is not null) { <p role="status">@_notice</p> }
+    @if (_stale) { <p role="alert">The mapping owner or saved shape changed while this draft was open. Your draft is retained, but cannot be applied until you discard it and reload the current source.</p> }
+    @if (_dirty || (_stale && (_rootName.Length > 0 || _newName.Length > 0)))
+    {
+        <p role="status">@(_dirty ? "Unapplied output shape changes." : "Unapplied output name.")</p>
+        <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => _confirmDiscard = true">Discard draft</button>
+        @if (_confirmDiscard)
+        {
+            <div role="alert"><p>Discard all unapplied shape changes and reload the saved source?</p>
+                <button type="button" @onclick="Reload">Confirm discard</button>
+                <button type="button" @onclick="() => _confirmDiscard = false">Keep draft</button>
+            </div>
+        }
+    }
+    <div hidden="@(_view != ShapeView.Protocol)" aria-label="XML shape protocol view">
+        <p class="field-hint">Optional, temporary JSON example. Supply one record per payload. Repeated items use the first non-null example; choices are hints, not a schema. Discovery does not create connections or save the map.</p>
+        <label>Sample input <textarea class="sample-textarea" aria-label="XML shape sample JSON" maxlength="1000000" value="@_sample" @oninput="SampleChanged" disabled="@_busy"></textarea></label>
+        <button type="button" class="secondary-button" disabled="@(_busy || _stale)" @onclick="DiscoverSample">Discover source choices</button>
+        @if (_hintsAvailable) { <p role="status">Source choices are available for the selected element.</p> }
+        <p class="field-hint">This opt-in renderer accepts JSON values. XML input adapters, XSD validation, mixed content and general XSLT conversion are not provided here. Create constants and transforms in a preceding parsed-data map.</p>
+    </div>
+    <div hidden="@(_view != ShapeView.Design)" aria-label="XML shape design view">
+    @if (_draft is null && string.IsNullOrWhiteSpace(_baseValue))
+    {
+        <label>Root element name <input class="mapping-input" aria-label="XML shape root name" maxlength="4096" value="@_rootName" @oninput="RootNameChanged" /></label>
+        <button type="button" class="secondary-button" disabled="@(_busy || _stale)" @onclick="Start">Start output shape</button>
+    }
+    else if (_draft is not null)
+    {
+        var entries = StructuredXmlShapeDraft.Entries(_draft);
+        var selected = entries.FirstOrDefault(entry => entry.Key == _selectedKey) ?? entries[0];
+        var element = selected.Element;
+        var parentHints = _hintsAvailable ? StructuredXmlShapeDraft.Suggestions(_sampleNode, selected, true) : [];
+        var valueHints = _hintsAvailable ? StructuredXmlShapeDraft.Suggestions(_sampleNode, selected, false) : [];
+        var targets = StructuredXmlShapeDraft.Targets(element);
+        var ambiguous = targets.GroupBy(target => target.Path, StringComparer.Ordinal).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var uniqueTargets = targets.Where(target => !ambiguous.Contains(target.Path)).ToArray();
+        var connections = uniqueTargets.Select(StructuredXmlShapeDraft.Connection).OfType<TreeMappingConnection>().ToArray();
+        var scopeSample = StructuredXmlShapeDraft.ScopeSample(_sampleNode, selected);
+        <fieldset disabled="@(_busy || _stale)">
+            <label>Output element
+                <select class="selector" aria-label="XML shape selected element" value="@selected.Key" disabled="@(_newName.Length > 0)" @onchange="SelectElement">
+                    @foreach (var entry in entries) { <option value="@entry.Key">@entry.Label</option> }
+                </select>
+            </label>
+            @if (_newName.Length > 0) { <p class="field-hint">Add or clear the new output name before selecting another element.</p> }
+            <p class="field-hint">This scope: @selected.Label. Connect its values or child outputs. Open a child output to map inside it.</p>
+            @if (!_hintsAvailable) { <button type="button" class="secondary-button" @onclick="() => SetView(ShapeView.Protocol)">Add a source sample</button> }
+            @if (ambiguous.Count > 0) { <p role="alert">Duplicate output names cannot be connected graphically. Rename them in Output settings; the draft is unchanged.</p> }
+            <div class="action-row" role="group" aria-label="XML shape connection actions">
+                <label>Connect as <select aria-label="XML shape connection kind" @bind="_connectionKind"><option value="Value">Value</option><option value="Object">Object scope</option><option value="Repeat">Repeat over an array</option></select></label>
+                <button type="button" class="secondary-button" disabled="@(_canvasInput is null || _canvasOutput is null || _newName.Length > 0)" @onclick="ConnectSelected">Connect selected fields</button>
+                <button type="button" class="secondary-button" disabled="@(!uniqueTargets.Any(target => target.Path == _canvasOutput && target.Kind == "Element") || _newName.Length > 0)" @onclick="OpenCanvasOutput">Open selected output</button>
+                @if (selected.Ancestors.Count > 0) { <button type="button" class="secondary-button" disabled="@(_newName.Length > 0)" @onclick="OpenParent">Back to parent output</button> }
+                <button type="button" class="secondary-button" disabled="@(_undo.Count == 0 || _newName.Length > 0)" @onclick="UndoDraft">Undo shape edit</button>
+                <button type="button" class="secondary-button" disabled="@(_redo.Count == 0 || _newName.Length > 0)" @onclick="RedoDraft">Redo shape edit</button>
+            </div>
+            <TreeMappingSurface InputPaths="valueHints" OutputPaths="@(uniqueTargets.Select(target => target.Path).ToArray())" Connections="connections"
+                InputDetails="@(valueHints.ToDictionary(path => path, path => new TreeMappingNodeDetails(StructuredXmlShapeDraft.SampleKind(scopeSample, path), "Type observed in the sample only; runtime values are checked separately."), StringComparer.Ordinal))"
+                OutputDetails="@(uniqueTargets.ToDictionary(target => target.Path, target => new TreeMappingNodeDetails(target.Value is not null ? target.Kind : target.Element.Repeat ? "Repeat" : target.Element.Text is not null ? "Text" : target.Element.Children.Count > 0 ? "Object" : "Empty", "Output in the selected XML scope; nested outputs have their own source context."), StringComparer.Ordinal))"
+                SelectedInput="@_canvasInput" SelectedOutput="@_canvasOutput" Disabled="@(_busy || _stale || _newName.Length > 0)"
+                InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" ConnectionSelected="SelectCanvasConnection"
+                PathsDropped="ConnectCanvasPaths" DropRejected="RejectCanvasDrop" DragScope="@element" DragRevision="_revision" DragSourceIdentity="@_sampleNode" DragTargetIdentity="@_draft" />
+            <details open="@_showSettings">
+            <summary @onclick="() => _showSettings = !_showSettings" @onclick:preventDefault>Output settings</summary>
+            <label>Element name <input class="mapping-input" aria-label="XML shape element name" maxlength="4096" @bind="element.Name" @bind:event="oninput" @bind:after="MarkDirty" /></label>
+            <p class="field-hint">For a namespace, use an expanded name such as {urn:example}Order. Prefixes are generated automatically.</p>
+            <StructuredShapePathPicker Label="Element source" Value="@element.Path" ValueChanged="value => SetElementPath(element, value)" Suggestions="parentHints" />
+            @if (selected.Ancestors.Count > 0)
+            {
+                <label><input type="checkbox" aria-label="Repeat XML element" @bind="element.Repeat" @bind:after="MarkDirty" /> Repeat for each item in the selected array</label>
+            }
+            <label>If element source is missing <select aria-label="XML element missing policy" @bind="element.Missing" @bind:after="MarkDirty"><option>Error</option>@if (selected.Ancestors.Count > 0) { <option>Omit</option> }<option>Empty</option></select></label>
+            <label>If element source is null <select aria-label="XML element null policy" @bind="element.Null" @bind:after="MarkDirty"><option>Error</option>@if (selected.Ancestors.Count > 0) { <option>Omit</option> }<option>Empty</option></select></label>
+            @if (element.Text is not null)
+            {
+                <h4>Text value</h4>
+                <StructuredShapePathPicker Label="Element text source" Value="@element.Text.Path" ValueChanged="value => SetValuePath(element.Text, value)" Suggestions="valueHints" />
+                <label>If text is missing <select aria-label="XML text missing policy" @bind="element.Text.Missing" @bind:after="MarkDirty"><option>Error</option><option>Omit</option><option>Empty</option></select></label>
+                <label>If text is null <select aria-label="XML text null policy" @bind="element.Text.Null" @bind:after="MarkDirty"><option>Error</option><option>Omit</option><option>Empty</option></select></label>
+                <button type="button" class="secondary-button" @onclick="() => _confirmRemoveText = true">Remove text value</button>
+                @if (_confirmRemoveText)
+                {
+                    <p role="alert">Remove the text binding from @element.Name? The element remains.</p>
+                    <button type="button" @onclick="() => RemoveText(element)">Confirm text removal</button>
+                    <button type="button" @onclick="() => _confirmRemoveText = false">Cancel text removal</button>
+                }
+            }
+            else if (element.Children.Count == 0)
+            {
+                <button type="button" class="secondary-button" @onclick="() => AddText(element)">Connect a text value</button>
+            }
+            @if (element.Attributes.Count > 0)
+            {
+                <h4>Attributes</h4>
+                @foreach (var attr in element.Attributes)
+                {
+                    <fieldset @key="attr"><legend>Attribute @attr.Name</legend>
+                        <label>Attribute name <input class="mapping-input" aria-label="XML attribute name" maxlength="4096" @bind="attr.Name" @bind:event="oninput" @bind:after="MarkDirty" /></label>
+                        <StructuredShapePathPicker Label="@($"Source for attribute {attr.Name}")" Value="@attr.Path" ValueChanged="value => SetValuePath(attr, value)" Suggestions="valueHints" />
+                        <label>If missing <select aria-label="@($"Missing policy for attribute {attr.Name}")" @bind="attr.Missing" @bind:after="MarkDirty"><option>Error</option><option>Omit</option><option>Empty</option></select></label>
+                        <label>If null <select aria-label="@($"Null policy for attribute {attr.Name}")" @bind="attr.Null" @bind:after="MarkDirty"><option>Error</option><option>Omit</option><option>Empty</option></select></label>
+                        <button type="button" class="secondary-button" @onclick="() => _removeAttribute = attr">Remove attribute</button>
+                        @if (ReferenceEquals(_removeAttribute, attr))
+                        {
+                            <p role="alert">Remove attribute @attr.Name from the draft?</p>
+                            <button type="button" @onclick="() => RemoveAttribute(element, attr)">Confirm attribute removal</button>
+                            <button type="button" @onclick="() => _removeAttribute = null">Cancel attribute removal</button>
+                        }
+                    </fieldset>
+                }
+            }
+            </details>
+            <details open><summary>Add output under @element.Name</summary>
+                <label>Output name <input class="mapping-input" aria-label="New XML shape output name" maxlength="4096" value="@_newName" @oninput="NewNameChanged" /></label>
+                <label>Output type <select aria-label="New XML shape output type" @bind="_newKind"><option value="Empty">Empty element</option><option value="Text">Text element</option><option value="Object">Nested object</option><option value="Repeat">Repeating element</option><option value="Attribute">Attribute</option></select></label>
+                <button type="button" class="secondary-button" @onclick="() => Add(element)">Add output</button>
+                @if (element.Text is not null) { <p class="field-hint">Elements with text cannot also have child elements; attributes remain available.</p> }
+            </details>
+            @if (selected.Ancestors.Count > 0)
+            {
+                <button type="button" class="secondary-button" @onclick="() => _confirmRemove = true">Remove selected element</button>
+                @if (_confirmRemove)
+                {
+                    <p role="alert">Remove @element.Name and all its children and attributes from the draft?</p>
+                    <button type="button" @onclick="() => RemoveElement(selected)">Confirm element removal</button>
+                    <button type="button" @onclick="() => _confirmRemove = false">Cancel element removal</button>
+                }
+            }
+        </fieldset>
+        <div class="action-row">
+            <button type="button" class="secondary-button" disabled="@(_busy || _stale || !_dirty)" @onclick="ApplyAsync">Validate and apply shape</button>
+        </div>
+    }
+    </div>
+    <div hidden="@(_view != ShapeView.Source)" aria-label="XML shape source view">
+        <p class="field-label">Format: JSON (XML output shape)</p>
+        <p class="field-hint">Source is authoritative. Unknown or invalid shapes remain unchanged and can be repaired here; discard any unapplied guided draft first.</p>
+        <fieldset disabled="@(_dirty || _busy || _rootName.Length > 0 || _newName.Length > 0)">
+            <ReferenceInput SettingKey="shapeJson" Label="XML shape JSON" InputKind="TextArea" Value="@Value" ValueChanged="ValueChanged" References="References" />
+        </fieldset>
+        <MappingSourceDownload Source="@Value" Owner="@Owner" FileName="xml-output-shape.json" Disabled="@(_dirty || _busy || _rootName.Length > 0 || _newName.Length > 0)" />
+    </div>
+    <div hidden="@(_view != ShapeView.Test)" aria-label="XML shape test view">
+        <p class="field-hint">Preview the current shape draft with the Protocol sample. No fetch, plugin, stored value or delivery runs. Applying the shape and saving the flow are separate actions.</p>
+        <button type="button" class="secondary-button" @onclick="() => SetView(ShapeView.Protocol)">Edit sample input</button>
+        <button type="button" class="secondary-button" disabled="@(_draft is null || _busy || _stale || string.IsNullOrWhiteSpace(_sample))" @onclick="PreviewAsync">Preview XML output</button>
+        @if (_preview is not null) { <label>Sample XML output <textarea class="sample-textarea" aria-label="XML shape preview output" readonly>@_preview</textarea></label> }
+    </div>
+</section>
+
+@code {
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public object? Owner { get; set; }
+    [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs? _subscribedInputs;
+    private object _draftKey = new(), _rootKey = new(), _nameKey = new();
+    private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
+    private MappingWorkspaceSession? _scopeWorkspace;
+    private MappingOwnerScope? _workspaceScope;
+    private MappingOwnerIdentity? _parentIdentity;
+    private string? _workspaceSnapshot;
+    private string WorkspaceSnapshot => Owner is IReadOnlyDictionary<string, string> settings ? JsonSerializer.Serialize(settings) : Value;
+    private enum ShapeView { Protocol, Design, Source, Test }
+    private ShapeView _view = ShapeView.Design;
+    private bool _showSettings;
+    private string? _canvasInput, _canvasOutput;
+    private string _connectionKind = "Value", _draftSnapshot = "", _initialDraft = "";
+    private readonly List<string> _undo = [], _redo = [];
+    private StructuredXmlShapeViewModel? _draft;
+    private JsonNode? _sampleNode;
+    private object? _owner;
+    private string _baseValue = "", _selectedKey = "0", _sample = "", _rootName = "", _newName = "", _newKind = "Text";
+    private string? _error, _notice, _preview;
+    private bool _initialized, _dirty, _stale, _busy, _publishing, _hintsAvailable, _confirmDiscard, _confirmRemove, _confirmRemoveText, _disposed;
+    private bool _wasActive = true;
+    private int _revision;
+    private StructuredXmlAttributeViewModel? _removeAttribute;
+
+    protected override void OnParametersSet()
+    {
+        var active = MappingEditorActive ?? true;
+        if (_initialized && _wasActive != active) { _revision++; _preview = null; }
+        _wasActive = active;
+        var inputsChanged = !ReferenceEquals(_subscribedInputs, Inputs);
+        if (inputsChanged)
+        {
+            if (_subscribedInputs is not null) _subscribedInputs.Changed -= PendingChanged;
+            _subscribedInputs = Inputs; _subscribedInputs.Changed += PendingChanged;
+        }
+        var ownerChanged = !_initialized || inputsChanged || !ReferenceEquals(_owner, Owner) || !ReferenceEquals(_scopeWorkspace, Workspace)
+            || Workspace is not null && _parentIdentity != (ParentOwnerScope ?? Workspace.Root).Identity;
+        if (ownerChanged)
+        {
+            _initialized = true; _owner = Owner; _sample = ""; _sampleNode = null; _hintsAvailable = false;
+            _rootName = _newName = ""; _draftKey = new(); _rootKey = new(); _nameKey = new();
+            RefreshScope(); Load();
+        }
+        else if (!_publishing && (_baseValue != Value || !ScopeCurrent()))
+        {
+            if (_dirty || _rootName.Length > 0 || _newName.Length > 0) { _stale = true; _preview = null; }
+            else { RefreshScope(); Load(); }
+        }
+    }
+
+    private bool ScopeCurrent() => Workspace is null ? _scopeWorkspace is null && _workspaceSnapshot == WorkspaceSnapshot
+        : ReferenceEquals(_scopeWorkspace, Workspace) && _workspaceScope is not null
+          && _workspaceScope.Identity.DraftId == Workspace.DraftId && _parentIdentity == (ParentOwnerScope ?? Workspace.Root).Identity
+          && Workspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision && _workspaceSnapshot == WorkspaceSnapshot;
+
+    private void RefreshScope()
+    {
+        _scopeWorkspace = Workspace;
+        _workspaceSnapshot = WorkspaceSnapshot;
+        if (Workspace is null) { _workspaceScope = null; _parentIdentity = null; return; }
+        var parent = ParentOwnerScope ?? Workspace.Root;
+        _workspaceScope = Workspace.GetOwner(parent, Owner ?? this, "structured-xml-shape", _workspaceSnapshot);
+        _parentIdentity = parent.Identity;
+        Workspace.SetCapabilities(_workspaceScope.Identity, [new("EditShape", MappingCapabilityStatus.Editable, "")]);
+    }
+
+    private void PendingChanged()
+    {
+        if (_disposed) return;
+        var changed = false;
+        if (_dirty && Inputs.Get(_draftKey) is null)
+        {
+            _dirty = false;
+            if (_newName.Length > 0 && Inputs.Get(_nameKey) is not null) { _newName = ""; _nameKey = new(); }
+            RefreshScope(); Load(); changed = true;
+        }
+        if (_rootName.Length > 0 && Inputs.Get(_rootKey) is null) { _rootName = ""; changed = true; }
+        if (_newName.Length > 0 && Inputs.Get(_nameKey) is null) { _newName = ""; changed = true; }
+        if (changed) _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void Load()
+    {
+        _baseValue = Value; _draft = null; _dirty = _stale = _confirmDiscard = _confirmRemove = _confirmRemoveText = false;
+        _selectedKey = "0"; _error = _notice = _preview = null; _removeAttribute = null; _revision++;
+        _canvasInput = _canvasOutput = null; _connectionKind = "Value"; _undo.Clear(); _redo.Clear();
+        _draftSnapshot = _initialDraft = "";
+        if (string.IsNullOrWhiteSpace(Value)) return;
+        try { _draft = StructuredXmlShapeDraft.Read(Value); _draftSnapshot = _initialDraft = StructuredXmlShapeDraft.Write(_draft); }
+        catch (JsonException ex) { _error = "Guided editing is unavailable: " + ex.Message + " The original source is preserved."; }
+    }
+
+    private void Reload()
+    {
+        _dirty = false; _rootName = _newName = "";
+        Inputs.Remove(_draftKey); Inputs.Remove(_rootKey); Inputs.Remove(_nameKey);
+        RefreshScope(); Load();
+    }
+    private void Start()
+    {
+        if (_stale || _busy || !string.IsNullOrWhiteSpace(_baseValue) || !ScopeCurrent()) return;
+        if (string.IsNullOrWhiteSpace(_rootName)) { _error = "Enter a root element name."; return; }
+        _draft = new() { Root = new() { Name = _rootName.Trim() } }; ResetCanvasSelection("0"); _rootName = "";
+        MarkDirty(); Inputs.Remove(_rootKey);
+    }
+    private void MarkDirty()
+    {
+        var snapshot = _draft is null ? "" : StructuredXmlShapeDraft.Write(_draft);
+        if (snapshot == _draftSnapshot) return;
+        if (_draftSnapshot.Length > 0) PushHistory(_undo, _draftSnapshot);
+        _redo.Clear(); _draftSnapshot = snapshot;
+        UpdateDraftInput();
+        if (!ScopeCurrent() || !(MappingEditorActive ?? true)) _stale = true;
+    }
+    private void UpdateDraftInput()
+    {
+        _dirty = _draftSnapshot != _initialDraft; _confirmDiscard = false; _error = _notice = _preview = null; _revision++;
+        if (_dirty) Inputs.Set(_draftKey, "Structured XML output shape draft", _draftSnapshot); else Inputs.Remove(_draftKey);
+    }
+    private static void PushHistory(List<string> history, string snapshot)
+    { if (history.Count == 32) history.RemoveAt(0); history.Add(snapshot); }
+    private void UndoDraft() => RestoreHistory(_undo, _redo);
+    private void RedoDraft() => RestoreHistory(_redo, _undo);
+    private void RestoreHistory(List<string> from, List<string> to)
+    {
+        if (_busy || _stale || !ScopeCurrent() || !(MappingEditorActive ?? true) || from.Count == 0 || _newName.Length > 0) return;
+        var snapshot = from[^1];
+        var draft = snapshot.Length == 0 ? null : StructuredXmlShapeDraft.Read(snapshot);
+        from.RemoveAt(from.Count - 1); PushHistory(to, _draftSnapshot);
+        _draft = draft; _draftSnapshot = snapshot; ResetCanvasSelection("0"); UpdateDraftInput();
+    }
+    private void SetView(ShapeView view)
+    { if (_view == view) return; _view = view; _revision++; _canvasInput = _canvasOutput = null; }
+    private void ResetCanvasSelection(string key)
+    { _selectedKey = key; _canvasInput = _canvasOutput = null; _connectionKind = "Value"; _confirmRemove = _confirmRemoveText = false; _removeAttribute = null; _revision++; }
+    private void RootNameChanged(ChangeEventArgs args) => UpdateName(ref _rootName, _rootKey, "New XML root name", args.Value?.ToString() ?? "");
+    private void NewNameChanged(ChangeEventArgs args) => UpdateName(ref _newName, _nameKey, "New XML output name", args.Value?.ToString() ?? "");
+    private void UpdateName(ref string field, object key, string description, string value)
+    {
+        field = value; _revision++; _preview = null;
+        if (value.Length == 0) Inputs.Remove(key); else Inputs.Set(key, description, value);
+    }
+    private void SampleChanged(ChangeEventArgs args) { _sample = args.Value?.ToString() ?? ""; _sampleNode = null; _hintsAvailable = false; _canvasInput = _canvasOutput = null; _preview = null; _revision++; }
+    private void DiscoverSample()
+    {
+        _canvasInput = _canvasOutput = null; _revision++;
+        try { _sampleNode = StructuredXmlShapeDraft.ReadSample(_sample); _hintsAvailable = true; _error = null; }
+        catch (JsonException ex) { _sampleNode = null; _hintsAvailable = false; _error = "Cannot discover source choices: " + ex.Message; }
+    }
+    private void SelectElement(ChangeEventArgs args) => ResetCanvasSelection(args.Value?.ToString() ?? "0");
+    private StructuredXmlShapeDraft.Entry? SelectedEntry => _draft is null ? null : StructuredXmlShapeDraft.Entries(_draft).FirstOrDefault(entry => entry.Key == _selectedKey);
+    private void SelectCanvasInput(string path) => _canvasInput = path;
+    private void SelectCanvasOutput(string path) => _canvasOutput = path;
+    private void SelectCanvasConnection(int index)
+    {
+        if (SelectedEntry is not { } entry) return;
+        var targets = StructuredXmlShapeDraft.Targets(entry.Element);
+        var connections = targets.Where(target => targets.Count(other => other.Path == target.Path) == 1).Select(StructuredXmlShapeDraft.Connection).OfType<TreeMappingConnection>().ToArray();
+        if (index < 0 || index >= connections.Length) return;
+        _canvasOutput = connections[index].TargetPath; _canvasInput = connections[index].SourcePaths.FirstOrDefault(); _showSettings = true;
+    }
+    private void OpenCanvasOutput()
+    {
+        if (_newName.Length > 0 || SelectedEntry is not { } entry || _draft is null) return;
+        var target = StructuredXmlShapeDraft.Targets(entry.Element).Where(target => target.Path == _canvasOutput && target.Kind == "Element").ToArray();
+        if (target.Length != 1) { _error = "Select one unambiguous child output to open."; return; }
+        ResetCanvasSelection(StructuredXmlShapeDraft.Entries(_draft).Single(item => ReferenceEquals(item.Element, target[0].Element)).Key);
+    }
+    private void OpenParent()
+    {
+        if (_newName.Length > 0 || SelectedEntry is not { Ancestors.Count: > 0 } entry || _draft is null) return;
+        ResetCanvasSelection(StructuredXmlShapeDraft.Entries(_draft).Single(item => ReferenceEquals(item.Element, entry.Ancestors[^1])).Key);
+    }
+    private void RejectCanvasDrop() => _error = "The shape, source choices or output scope changed during the drag. Select the fields again.";
+    private void ConnectSelected()
+    { if (_canvasInput is not null && _canvasOutput is not null) ConnectCanvasPaths((_canvasInput, _canvasOutput)); }
+    private void ConnectCanvasPaths((string Source, string Target) paths)
+    {
+        if (_busy || _stale || !ScopeCurrent() || !(MappingEditorActive ?? true) || _view != ShapeView.Design || _newName.Length > 0 || SelectedEntry is not { } entry)
+        { _error = "Add or discard pending input and reopen the current output scope before connecting."; return; }
+        var targets = StructuredXmlShapeDraft.Targets(entry.Element).Where(target => target.Path == paths.Target).ToArray();
+        if (!_hintsAvailable || !StructuredXmlShapeDraft.Suggestions(_sampleNode, entry, false).Contains(paths.Source, StringComparer.Ordinal) || targets.Length != 1)
+        { _error = "Select a source choice and an unambiguous output in the current scope."; return; }
+        var target = targets[0]; var element = target.Element;
+        var observed = StructuredXmlShapeDraft.SampleKind(StructuredXmlShapeDraft.ScopeSample(_sampleNode, entry), paths.Source);
+        if (_connectionKind == "Value")
+        {
+            if (observed is "Array" or "Object") { _error = "The sample source is not a scalar value. Choose an object scope or repeat instead."; return; }
+            if (target.Value is null && (element.Repeat || element.Path.Length > 0 || element.Children.Count > 0))
+            { _error = "Open this nested output to connect its values; its source scope is preserved."; return; }
+            var value = target.Value ?? element.Text;
+            if (value is not null && value.Path.Length > 0 && value.Path != paths.Source)
+            { _showSettings = true; _error = "This output already has a connection. Change it in Output settings or undo it first."; return; }
+            if (value is null)
+            {
+                if (_draft is null || StructuredXmlShapeDraft.Entries(_draft).Sum(item => 1 + item.Element.Attributes.Count + (item.Element.Text is null ? 0 : 1)) >= 256)
+                { _error = "The shape has reached its element and value limit."; return; }
+                value = element.Text = new();
+            }
+            value.Path = paths.Source;
+        }
+        else if (_connectionKind is "Object" or "Repeat")
+        {
+            if (target.Value is not null || element.Text is not null || element.Path.Length > 0 && (element.Path != paths.Source || element.Repeat != (_connectionKind == "Repeat")))
+            { _error = "Choose an empty or compatible child output for this scope. Existing bindings are preserved."; return; }
+            if (observed != (_connectionKind == "Repeat" ? "Array" : "Object"))
+            { _error = "Choose a sample source of the selected kind. Samples are hints, not runtime validation."; return; }
+            element.Path = paths.Source; element.Repeat = _connectionKind == "Repeat";
+        }
+        else { _error = "Choose a supported connection kind."; return; }
+        _canvasInput = paths.Source; _canvasOutput = paths.Target; _error = _notice = null; MarkDirty();
+    }
+    private void SetElementPath(StructuredXmlElementViewModel element, string value) { element.Path = value; MarkDirty(); }
+    private void SetValuePath(StructuredXmlValueViewModel value, string path) { value.Path = path; MarkDirty(); }
+    private void AddText(StructuredXmlElementViewModel element)
+    {
+        if (_draft is null || element.Text is not null || element.Children.Count != 0) return;
+        if (StructuredXmlShapeDraft.Entries(_draft).Sum(entry => 1 + entry.Element.Attributes.Count + (entry.Element.Text is null ? 0 : 1)) >= 256)
+        { _error = "The shape has reached its element and value limit."; return; }
+        element.Text = new(); MarkDirty();
+    }
+    private void RemoveText(StructuredXmlElementViewModel element) { if (element.Text is not null) { element.Text = null; _confirmRemoveText = false; MarkDirty(); } }
+    private void Add(StructuredXmlElementViewModel parent)
+    {
+        if (_draft is null || _stale || _busy) return;
+        var name = _newName.Trim();
+        if (name.Length == 0) { _error = "Enter an output name."; return; }
+        if (_newKind != "Attribute" && parent.Text is not null) { _error = "Text elements cannot contain child elements."; return; }
+        var entries = StructuredXmlShapeDraft.Entries(_draft);
+        var total = entries.Sum(entry => 1 + entry.Element.Attributes.Count + (entry.Element.Text is null ? 0 : 1));
+        if (total + (_newKind == "Text" ? 2 : 1) > 256 || (_newKind != "Attribute" && entries.First(entry => ReferenceEquals(entry.Element, parent)).Ancestors.Count >= 24))
+        { _error = "The shape has reached its element, value or depth limit."; return; }
+        ResetCanvasSelection(_selectedKey);
+        if (_newKind == "Attribute")
+        {
+            var attribute = new StructuredXmlAttributeViewModel { Name = name };
+            parent.Attributes.Add(attribute);
+            _canvasOutput = StructuredXmlShapeDraft.Targets(parent).Single(target => ReferenceEquals(target.Value, attribute)).Path;
+        }
+        else
+        {
+            var child = new StructuredXmlElementViewModel { Name = name, Repeat = _newKind == "Repeat", Text = _newKind == "Text" ? new() : null };
+            parent.Children.Add(child);
+            _canvasOutput = StructuredXmlShapeDraft.Targets(parent).Single(target => ReferenceEquals(target.Element, child)).Path;
+            _connectionKind = _newKind switch { "Repeat" => "Repeat", "Object" => "Object", _ => "Value" };
+        }
+        _newName = ""; _removeAttribute = null; MarkDirty(); Inputs.Remove(_nameKey);
+    }
+    private void RemoveAttribute(StructuredXmlElementViewModel parent, StructuredXmlAttributeViewModel attribute)
+    { if (parent.Attributes.Remove(attribute)) { _removeAttribute = null; MarkDirty(); } }
+    private void RemoveElement(StructuredXmlShapeDraft.Entry selected)
+    {
+        if (selected.Ancestors.Count == 0) return;
+        selected.Ancestors[^1].Children.Remove(selected.Element);
+        ResetCanvasSelection("0"); MarkDirty();
+    }
+    private Task PreviewAsync() => CheckAsync(true);
+    private Task ApplyAsync() => CheckAsync(false);
+    private async Task CheckAsync(bool preview)
+    {
+        if (_draft is null || _stale || _busy || _baseValue != Value || !ScopeCurrent() || !(MappingEditorActive ?? true)) return;
+        if (!preview && _newName.Length > 0) { _error = "Add or clear the pending output name before applying."; return; }
+        var owner = Owner; var workspace = Workspace; var original = Value; var revision = _revision;
+        var shape = StructuredXmlShapeDraft.Write(_draft);
+        var sample = preview ? _sample : null;
+        _busy = true; _error = _notice = null;
+        try
+        {
+            var ticket = workspace is not null && _workspaceScope is not null ? workspace.BeginOperation(_workspaceScope.Identity, "EditShape", _workspaceSnapshot!) : null;
+            var response = await ApiClient.CheckStructuredXmlShapeAsync(new(shape, sample), _lifetime.Token);
+            if (_disposed || !ReferenceEquals(owner, Owner) || !ReferenceEquals(workspace, Workspace)) return;
+            if (original != Value || revision != _revision || _stale || !(MappingEditorActive ?? true)
+                || !ScopeCurrent() || ticket is not null && Workspace?.IsCurrent(ticket, WorkspaceSnapshot) != true)
+            { _error = "The shape, sample or owner changed during validation; try again."; return; }
+            if (preview) { _preview = response.OutputXml; _notice = "Synthetic preview complete; no flow was run."; }
+            else
+            {
+                _publishing = true;
+                try
+                {
+                    if (ticket is not null && Workspace is not null) await Workspace.PropagateMutationAsync(ticket, () => ValueChanged.InvokeAsync(shape));
+                    else await ValueChanged.InvokeAsync(shape);
+                }
+                finally { _publishing = false; }
+                if (_disposed) return;
+                if (!ReferenceEquals(owner, Owner) || !ReferenceEquals(workspace, Workspace) || revision != _revision || _stale || !(MappingEditorActive ?? true)
+                    || ticket is not null && workspace?.IsCurrent(ticket, ticket.SourceSnapshot) != true)
+                { _error = "The shape owner changed while applying; review the retained draft before continuing."; return; }
+                if (Owner is IReadOnlyDictionary<string, string> settings && settings.GetValueOrDefault("shapeJson", "") != shape)
+                    throw new InvalidOperationException("The shape owner did not accept the update; the draft is retained.");
+                _baseValue = Value = shape; _dirty = false; _preview = null;
+                _draftSnapshot = _initialDraft = shape; _undo.Clear(); _redo.Clear(); _revision++;
+                _workspaceSnapshot = WorkspaceSnapshot;
+                if (Workspace is not null && _workspaceScope is not null)
+                    _workspaceScope = Workspace.RecordMutation(_workspaceScope.Identity, _workspaceSnapshot);
+                Inputs.Remove(_draftKey);
+                _notice = "Shape applied to the flow draft. Save the flow to persist it.";
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or NotSupportedException or JsonException or TaskCanceledException)
+        {
+            if (!_disposed && ReferenceEquals(owner, Owner) && ReferenceEquals(workspace, Workspace))
+                _error = revision != _revision || _stale || !(MappingEditorActive ?? true) || !ScopeCurrent()
+                    ? "The shape, sample or owner changed during validation; try again."
+                    : "Unable to " + (preview ? "preview" : "apply") + " the shape: " + ex.Message;
+        }
+        finally { _busy = false; }
+    }
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_subscribedInputs is not null) _subscribedInputs.Changed -= PendingChanged;
+        _lifetime.Cancel(); _lifetime.Dispose();
+    }
+}

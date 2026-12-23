@@ -93,6 +93,22 @@
                 <button type="button" class="secondary-button" disabled="@(!TargetHints.Except(CurrentOutputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(false, discoveryOwner, discoverySnapshot, discoveryScope, discoveryTargetHints)">Add discovered target paths to this scope</button>
                 <p class="field-hint">Discovery creates transient hints, not validation rules. Adding paths changes the draft; save the flow to persist them.</p>
             </details>
+            <details><summary>Use an installed module's output structure</summary>
+                <button type="button" class="secondary-button" disabled="@_busy" @onclick="RefreshContractModulesAsync">Refresh installed modules</button>
+                <label>Module <select aria-label="Module output contract source" @bind="_contractModule">
+                    <option value="">Choose a module</option>
+                    @foreach (var module in _contractModules) { <option value="@module.Id">@module.DisplayName (@module.Kind)</option> }
+                </select></label>
+                @if (_contractModule.Length > 0)
+                {
+                    var contractOwner = CurrentScopeOwner;
+                    var contractSnapshot = Snapshot();
+                    <ModuleDataContractPanel Module="@_contractModule" Owner="@contractOwner" Snapshot="@WorkspaceSnapshot" Active="@(_view == MapView.Protocol)"
+                        ShapeSelected="shape => UseContractInputHints(shape, contractOwner, contractSnapshot)" />
+                }
+            </details>
+            <MappingPluginScaffoldEditor Sample="@(_samples.Count > 0 ? _samples[Math.Clamp(_sampleIndex, 0, _samples.Count - 1)] : _sampleMode == "Parsed" ? _sample : "")"
+                Owner="@Settings" Snapshot="@WorkspaceSnapshot" Active="@(_view == MapView.Protocol)" />
         </div>
         <div hidden="@(_view != MapView.Graphical)" aria-label="Graphical mapping view">
         <nav class="mapping-scope" aria-label="Mapping scope">
@@ -244,6 +260,19 @@
                     </ol>
                     <button type="button" class="secondary-button" @onclick="OpenCanvasDetails">Open connection settings</button>
                 }
+                <details><summary>Add a custom typed mapping</summary>
+                    <p class="field-hint">Map this connection's current value using an installed typed transform. Select the whole record as the source for a complete map, or a nested object for a sub-map. Review the declared input/output before adding; this appends a normal transform step and preserves previous steps.</p>
+                    <button type="button" class="secondary-button" disabled="@_busy" @onclick="RefreshContractModulesAsync">Refresh installed mapping plugins</button>
+                    <label>Custom mapping <select aria-label="Choose typed mapping plugin" @bind="_typedModule">
+                        <option value="">Choose an installed typed mapping</option>
+                        @foreach (var module in AvailableTransforms.Where(module => module.SupportsDataContract)) { <option value="@module.Id">@module.DisplayName</option> }
+                    </select></label>
+                    @if (_typedModule.Length > 0)
+                    {
+                        <ModuleDataContractPanel Module="@_typedModule" Owner="@selectedField" Snapshot="@WorkspaceSnapshot" Active="@(_view == MapView.Graphical)"
+                            Reviewed="contract => AddTypedTransform(selectedField, scope, contract)" />
+                    }
+                </details>
                 <label>Add a simple transform
                     <select class="selector" aria-label="Choose parsed-data transform" @bind="_simpleTransform">
                         <option value="">Choose a transform</option>
@@ -306,7 +335,7 @@
                         else if (field.Kind == "Transform")
                         {
                             <ParsedMappingTransformEditor Module="@field.TransformModule" ModuleChanged="value => field.TransformModule = value" Settings="field.TransformSettings" Inputs="field.TransformInputs"
-                                Modules="TransformModules" References="References" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, field.TransformInputs)" />
+                                Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, field.TransformInputs)" />
                         }
                         else
                         {
@@ -356,7 +385,7 @@
                                 <div class="chain-step" @key="step">
                                     <strong>Step @(field.TransformChain.IndexOf(step) + 1)</strong>
                                     <ParsedMappingTransformEditor Module="@step.Module" ModuleChanged="value => step.Module = value" Settings="step.Settings" Inputs="step.Inputs" AllowPrevious="true"
-                                        Modules="TransformModules" References="References" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, step.Inputs)" />
+                                        Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, step.Inputs)" />
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, -1)" disabled="@(field.TransformChain.IndexOf(step) == 0)">Move step up</button>
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, 1)" disabled="@(field.TransformChain.IndexOf(step) == field.TransformChain.Count - 1)">Move step down</button>
                                     <button class="secondary-button" @onclick='() => RequestChange($"Remove a transform step from {field.TargetPath}? Output may change.", () => { field.TransformChain.Remove(step); Persist(); })'>Remove chain step</button>
@@ -475,7 +504,8 @@
         string SampleMode, string SampleSource, string? Binary, string? FileName, string? SampleContentType,
         bool? PreviewMatches, string? Preview, string? Error, string? Notice, ParsedTargetHint[] TargetHints);
     private readonly Dictionary<string, IReadOnlyList<string>> _targetHintsByScope = new(StringComparer.Ordinal);
-    private string CurrentScopePath => string.Join("/", _scopes.Select(template => $"{template.Kind}:{template.TargetPath}"));
+    private string CurrentScopePath => ScopePath(_scopes);
+    private static string ScopePath(IEnumerable<ParsedDataFieldViewModel> scopes) => string.Join("/", scopes.Select(template => $"{template.Kind}:{template.TargetPath}"));
     private string TargetStructureArtifactId(string scopePath)
         => "parsed-target-structure-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(scopePath)));
     private void RefreshWorkspace()
@@ -690,8 +720,15 @@
     private IEnumerable<string> AvailableStoredReferences => References.Where(reference => !string.IsNullOrWhiteSpace(reference) && reference.Length <= 512 && !reference.Contains("{{", StringComparison.Ordinal))
         .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase);
     private string _connectionKind = "Field";
+    private string _typedModule = "", _contractModule = "";
+    private IReadOnlyList<ModuleViewModel> _contractModules = [];
+    private IReadOnlyList<ModuleViewModel>? _refreshedTransforms, _catalogParameters;
+    private IReadOnlyList<ModuleViewModel> AvailableTransforms => _refreshedTransforms ?? TransformModules;
+    private readonly CancellationTokenSource _catalogLifetime = new();
+    private bool _disposed;
+    private readonly Dictionary<string, IReadOnlyList<string>> _contractInputHintsByScope = new(StringComparer.Ordinal);
     private static readonly string[] SimpleTransformIds = ["trim-transform", "uppercase-transform", "lowercase-transform"];
-    private IEnumerable<ModuleViewModel> SimpleTransforms => TransformModules.Where(module => SimpleTransformIds.Contains(module.Id, StringComparer.OrdinalIgnoreCase));
+    private IEnumerable<ModuleViewModel> SimpleTransforms => AvailableTransforms.Where(module => SimpleTransformIds.Contains(module.Id, StringComparer.OrdinalIgnoreCase));
     private static string RuntimeValueLabel(string value) => value switch
     {
         "utc-date-time" => "Current date and time (UTC)", "utc-date" => "Current date (UTC)", "utc-time" => "Current time (UTC)",
@@ -707,7 +744,7 @@
             if (first.Kind == "Constant" && first.ConstantJson.StartsWith('"') && second.Kind == "Previous") return $"Prefix {first.ConstantJson}";
             if (first.Kind == "Previous" && second.Kind == "Constant" && second.ConstantJson.StartsWith('"')) return $"Suffix {second.ConstantJson}";
         }
-        return TransformModules.FirstOrDefault(module => module.Id == step.Module)?.DisplayName ?? step.Module;
+        return AvailableTransforms.FirstOrDefault(module => module.Id == step.Module)?.DisplayName ?? step.Module;
     }
     private sealed record ScopeIdentity(string Kind, string TargetPath, string SourcePath, string SourceScope);
     private readonly List<ParsedDataFieldViewModel> _scopes = [];
@@ -721,10 +758,21 @@
     private static readonly string[] ConditionOperators = ["Exists", "Missing", "IsNull", "IsNotNull", "Equals", "NotEquals", "GreaterThan", "GreaterOrEqual", "LessThan", "LessOrEqual", "Contains", "StartsWith", "EndsWith"];
     private string Format => Settings.GetValueOrDefault("inputFormat", "Auto");
 
-    public void Dispose() { _revision++; _operationRevision++; _busy = false; if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged; }
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true; _revision++; _operationRevision++; _busy = false;
+        _catalogLifetime.Cancel(); _catalogLifetime.Dispose();
+        if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged;
+    }
 
     protected override void OnParametersSet()
     {
+        if (_catalogParameters is null || !_catalogParameters.SequenceEqual(TransformModules))
+        {
+            _catalogParameters = TransformModules.ToArray(); _refreshedTransforms = null;
+            _contractModules = []; _contractModule = ""; _typedModule = "";
+        }
         var priorWorkspaceSnapshot = _workspaceSnapshot;
         var priorWorkspace = _scopeWorkspace;
         var priorIdentity = _workspaceScope?.Identity;
@@ -769,6 +817,8 @@
         CancelChange();
         _scopes.Clear();
         _targetHints.Clear();
+        _contractInputHintsByScope.Clear();
+        _contractModule = _typedModule = "";
         ClearSelection();
         _preview = null;
         _previewMatches = null;
@@ -838,16 +888,18 @@
     private void LeaveScope() { _revision++; CancelChange(); if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
     private IReadOnlyList<string> ScopeInputFields()
     {
-        IReadOnlyList<string> root = _map.InputFields.Concat(_sourceHints).Distinct(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<string> root = _map.InputFields.Concat(_sourceHints).Concat(_contractInputHintsByScope.GetValueOrDefault("") ?? []).Distinct(StringComparer.Ordinal).ToArray();
         IReadOnlyList<string> current = root, parent = root;
-        foreach (var field in _scopes)
+        for (var index = 0; index < _scopes.Count; index++)
         {
+            var field = _scopes[index];
             var source = field.SourceScope switch { "Root" => root, "Parent" => parent, _ => current };
             var projected = source.Where(path => field.SourcePath.Length == 0 || path.StartsWith(field.SourcePath + "/", StringComparison.Ordinal) || path == field.SourcePath)
                 .Select(path => path[field.SourcePath.Length..]);
             if (field.Kind == "Array")
                 projected = projected.Where(path => path.Length > 0).Select(path => path.IndexOf('/', 1) is var slash && slash >= 0 ? path[slash..] : "");
-            var combined = field.InputFields.Concat(projected).Distinct(StringComparer.Ordinal).ToArray();
+            var combined = field.InputFields.Concat(projected)
+                .Concat(_contractInputHintsByScope.GetValueOrDefault(ScopePath(_scopes.Take(index + 1))) ?? []).Distinct(StringComparer.Ordinal).ToArray();
             parent = current;
             current = combined;
         }
@@ -1244,6 +1296,55 @@
     {
         if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
         field.TransformChain.Add(new()); _error = null; Persist();
+    }
+    private void AddTypedTransform(ParsedDataFieldViewModel field, object scope, ModuleDataContractResponseViewModel contract)
+    {
+        if (_disposed || _busy || _loadFailed || _view != MapView.Graphical || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(_selectedMapping, field) || !CurrentFields.Contains(field) || field.Kind != "Field")
+        { _error = "The mapping owner, scope or selected field changed; select the field again."; return; }
+        if (_pendingChange is not null || Inputs.HasEntries)
+        { _error = "Confirm, apply or discard pending mapping input before adding a custom mapping."; return; }
+        if (!string.Equals(contract.ModuleId, _typedModule, StringComparison.OrdinalIgnoreCase)
+            || !AvailableTransforms.Any(module => module.SupportsDataContract && string.Equals(module.Id, contract.ModuleId, StringComparison.OrdinalIgnoreCase))
+            || contract.Contract.Version != 1 || contract.Fingerprint.Length != 64)
+        { _error = "Choose and inspect an available typed mapping contract."; return; }
+        if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
+        var step = new ParsedDataTransformStepViewModel { Module = contract.ModuleId, Settings = new() { [ModuleDataContractProjection.FingerprintSetting] = contract.Fingerprint } };
+        field.TransformChain.Add(step);
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        { field.TransformChain.Remove(step); _error = "Adding this mapping would exceed the 262144-character mapping limit."; return; }
+        _typedModule = ""; _error = null; Persist();
+        _notice = "Added the reviewed typed mapping as a transform step. Preview requires explicit trust; save the flow to persist it.";
+    }
+    private async Task RefreshContractModulesAsync()
+    {
+        if (_disposed || _busy || _view is not (MapView.Protocol or MapView.Graphical) || !CurrentOwner()) return;
+        var owner = Settings; var snapshot = WorkspaceSnapshot; var revision = _revision; var view = _view; _busy = true; _error = null;
+        bool Current() => !_disposed && ReferenceEquals(owner, Settings) && snapshot == WorkspaceSnapshot && revision == _revision && _view == view && CurrentOwner();
+        try
+        {
+            var modules = await ApiClient.GetModulesAsync(_catalogLifetime.Token);
+            if (!Current()) return;
+            _contractModules = modules.Where(module => module.SupportsDataContract).ToArray();
+            _refreshedTransforms = modules.Where(module => module.Kind == "Transform").ToArray();
+            if (!_contractModules.Any(module => module.Id == _contractModule)) _contractModule = "";
+            if (!AvailableTransforms.Any(module => module.SupportsDataContract && module.Id == _typedModule)) _typedModule = "";
+            _notice = "Installed contract-capable modules refreshed. Inspect a module before using its declared fields or mapping.";
+        }
+        catch (OperationCanceledException) when (_catalogLifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or NotSupportedException or JsonException or TaskCanceledException)
+        { if (Current()) _error = "Unable to refresh installed contracts: " + ex.Message; }
+        finally { if (ReferenceEquals(owner, Settings) && revision == _revision) _busy = false; }
+    }
+    private void UseContractInputHints(ModuleDataShapeViewModel shape, object scope, MappingSnapshot snapshot)
+    {
+        if (_disposed || _busy || _loadFailed || _view != MapView.Protocol || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner) || Snapshot() != snapshot)
+        { _error = "The mapping owner or scope changed; inspect its contract again."; return; }
+        var paths = ModuleDataContractProjection.RelativePaths(shape);
+        if (ScopeInputFields().Concat(paths).Distinct(StringComparer.Ordinal).Count() > 256)
+        { _error = "Combined contract and existing input hints exceed 256 paths."; return; }
+        _contractInputHintsByScope[CurrentScopePath] = paths; _revision++; ClearSelection();
+        _notice = "Installed output fields are transient hints in this scope. They do not attach validation or infer repeated item cardinality.";
     }
     private void AddSimpleTransform(ParsedDataFieldViewModel field, object scope, string module)
     {

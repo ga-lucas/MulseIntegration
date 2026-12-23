@@ -46,8 +46,11 @@ namespace Mulse.Modules.Sdk;
 /// </remarks>
 /// <typeparam name="TIn">The strongly-typed shape this module expects each input payload to deserialize as.</typeparam>
 /// <typeparam name="TOut">The strongly-typed shape this module produces for each output payload.</typeparam>
-public abstract class TypedAugmentModule<TIn, TOut> : IOrchestrationAugmentModule
+public abstract class TypedAugmentModule<TIn, TOut> : IOrchestrationAugmentModule, IModuleDataContractProvider
 {
+    public ModuleDataContract DescribeDataContract()
+        => ModuleDataContracts.Describe(typeof(TIn), typeof(TOut), SerializerOptions);
+
     /// <summary>
     /// Serializer options used for both deserializing <typeparamref name="TIn"/> and serializing
     /// <typeparamref name="TOut"/>. Override to customize naming policy, converters, etc. Defaults to
@@ -100,6 +103,7 @@ public abstract class TypedAugmentModule<TIn, TOut> : IOrchestrationAugmentModul
         ModuleStepDefinition step,
         CancellationToken cancellationToken)
     {
+        ModuleDataContracts.ValidateBinding(this, step);
         var results = new List<IntegrationPayload>(batch.Payloads.Count);
 
         foreach (var payload in batch.Payloads)

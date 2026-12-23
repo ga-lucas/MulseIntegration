@@ -102,7 +102,7 @@ public sealed class StructuredXmlShape
 
     private static JsonArray BuildElement(StructuredXmlElementShape shape, JsonNode? context, int depth, BuildState state)
     {
-        state.Token.ThrowIfCancellationRequested();
+        state.Tick();
         var found = ParsedDataMapping.TryRead(context, shape.Path, out var selected);
         if (!found || selected is null)
         {
@@ -116,7 +116,7 @@ public sealed class StructuredXmlShape
             if (selected is not JsonArray array) throw new ArgumentException($"XML repeated element '{shape.Name}' requires an array at '{shape.Path}'.");
             foreach (var item in array)
             {
-                state.Token.ThrowIfCancellationRequested();
+                state.Tick();
                 if (item is null)
                 {
                     if (shape.Null == "Error") throw new ArgumentException($"XML repeated element '{shape.Name}' contains a null item.");
@@ -139,6 +139,7 @@ public sealed class StructuredXmlShape
         var attributes = result["attributes"]!.AsArray();
         foreach (var attribute in shape.Attributes)
         {
+            state.Tick();
             var value = ResolveValue(attribute, context, $"attribute '{attribute.Name}'", state.Token);
             if (value is null) continue;
             state.Charge(depth + 1, attribute.Name, value);
@@ -147,6 +148,7 @@ public sealed class StructuredXmlShape
         var children = result["children"]!.AsArray();
         if (shape.Text is not null)
         {
+            state.Tick();
             var value = ResolveValue(shape.Text, context, $"text in '{shape.Name}'", state.Token);
             if (value is not null)
             {
@@ -191,7 +193,15 @@ public sealed class StructuredXmlShape
     {
         private int _count;
         private int _characters;
+        private int _operations;
         public CancellationToken Token => token;
+
+        public void Tick()
+        {
+            token.ThrowIfCancellationRequested();
+            if (++_operations > ParsedDataMapping.MaxOperations)
+                throw new ArgumentException($"XML shape execution exceeds {ParsedDataMapping.MaxOperations} operations.");
+        }
 
         public void Charge(int depth, params string[] values)
         {

@@ -14,5 +14,6 @@ public sealed class SamplePluginInstaller : IModuleInstaller
         builder.AddRender<TextBatchRenderModule>();
         builder.AddDeliver<SamplePluginTypedDeliverModule>();
         builder.AddTransform<RegexReplaceTransformModule>();
+        builder.AddTransform<SamplePluginTypedMappingModule>();
     }
 }

@@ -393,12 +393,51 @@ surface shape errors with payload/module identity. Typed augment is per-payload 
 for envelopes, multi-part documents, batches, streams or one-to-many operations. Native graph edges remain
 schema-agnostic even when the code inside a module is strongly typed.
 
+`TypedTransformModule<TIn,TOut>` is the optional typed value-transform base. Register it using the ordinary
+`AddTransform<T>()` installer API and implement its protected `TransformAsync` method. It accepts exactly one
+non-null JSON value, deserializes an isolated typed input and serializes the result back into a JSON value.
+A null return omits the target, unlike `StructuredAugmentModule`'s JSON-null payload. Mapping a whole record,
+a nested object or an explicitly selected repeated item uses the same transform and normal module leases.
+Cancellation is checked before and after the method; serialized input/output retain the existing
+1,000,000/4,000,000-character bounds, checked after materialization where necessary.
+
 For collectible typed plugins, use a **package-local source-generated** `JsonSerializerContext`, include every
 input/output/nested contract and override `SerializerOptions` with its options. Match the SDK's camel-case Web
 convention. See `SamplePluginJsonContext` and the typed sample modules. Reflection-based JSON serialization can
 retain plugin types in process-wide emission caches and prevent unload. Avoid passing plugin model types to
 shared host serialization/caches. Custom CLR objects are not persisted by reference: define a versioned wire
 contract and serialize them into bytes/metadata or explicit checkpoint state.
+
+### Mapping starters and declared JSON contracts
+
+Parsed-data Protocol has a collapsed **Build a custom mapping plugin (developer)** panel. Choose one
+non-sensitive object example, a nested object or an example repeated item to download a C# project ZIP.
+It contains editable `InputData`/`OutputData`, nested classes, a typed transform method, package-local JSON
+context and normal installer. The initial method copies fields; implement your mapping and review output
+shape, requiredness, nullability and cardinality. Explicit JSON-name attributes preserve case-distinct and
+awkward names; generated sample properties are optional/nullable. Null-only values and empty arrays use
+`JsonNode?`; duplicate names and heterogeneous item shapes require correction. No sample values are emitted,
+and nothing is compiled, installed or executed by generation. Adjust the SDK project reference, build outside
+the service and install/load through the normal operator-controlled package workflow.
+
+The six typed bases also implement optional `IModuleDataContractProvider`. `ModuleDataContracts.Describe`
+uses actual serializer metadata without reading data-property values; custom converters, polymorphism,
+recursion, unavailable metadata, extension data and limits produce explicit unknown shapes. For collectible
+CLR types, supply a package-local `JsonSerializerContext` directly through `SerializerOptions`, as the starter
+does. SDK inspection reports reflection/wrapped resolvers as unknown rather than populating reflection-emission
+caches that could prevent unload; this does not change existing unbound processing. Raw modules can
+opt in to this versioned JSON-only contract deliberately. Do not return CLR types, converters or delegates,
+or hide executable work in discovery. Providers and constructors remain trusted in-process code.
+
+The module catalog exposes `supportsDataContract`; `GET /api/modules/{moduleId}/data-contract` inspects the
+current module under a normal lease and returns detached shapes, package identity and a SHA-256 fingerprint,
+not sample data. Protocol can use an explicitly chosen output/item shape as transient relative input-tree hints;
+it does not infer repeats or attach validation. Design's collapsed custom mapping panel and advanced transform
+settings require explicit review before storing `__dataContract` in normal step settings. This reserved key
+binds the declared JSON structure; invalid/changed bindings fail before typed processing. Existing unbound
+modules retain their behavior, and matching contracts remain usable after normal reload. Fingerprints do not
+pin binaries, prove behavior or replace value validation. Use package-local generated contexts and avoid
+host caches of collectible metadata/types; discovery does not introduce a second loading mechanism.
 
 ## Calling other extensions
 

@@ -79,7 +79,7 @@
                 }
                 <button type="button" class="secondary-button" @onclick="() => SelectChoice(choice)">Edit map for choice @choice.Value</button>
                 <div hidden="@(_selectedChoice != choice)">
-                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)((MappingEditorActive ?? true) && _selectedChoice == choice))">
+                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)((MappingEditorActive ?? true) && _view == ChoiceView.Graphical && _selectedChoice == choice))">
                     @if (descriptor is not null)
                     {
                         @if (choice.Module.Equals("render-pipeline", StringComparison.OrdinalIgnoreCase))

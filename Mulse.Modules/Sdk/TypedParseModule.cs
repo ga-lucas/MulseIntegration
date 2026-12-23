@@ -24,8 +24,11 @@ namespace Mulse.Modules.Sdk;
 /// </para>
 /// </remarks>
 /// <typeparam name="TOut">The strongly-typed shape this module parses each raw payload into.</typeparam>
-public abstract class TypedParseModule<TOut> : IParseModule
+public abstract class TypedParseModule<TOut> : IParseModule, IModuleDataContractProvider
 {
+    public ModuleDataContract DescribeDataContract()
+        => ModuleDataContracts.Describe(null, typeof(TOut), SerializerOptions);
+
     /// <summary>Serializer options used to serialize each parsed <typeparamref name="TOut"/> document. Defaults to <see cref="JsonSerializerDefaults.Web"/> (camelCase).</summary>
     protected virtual JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web);
 
@@ -72,6 +75,7 @@ public abstract class TypedParseModule<TOut> : IParseModule
         ModuleStepDefinition step,
         CancellationToken cancellationToken)
     {
+        ModuleDataContracts.ValidateBinding(this, step);
         var results = new List<IntegrationPayload>(batch.Payloads.Count);
 
         foreach (var payload in batch.Payloads)

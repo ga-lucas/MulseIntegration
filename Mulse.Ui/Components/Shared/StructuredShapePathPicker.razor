@@ -1,0 +1,30 @@
+<label>@Label
+    <select class="selector" aria-label="@Label" value="@Value" @onchange="Changed">
+        <option value="">Current value</option>
+        @if (Value.Length > 0 && !Suggestions.Contains(Value, StringComparer.Ordinal))
+        { <option value="@Value">@Value (manual or not in sample)</option> }
+        @foreach (var path in Suggestions.Where(path => path.Length > 0))
+        { <option value="@path">@Describe(path)</option> }
+    </select>
+</label>
+<details>
+    <summary>Enter path manually</summary>
+    <label>JSON Pointer <input class="mapping-input" aria-label="@($"{Label} manual path")" maxlength="4096" value="@Value" @oninput="Changed" /></label>
+</details>
+
+@code {
+    [Parameter] public string Label { get; set; } = "Source";
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public IReadOnlyList<string> Suggestions { get; set; } = [];
+    private static readonly System.Text.Json.JsonSerializerOptions DisplayOptions = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static string Describe(string path) => string.Join(" > ", path[1..].Split('/').Select(DescribePart));
+    private static string DescribePart(string part)
+    {
+        var name = part.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+        if (name.Length == 0) return "(empty property name)";
+        return name.Contains(" > ", StringComparison.Ordinal) || name.StartsWith('"') || name == "(empty property name)"
+            ? System.Text.Json.JsonSerializer.Serialize(name, DisplayOptions) : name;
+    }
+    private Task Changed(ChangeEventArgs args) => ValueChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty);
+}

@@ -16,7 +16,7 @@ await app.WaitForShutdownAsync();
 public static class BrowserHarnessHost
 {
     public static async Task<WebApplication> StartAsync(string[] args, string? environment = null, CancellationToken cancellationToken = default,
-        string? databasePath = null, string? keyEnvironmentVariable = null)
+        string? databasePath = null, string? keyEnvironmentVariable = null, Func<HttpMessageHandler>? httpHandlerFactory = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -48,7 +48,9 @@ public static class BrowserHarnessHost
         builder.Services.AddScoped<IMulseApiClient>(services =>
         {
             var addresses = services.GetRequiredService<BrowserHarnessAddress>();
-            return new MulseApiClient(new HttpClient { BaseAddress = addresses.BaseAddress });
+            var client = httpHandlerFactory is null ? new HttpClient() : new HttpClient(httpHandlerFactory());
+            client.BaseAddress = addresses.BaseAddress;
+            return new MulseApiClient(client);
         });
         builder.Services.AddSingleton<BrowserHarnessAddress>();
 

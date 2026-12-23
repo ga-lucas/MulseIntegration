@@ -23,6 +23,7 @@
         else { <p>Add a stage and repair any source errors before supplying preview fixtures.</p> }
     </div>
     <div hidden="@(_view != PipelineView.Graphical)" aria-label="Graphical renderer pipeline view">
+    <CascadingValue Name="MappingEditorActive" Value="@((bool?)((MappingEditorActive ?? true) && _view == PipelineView.Graphical))">
     <p>Each stage receives the entire previous output batch. Add stages and move them into execution order. Native pipelines work in scratch flows; they do not translate BizTalk components. Nested pipelines and dispatch stages are not supported.</p>
     <div role="group" aria-label="Renderer stage history">
         <button type="button" class="secondary-button" disabled="@(_undo.Count == 0)" @onclick="UndoAsync">Undo stage edit</button>
@@ -72,6 +73,7 @@
         }
         <button type="button" class="secondary-button" disabled="@(_stages.Count >= 32)" @onclick="Add">Add renderer stage</button>
     }
+    </CascadingValue>
     </div>
     <div hidden="@(_view != PipelineView.Source)" aria-label="Renderer pipeline source view">
         <label class="field-label">Format: JSON (renderer stages)</label>
@@ -94,6 +96,7 @@
     [Parameter] public string Value { get; set; } = "[]";
     [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
     private MappingOwnerScope? _workspaceScope;
     private string WorkspaceSnapshot => Value;
     private void RefreshWorkspace()

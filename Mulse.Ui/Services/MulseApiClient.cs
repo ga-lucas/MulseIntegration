@@ -10,6 +10,18 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
     public Task<IReadOnlyList<ModuleViewModel>> GetModulesAsync(CancellationToken cancellationToken)
         => GetListAsync<ModuleViewModel>("/api/modules", cancellationToken);
 
+    public async Task<ModuleDataContractResponseViewModel> GetModuleDataContractAsync(string moduleId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync($"/api/modules/{Uri.EscapeDataString(moduleId)}/data-contract", cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<ModuleDataContractResponseViewModel>(response, cancellationToken, "module data contract").ConfigureAwait(false);
+    }
+
+    public async Task<MappingPluginScaffoldResponseViewModel> GenerateMappingPluginAsync(MappingPluginScaffoldRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/mapping-plugin/scaffold", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<MappingPluginScaffoldResponseViewModel>(response, cancellationToken, "mapping plugin source").ConfigureAwait(false);
+    }
+
     public Task<IReadOnlyList<ModulePackageViewModel>> GetModulePackagesAsync(CancellationToken cancellationToken)
         => GetListAsync<ModulePackageViewModel>("/api/module-packages", cancellationToken);
 
@@ -152,6 +164,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/parsed-mapping/preview", request, cancellationToken).ConfigureAwait(false);
         return await ReadRequiredAsync<ParsedDataPreviewViewModel>(response, cancellationToken, "parsed-data mapping preview").ConfigureAwait(false);
+    }
+
+    public async Task<StructuredXmlShapeResponseViewModel> CheckStructuredXmlShapeAsync(StructuredXmlShapeRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/structured-xml-shape/check", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<StructuredXmlShapeResponseViewModel>(response, cancellationToken, "structured XML shape").ConfigureAwait(false);
     }
 
     public async Task<XmlMappingPreviewViewModel> PreviewXmlMappingAsync(XmlMappingPreviewRequestViewModel request, CancellationToken cancellationToken)

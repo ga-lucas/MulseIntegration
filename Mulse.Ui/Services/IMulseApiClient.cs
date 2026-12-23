@@ -6,6 +6,11 @@ public interface IMulseApiClient
 {
     Task<IReadOnlyList<ModuleViewModel>> GetModulesAsync(CancellationToken cancellationToken);
 
+    Task<ModuleDataContractResponseViewModel> GetModuleDataContractAsync(string moduleId, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support module data contracts.");
+    Task<MappingPluginScaffoldResponseViewModel> GenerateMappingPluginAsync(MappingPluginScaffoldRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support mapping plugin generation.");
+
     Task<IReadOnlyList<ModulePackageViewModel>> GetModulePackagesAsync(CancellationToken cancellationToken);
 
     Task<IReadOnlyList<FlowViewModel>> GetFlowsAsync(CancellationToken cancellationToken);
@@ -56,6 +61,9 @@ public interface IMulseApiClient
     Task<ParsedDataInspectionViewModel> InspectParsedDataAsync(ParsedDataSampleRequestViewModel request, CancellationToken cancellationToken);
 
     Task<ParsedDataPreviewViewModel> PreviewParsedDataMappingAsync(ParsedDataPreviewRequestViewModel request, CancellationToken cancellationToken);
+
+    Task<StructuredXmlShapeResponseViewModel> CheckStructuredXmlShapeAsync(StructuredXmlShapeRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support structured XML shapes.");
 
     Task<XmlMappingPreviewViewModel> PreviewXmlMappingAsync(XmlMappingPreviewRequestViewModel request, CancellationToken cancellationToken);
 

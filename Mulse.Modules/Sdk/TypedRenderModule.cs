@@ -36,8 +36,11 @@ public sealed record RenderedDocument(
 /// </para>
 /// </remarks>
 /// <typeparam name="TIn">The strongly-typed shape this module expects each working payload to deserialize as.</typeparam>
-public abstract class TypedRenderModule<TIn> : IRenderModule
+public abstract class TypedRenderModule<TIn> : IRenderModule, IModuleDataContractProvider
 {
+    public ModuleDataContract DescribeDataContract()
+        => ModuleDataContracts.Describe(typeof(TIn), null, SerializerOptions);
+
     /// <summary>Serializer options used to deserialize each <typeparamref name="TIn"/> working document. Defaults to <see cref="JsonSerializerDefaults.Web"/> (camelCase).</summary>
     protected virtual JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web);
 
@@ -87,6 +90,7 @@ public abstract class TypedRenderModule<TIn> : IRenderModule
         ModuleStepDefinition step,
         CancellationToken cancellationToken)
     {
+        ModuleDataContracts.ValidateBinding(this, step);
         var results = new List<IntegrationPayload>(batch.Payloads.Count);
 
         foreach (var payload in batch.Payloads)

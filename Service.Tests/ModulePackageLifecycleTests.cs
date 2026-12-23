@@ -11,6 +11,7 @@ public sealed class ModulePackageLifecycleTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "mulse-package-tests-" + Guid.NewGuid());
     private readonly List<WeakReference> _unloadingContexts = [];
+    private readonly List<Service.Mapping.ModuleDataContractResponse> _retainedContracts = [];
     private readonly ServiceProvider _services = new ServiceCollection().AddLogging()
         .AddMulsePlatform(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), AppContext.BaseDirectory)
         .AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(new FakeHostEnvironment())
@@ -367,6 +368,80 @@ public sealed class ModulePackageLifecycleTests : IDisposable
     [InlineData("net11.0")]
     public async Task CompiledTargetPlugin_InvokesSharedContracts_Reloads_AndUnloads(string framework)
         => await ExerciseExternalTransformAsync(true, framework);
+
+    [Theory]
+    [InlineData("net8.0")]
+    [InlineData("net9.0")]
+    [InlineData("net10.0")]
+    [InlineData("net11.0")]
+    public async Task TypedMappingPlugin_DiscoversContractsMapsNestedValuesReloadsAndUnloadsWithoutMetadataRoots(string framework)
+        => await ExerciseTypedMappingAsync(framework);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private async Task ExerciseTypedMappingAsync(string framework)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var sourceDirectory = Path.Combine(AppContext.BaseDirectory, "plugin-fixtures", "Mulse.SamplePlugin", framework);
+        var pluginDirectory = Path.Combine(_directory, "typed-plugin");
+        Directory.CreateDirectory(pluginDirectory);
+        foreach (var file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(pluginDirectory, Path.GetRelativePath(sourceDirectory, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(file, destination);
+        }
+        var path = Path.Combine(pluginDirectory, "Mulse.SamplePlugin.dll");
+        var store = Store(); var catalog = Catalog(store);
+        await catalog.UpsertManagedPackageAsync(new() { Id = "typed-plugin", AssemblyPath = path, Enabled = true }, token);
+        using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).AddSingleton<IModuleInvoker, ModuleInvoker>().BuildServiceProvider();
+        var invoker = services.GetRequiredService<IModuleInvoker>();
+        try
+        {
+            var entry = Assert.Single(catalog.GetAll(), module => module.Descriptor.Id == "sample-plugin-typed-map");
+            Assert.True(entry.SupportsDataContract); Assert.Equal(ModuleKind.Transform, entry.Descriptor.Kind);
+            var contract = await Service.Mapping.ModuleDataContractDiscovery.DescribeAsync(catalog, entry.Descriptor.Id, token);
+            _retainedContracts.Add(contract);
+            Assert.Equal("Object", contract.Contract.Input!.Kind); Assert.Equal("Object", contract.Contract.Output!.Kind);
+            Assert.Contains(contract.Contract.Input.Properties, property => property.Name == "lines" && property.Shape.Kind == "Array");
+            Assert.Contains(contract.Contract.Output.Properties, property => property.Name == "total" && property.Shape.Kind == "Number");
+            RecordTransformContext(catalog);
+            var mapping = System.Text.Json.JsonSerializer.Serialize(new Mulse.Modules.Mapping.ParsedDataMap
+            {
+                Fields = [new() { Kind = "Array", SourcePath = "/orders", TargetPath = "/rows", Fields = [new()
+                {
+                    SourcePath = "", TargetPath = "/summary", TransformChain = [new()
+                    { Module = entry.Descriptor.Id, Settings = new() { [ModuleDataContracts.FingerprintSetting] = contract.Fingerprint } }]
+                }] }]
+            }, Mulse.Modules.Mapping.ParsedDataMapping.JsonOptions);
+            const string input = """{"orders":[{"orderId":"A","lines":[{"sku":"X","quantity":2,"unitPrice":3.5}]},{"orderId":"B","lines":[{"sku":"Y","quantity":1,"unitPrice":4}]}]}""";
+            var context = new FlowExecutionContext("typed-map", "execution", DateTimeOffset.UnixEpoch);
+            var output = await Mulse.Modules.Mapping.ParsedDataMapping.MapAsync(mapping, input, "Json", token, invoker, context);
+            using var json = System.Text.Json.JsonDocument.Parse(output);
+            var rows = json.RootElement[0].GetProperty("rows");
+            Assert.Equal(new[] { "A", "B" }, rows.EnumerateArray().Select(row => row.GetProperty("summary").GetProperty("orderId").GetString()));
+            Assert.Equal(new[] { 7m, 4m }, rows.EnumerateArray().Select(row => row.GetProperty("summary").GetProperty("total").GetDecimal()));
+            Task<ModulePackageInfo> reload;
+            await using (var lease = await catalog.LeaseTransformAsync(entry.Descriptor.Id, token))
+            {
+                Assert.IsAssignableFrom<IModuleDataContractProvider>(lease.Module);
+                var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.UpsertManagedPackageAsync(new() { Id = "typed-plugin", AssemblyPath = path, Enabled = false }, token));
+                Assert.Contains("active module executions", blocked.Message);
+                File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddSeconds(2));
+                reload = catalog.ReloadPackageAsync("typed-plugin", token);
+                Assert.False(reload.IsCompleted);
+            }
+            await reload.WaitAsync(token);
+            var refreshed = await Service.Mapping.ModuleDataContractDiscovery.DescribeAsync(catalog, entry.Descriptor.Id, token);
+            _retainedContracts.Add(refreshed);
+            Assert.Equal(contract.Fingerprint, refreshed.Fingerprint);
+            Assert.Equal(output, await Mulse.Modules.Mapping.ParsedDataMapping.MapAsync(mapping, input, "Json", token, invoker, context));
+            RecordTransformContext(catalog);
+            var invalid = mapping.Replace(contract.Fingerprint, new string('0', 64), StringComparison.Ordinal);
+            var changed = await Assert.ThrowsAsync<InvalidOperationException>(() => Mulse.Modules.Mapping.ParsedDataMapping.MapAsync(invalid, input, "Json", token, invoker, context));
+            Assert.Contains("contract changed", changed.Message);
+        }
+        finally { await catalog.UpsertManagedPackageAsync(new() { Id = "typed-plugin", AssemblyPath = path, Enabled = false }, token); }
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => Service.Mapping.ModuleDataContractDiscovery.DescribeAsync(catalog, "sample-plugin-typed-map", token));
+    }
 
     [Theory]
     [InlineData("net8.0")]

@@ -8,4 +8,5 @@ public sealed record ModuleCatalogEntry(
     string AssemblyPath,
     ModuleDescriptor Descriptor,
     bool SupportsPushTrigger = false,
-    bool SupportsConfirmation = false);
+    bool SupportsConfirmation = false,
+    bool SupportsDataContract = false);

@@ -11,6 +11,13 @@
     @if (Descriptor is { } module)
     {
         <p>@module.Description</p>
+        @if (module.SupportsDataContract)
+        {
+            <details><summary>Typed mapping contract</summary>
+                <ModuleDataContractPanel Module="@Module" Owner="@Settings" Snapshot="@System.Text.Json.JsonSerializer.Serialize(new { Module, Settings, Inputs })"
+                    Active="@Active" BoundFingerprint="@Settings.GetValueOrDefault(ModuleDataContractProjection.FingerprintSetting)" Reviewed="BindContractAsync" />
+            </details>
+        }
         @foreach (var setting in module.Settings)
         {
             <label>@setting.Label @(setting.IsRequired ? "*" : "")
@@ -60,6 +67,7 @@
     [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public bool AllowPrevious { get; set; }
+    [Parameter] public bool Active { get; set; } = true;
     [Parameter] public string DefaultInputPath { get; set; } = "";
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public EventCallback InputDropped { get; set; }
@@ -85,6 +93,12 @@
     private ParsedDataTransformInputViewModel? _pendingInput;
     private ModuleViewModel? Descriptor => Modules.FirstOrDefault(module => string.Equals(module.Id, Module, StringComparison.OrdinalIgnoreCase));
     private Task NotifyAsync() => Changed.InvokeAsync();
+    private Task BindContractAsync(ModuleDataContractResponseViewModel contract)
+    {
+        if (!Active || !string.Equals(contract.ModuleId, Module, StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
+        Settings[ModuleDataContractProjection.FingerprintSetting] = contract.Fingerprint;
+        return NotifyAsync();
+    }
     private async Task ModuleChangedAsync(ChangeEventArgs args) { await ModuleChanged.InvokeAsync(args.Value?.ToString() ?? ""); await NotifyAsync(); }
     private Task SetSettingAsync(string key, string value) { Settings[key] = value; return NotifyAsync(); }
     private Task SetConstantAsync(ParsedDataTransformInputViewModel input, string value) { input.ConstantJson = value; return NotifyAsync(); }

@@ -1,0 +1,106 @@
+@using System.Text.Json
+@using Mulse.Ui.Models
+@using Mulse.Ui.Services
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<section aria-label="Installed module data contract">
+    <p class="field-hint">Inspect the installed module's declared JSON shapes. This does not run its mapping, fetch or delivery. Plugins are trusted in-process code, not sandboxed; unknown types and optional fields require review.</p>
+    <button type="button" class="secondary-button" disabled="@(_busy || !Active || string.IsNullOrWhiteSpace(Module))" @onclick="RefreshAsync">Refresh installed contract</button>
+    @if (_error is not null) { <p role="alert">@_error</p> }
+    @if (_response is { } response)
+    {
+        <p role="status">Contract version @response.Contract.Version from @response.PackageId.</p>
+        @if (BoundFingerprint is { Length: > 0 } fingerprint && fingerprint != response.Fingerprint)
+        { <p role="alert">The installed contract differs from this mapping's reviewed contract. Review before accepting the new contract; execution will reject the old binding.</p> }
+        @foreach (var end in new[] { ("Input", response.Contract.Input), ("Output", response.Contract.Output) })
+        {
+            if (end.Item2 is { } shape)
+            {
+                <details><summary>@end.Item1 shape: @shape.Kind</summary>
+                    <ul>
+                        @foreach (var entry in ModuleDataContractProjection.Entries(shape))
+                        {
+                            <li>@entry.Label: @entry.Shape.Kind; @(entry.Required ? "required" : "not marked required"); @(entry.Shape.Nullable is true ? "nullable" : entry.Shape.Nullable is false ? "non-nullable" : "nullability unknown") @entry.Shape.Reason</li>
+                        }
+                    </ul>
+                </details>
+            }
+        }
+        @if (Reviewed.HasDelegate)
+        {
+            <button type="button" class="secondary-button" disabled="@(!Active || _busy || BoundFingerprint == response.Fingerprint)" @onclick="ReviewAsync">Use this reviewed contract</button>
+            <p class="field-hint">Stores only a fingerprint in this mapping. A different installed JSON contract requires a new review; it does not pin the plugin binary or prove data compatibility.</p>
+        }
+        @if (ShapeSelected.HasDelegate && response.Contract.Output is { } output)
+        {
+            var entries = ModuleDataContractProjection.Entries(output);
+            <label>Output scope <select aria-label="Module contract output scope" @bind="_outputIndex">
+                @for (var index = 0; index < entries.Count; index++) { <option value="@index">@entries[index].Label (@entries[index].Shape.Kind)</option> }
+            </select></label>
+            <button type="button" class="secondary-button" disabled="@(!Active || _busy)" @onclick="SelectShapeAsync">@ShapeAction</button>
+            <p class="field-hint">The chosen scope supplies transient relative field hints only. Array-item scopes must match an explicitly chosen mapping scope; discovery does not infer repeats or validate data.</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public string Module { get; set; } = "";
+    [Parameter] public object? Owner { get; set; }
+    [Parameter] public string Snapshot { get; set; } = "";
+    [Parameter] public bool Active { get; set; } = true;
+    [Parameter] public string? BoundFingerprint { get; set; }
+    [Parameter] public EventCallback<ModuleDataContractResponseViewModel> Reviewed { get; set; }
+    [Parameter] public EventCallback<ModuleDataShapeViewModel> ShapeSelected { get; set; }
+    [Parameter] public string ShapeAction { get; set; } = "Use output fields as input hints";
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private object? _owner;
+    private string _signature = "";
+    private int _revision, _outputIndex;
+    private bool _busy, _disposed;
+    private string? _error;
+    private ModuleDataContractResponseViewModel? _response;
+    private string Signature => JsonSerializer.Serialize(new { Module, Snapshot, Active, MappingEditorActive });
+    protected override void OnParametersSet()
+    {
+        var signature = Signature;
+        if (ReferenceEquals(_owner, Owner) && _signature == signature) return;
+        _owner = Owner; _signature = signature; _revision++; _response = null; _error = null; _outputIndex = 0; _busy = false;
+    }
+    private bool Current(int revision, object? owner, string signature) => !_disposed && revision == _revision
+        && ReferenceEquals(owner, Owner) && signature == Signature && Active && (MappingEditorActive ?? true);
+    private async Task RefreshAsync()
+    {
+        if (_disposed || _busy || !Active || !(MappingEditorActive ?? true) || string.IsNullOrWhiteSpace(Module)) return;
+        var revision = ++_revision; var owner = Owner; var signature = Signature;
+        _busy = true; _error = null; _response = null;
+        try
+        {
+            var response = await ApiClient.GetModuleDataContractAsync(Module, _lifetime.Token);
+            if (!Current(revision, owner, signature)) return;
+            if (response.Contract is null || response.Contract.Version != 1 || response.Fingerprint is not { Length: 64 }
+                || response.Fingerprint.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+                || !string.Equals(response.ModuleId, Module, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The service returned an incompatible module contract.");
+            _response = response; _outputIndex = 0;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or NotSupportedException or JsonException or TaskCanceledException)
+        { if (Current(revision, owner, signature)) _error = "Unable to inspect installed contract: " + ex.Message; }
+        finally { if (revision == _revision) _busy = false; }
+    }
+    private Task ReviewAsync()
+    {
+        if (_response is null || !Current(_revision, _owner, _signature) || _busy) return Task.CompletedTask;
+        return Reviewed.InvokeAsync(_response);
+    }
+    private Task SelectShapeAsync()
+    {
+        if (_response?.Contract.Output is not { } output || !Current(_revision, _owner, _signature) || _busy) return Task.CompletedTask;
+        var entries = ModuleDataContractProjection.Entries(output);
+        if (_outputIndex < 0 || _outputIndex >= entries.Count) { _error = "Choose a current output scope."; return Task.CompletedTask; }
+        return ShapeSelected.InvokeAsync(entries[_outputIndex].Shape);
+    }
+    public void Dispose() { if (_disposed) return; _disposed = true; _revision++; _busy = false; _lifetime.Cancel(); _lifetime.Dispose(); }
+}

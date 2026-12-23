@@ -22,8 +22,11 @@ namespace Mulse.Modules.Sdk;
 /// </para>
 /// </remarks>
 /// <typeparam name="TIn">The strongly-typed shape this module expects each delivered payload to deserialize as.</typeparam>
-public abstract class TypedDeliverModule<TIn> : IDeliverModule
+public abstract class TypedDeliverModule<TIn> : IDeliverModule, IModuleDataContractProvider
 {
+    public ModuleDataContract DescribeDataContract()
+        => ModuleDataContracts.Describe(typeof(TIn), null, SerializerOptions);
+
     /// <summary>Serializer options used to deserialize each <typeparamref name="TIn"/> document. Defaults to <see cref="JsonSerializerDefaults.Web"/> (camelCase).</summary>
     protected virtual JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web);
 
@@ -49,6 +52,7 @@ public abstract class TypedDeliverModule<TIn> : IDeliverModule
         ModuleStepDefinition step,
         CancellationToken cancellationToken)
     {
+        ModuleDataContracts.ValidateBinding(this, step);
         foreach (var payload in batch.Payloads)
         {
             cancellationToken.ThrowIfCancellationRequested();

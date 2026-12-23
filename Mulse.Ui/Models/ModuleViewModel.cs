@@ -13,4 +13,5 @@ public sealed record ModuleViewModel(
     string PackageSourceKind = "",
     string AssemblyPath = "",
     bool SupportsPushTrigger = false,
-    bool SupportsConfirmation = false);
+    bool SupportsConfirmation = false,
+    bool SupportsDataContract = false);

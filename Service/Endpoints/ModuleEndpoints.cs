@@ -8,6 +8,7 @@ public static class ModuleEndpoints
 {
     public static WebApplication MapModuleEndpoints(this WebApplication app)
     {
+        Service.Mapping.ModuleDataContractDiscovery.MapModuleDataContractEndpoints(app);
         app.MapGet("/api/modules", Ok<ModuleResponse[]> (IModuleCatalog moduleCatalog, CancellationToken cancellationToken) =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -26,7 +27,8 @@ public static class ModuleEndpoints
                         MapProtocols(module.Descriptor.Recommendation),
                         MapCapabilities(module.Descriptor.Recommendation),
                         module.SupportsPushTrigger,
-                        module.SupportsConfirmation))
+                        module.SupportsConfirmation,
+                        module.SupportsDataContract))
                     .ToArray();
 
                 return TypedResults.Ok(response);

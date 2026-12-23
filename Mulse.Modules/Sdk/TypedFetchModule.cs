@@ -33,8 +33,11 @@ namespace Mulse.Modules.Sdk;
 /// </para>
 /// </remarks>
 /// <typeparam name="TOut">The strongly-typed shape of each document this module fetches.</typeparam>
-public abstract class TypedFetchModule<TOut> : IFetchModule
+public abstract class TypedFetchModule<TOut> : IFetchModule, IModuleDataContractProvider
 {
+    public ModuleDataContract DescribeDataContract()
+        => ModuleDataContracts.Describe(null, typeof(TOut), SerializerOptions);
+
     /// <summary>Serializer options used to serialize each <typeparamref name="TOut"/> item. Defaults to <see cref="JsonSerializerDefaults.Web"/> (camelCase).</summary>
     protected virtual JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web);
 
@@ -72,6 +75,7 @@ public abstract class TypedFetchModule<TOut> : IFetchModule
         ModuleStepDefinition step,
         CancellationToken cancellationToken)
     {
+        ModuleDataContracts.ValidateBinding(this, step);
         var items = await FetchAsync(context, input, step, cancellationToken).ConfigureAwait(false);
         var results = new List<IntegrationPayload>(items.Count);
 

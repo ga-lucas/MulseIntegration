@@ -53,6 +53,23 @@ public sealed class StructuredXmlShapeTests
         Assert.Contains("null", Assert.Throws<ArgumentException>(() => strict.Build(JsonNode.Parse("""{"x":null}"""), token)).Message);
     }
 
+    [Fact]
+    public void NestedRepeatsAndValuePoliciesAreExplicit()
+    {
+        var shape = StructuredXmlShape.Read("""{"root":{"name":"r","attributes":[{"name":"absent","path":"/absent","missing":"Omit"},{"name":"blank","path":"/null","null":"Empty"}],"children":[{"name":"group","path":"/groups","repeat":true,"children":[{"name":"entry","path":"/entries","repeat":true,"text":{"path":""}}]}]}}""");
+        var input = JsonNode.Parse("""{"null":null,"groups":[{"entries":["a","b"]},{"entries":[]}]}""");
+        var token = TestContext.Current.CancellationToken;
+        var output = XDocument.Parse(StructuredXml.Render(shape.Build(input, token), token));
+        Assert.Null(output.Root!.Attribute("absent"));
+        Assert.Equal(string.Empty, output.Root.Attribute("blank")!.Value);
+        var groups = output.Root.Elements("group").ToArray();
+        Assert.Equal(2, groups.Length);
+        Assert.Equal(new[] { "a", "b" }, groups[0].Elements("entry").Select(element => element.Value));
+        Assert.Empty(groups[1].Elements());
+        shape.Root!.Children[0].Path = "invalid";
+        Assert.Throws<ArgumentException>(() => shape.Build(input, token));
+    }
+
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"version\":2,\"root\":{\"name\":\"r\"}}")]
@@ -77,6 +94,12 @@ public sealed class StructuredXmlShapeTests
         Assert.Throws<ArgumentException>(() => scalar.Build(JsonNode.Parse("""{"value":{}}"""), token));
         var tooMany = new JsonArray(Enumerable.Range(0, StructuredXml.MaxNodes).Select(_ => (JsonNode?)JsonValue.Create(1)).ToArray());
         Assert.Throws<ArgumentException>(() => repeated.Build(new JsonObject { ["items"] = tooMany }, token));
+        var expanded = StructuredXmlShape.Read("""{"root":{"name":"r","children":[{"name":"a","text":{"path":"/v"}},{"name":"b","text":{"path":"/v"}},{"name":"c","text":{"path":"/v"}},{"name":"d","text":{"path":"/v"}}]}}""");
+        var largeInput = new JsonObject { ["v"] = new string('x', 300_000) };
+        Assert.Contains("size limit", Assert.Throws<ArgumentException>(() => expanded.Build(largeInput, token)).Message);
+        var omitted = StructuredXmlShape.Read("""{"root":{"name":"r","children":[{"name":"item","path":"/items","repeat":true,"null":"Omit"}]}}""");
+        var nulls = new JsonArray(Enumerable.Repeat<JsonNode?>(null, ParsedDataMapping.MaxOperations).ToArray());
+        Assert.Contains("operations", Assert.Throws<ArgumentException>(() => omitted.Build(new JsonObject { ["items"] = nulls }, token)).Message);
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
         cancelled.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => repeated.Build(new JsonObject(), cancelled.Token));

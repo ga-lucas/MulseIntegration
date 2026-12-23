@@ -144,7 +144,7 @@ use `IModuleInvoker`. Loading/unloading stays operator-controlled and active/sav
 | `Mulse.Dbms.SqlServer` | `sql-server-lookup-fetch` uses upstream parsed IDs for a parameterized lookup; `sql-server-execute-deliver` executes SQL text/stored procedures with JSON-to-parameter binding per payload. | Build and load plugin. |
 | `Mulse.Hl7` | `hl7-parse` and `hl7-render` for HL7 v2 ER7 text/normalized JSON. | Build and load plugin. |
 | `Mulse.Excel` | `excel-parse` and `excel-render` for XLS/XLSX worksheets. | Build and load plugin. |
-| `Mulse.SamplePlugin` | Reference raw/typed fetch, parse, augment, render and deliver modules, `regex-replace-transform`, and the `sample-text-batch-render` UTF-8 header/body/trailer combiner. | Build and load plugin; examples, not required for normal flows. |
+| `Mulse.SamplePlugin` | Reference raw/typed fetch, parse, augment, render and deliver modules, `sample-plugin-typed-map` for typed order summaries, `regex-replace-transform`, and the `sample-text-batch-render` UTF-8 header/body/trailer combiner. | Build and load plugin; examples, not required for normal flows. |
 
 The **Modules** page and `GET /api/modules` expose the loaded catalog, setting descriptors, defaults,
 formats/protocols/capabilities and package ownership. They are the reference for each module's accepted
@@ -154,8 +154,53 @@ For custom modules, reference `Mulse.Modules`, implement the relevant contract, 
 `IModuleInstaller` using `AddFetch`, `AddParse`, `AddOrchestrationAugment`, `AddRender`, `AddDeliver` or
 `AddTransform`. Optional SDK base classes (`TypedFetchModule<TOut>`, `TypedParseModule<TOut>`,
 `TypedAugmentModule<TIn,TOut>`, `TypedRenderModule<TIn>`, `TypedDeliverModule<TIn>`) handle the structured
-JSON payload convention. Publish all plugin dependencies beside its DLL and keep SDK/host contracts
-compatible. Modules execute with the Service process's permissions; loading is not sandboxing.
+JSON payload convention. `TypedTransformModule<TIn,TOut>` accepts exactly one isolated JSON value for a
+whole-record or nested mapping; a null return omits the target using the ordinary transform semantics.
+Publish all plugin dependencies beside its DLL and keep SDK/host contracts compatible. Modules execute
+with the Service process's permissions; loading is not sandboxing.
+
+### Declared data contracts and typed custom mappings
+
+`GET /api/modules` exposes the optional `supportsDataContract` capability. All six typed SDK bases implement
+`IModuleDataContractProvider`; raw modules may opt in deliberately. `GET /api/modules/{moduleId}/data-contract`
+leases the currently installed module using its existing kind and returns a versioned input/output JSON shape,
+package identity and fingerprint with `Cache-Control: no-store`. Fetch/parse expose output, augment/transform
+expose both ends, and render/deliver expose input. It does not run processing functions or read data-property
+values; constructors and metadata providers are still trusted plugin code. Unsupported or invalid declarations
+return explicit errors, and a missing module returns 404.
+
+Metadata follows JSON names/options, required-member markers, available nullability, arrays and string-keyed
+dictionaries. Numeric output configured as strings is described as strings. Recursive, custom-converter,
+polymorphic, extension-data, unsupported and over-limit shapes remain explicitly unknown rather than guessed.
+Metadata inspection has an eight-level, 256-node/property budget per end, with explicit unknown limit markers;
+.NET 8 lacks the newer property-nullability metadata, and collection-item/root reference nullability may remain
+unknown. These are declarations and hints, not runtime value validation. The host copies responses into shared
+DTOs and keeps no plugin-type cache. Collectible CLR types require a directly supplied package-local
+`JsonSerializerContext` for SDK inspection: reflection and wrapped resolvers report unknown instead of
+populating process-wide reflection-emission caches that could prevent unload. Generated starters already use
+this pattern; raw providers may supply explicit JSON-only declarations.
+
+In parsed-data **Protocol**, open **Use an installed module's output structure**, refresh the catalog and inspect
+a module. Select an output scope to supply transient relative source-tree hints. Choose repeated-item scope
+explicitly; no array indices, repeat cardinality or validation schema are inferred. These hints are not saved.
+Open **Build a custom mapping plugin (developer)** to generate an editable C# project ZIP from one non-sensitive
+object example, nested object or first non-null repeated item. Samples produce optional/nullable properties;
+unknown null/empty-array types use `JsonNode?`, and duplicate or heterogeneous shapes require correction.
+Only structure/names, not sample values, enter the generated files. Review `InputData`/`OutputData`, implement
+the method, adjust the SDK project reference, build outside the host and install through **Module Packages**.
+The service never compiles or installs generated code automatically.
+
+In **Design**, select a field and open **Add a custom typed mapping**. Refresh installed mapping plugins,
+choose one, inspect its declared ends and select **Use this reviewed contract**. This appends a normal chain
+step using the previous value, leaving prior steps and conditions intact. A whole-record source performs an
+entire map; an object or explicit repeat scope performs a sub-map. Advanced transform settings expose the
+same optional review. Save the flow to persist the step; previews still require explicit plugin trust.
+
+Review stores only `__dataContract`, the SHA-256 fingerprint of the declared JSON structure. An invalid or
+changed binding fails before typed processing; matching bindings survive ordinary reload. The fingerprint
+is not a code-version pin or proof of behavior/data compatibility. Unbound existing typed modules retain their
+behavior. Reload uses the existing catalog replacement and old-lease draining, with active/saved-dependency
+protection for explicit unload; no separate loader or live compilation path is introduced.
 
 ## Execution, triggers and retries
 
@@ -1262,6 +1307,44 @@ The optional `StructuredAugmentModule` SDK base implements the existing augment 
 Elements use expanded names (`{namespace}local` where applicable), ordered attributes with `name` and `value`, and ordered children. Children can be elements, text, CDATA, comments or processing instructions; declarations retain version, encoding and standalone fields. Namespace declarations are attributes. This preserves XML structure and mixed-content order, not original bytes: prefixes may change, entity and character references are expanded, and lexical details such as quotes, empty-element tag spelling and line endings are not guaranteed. DTDs are prohibited. XML payloads are read from bytes using XML encoding detection, including supported declared encodings without a byte-order mark; module authors can use `StructuredXml.ParseBytes` for the same behavior. The renderer writes UTF-8 bytes and changes a present encoding declaration to UTF-8. Both adapters enforce a maximum of 1,000,000 serialized structured characters, 10,000 XML nodes and attributes, and depth 24 from the root element; XML rendering is additionally limited to 4,000,000 output characters. Invalid trees and unknown versions are rejected.
 
 The existing parsed-data mapper can read or build this tree, including through transform modules. Its output is an array: the renderer requires exactly one record in a top-level array, then applies an optional JSON Pointer relative to that record. For a mapping that places its document in `document`, set the path to `/document`; leave it blank if the document itself is the record. Empty or multi-record arrays are errors; debatch or otherwise select exactly one record per payload. These separate modules retain the existing payload and metadata contracts, so the tree is serialized between stages. The tree's structural fields are currently exposed as ordinary JSON fields; this is a low-level integration path, not yet a natural visual XML mapping experience or general XSLT conversion. `StructuredXml.Parse` and `StructuredXml.Render` expose the same representation directly for module authors.
+
+#### Explicit XML output shapes (early, opt-in)
+
+**Render XML from a structured shape** (`structured-xml-shape-render`) builds a structured XML document from a JSON record using its required `shapeJson` setting. It can follow the existing parsed-data map; a top-level array must contain exactly one mapped record. Empty and multiple records are errors, not silently discarded. It is not automatically recommended in place of existing XML renderers and does not change existing maps.
+
+In Mapping, select this renderer directly or inside a renderer pipeline or choice. The same shape editor is available for nested pipeline and choice renderers in Flow. Its four views keep setup and detail away from the canvas:
+
+- **Protocol:** optionally supply a temporary JSON sample and discover source choices. Repeated values use the first non-null sample item as a hint, not a schema; discovery does not create connections or persist sample values.
+- **Design:** start with a root name and add empty, text, nested-object or repeating elements and attributes. A new output remains selected in its parent canvas. Drag a source onto it, or select both fields and choose **Connect selected fields**. The connection-kind dropdown distinguishes scalar values, object scopes and explicit array repeats. Choose **Open selected output** to map relative values inside an object or repeated item, and **Back to parent output** to return. Nested scopes and existing different bindings are preserved; duplicate output names must be disambiguated in settings rather than connected by guesswork. Disclose **Output settings** for names, manual JSON Pointers and missing/null policies. Undo/redo covers at most 32 draft edits and resets after successful application; it does not undo flow saves.
+- **Source:** edit the authoritative JSON or download the applied shape as `xml-output-shape.json`. Unsupported or invalid source remains unchanged instead of being partially converted. Unapplied guided names or shape changes must be applied or discarded before source editing or download.
+- **Test:** preview the current draft with the Protocol sample. Synthetic preview uses the production renderer only; it does not fetch data, resolve stored values, run plugins or deliver output. Changing the sample, scope, shape, view or owner invalidates an in-flight result.
+
+Validate and apply the shape in Design, then save the flow. Unapplied names and shape changes block saving and can be copied or discarded from the mapping-drafts banner. This is bounded graphical JSON-to-XML authoring, not automatic shape conversion or a general XML/XSLT mapper.
+
+For example, this shape produces one `order` element per item, an `id` attribute, a nested `sku` element, and an empty `note` when it is missing or null:
+
+```json
+{
+  "version": 1,
+  "root": {
+    "name": "orders",
+    "children": [{
+      "name": "order", "path": "/items", "repeat": true,
+      "attributes": [{ "name": "id", "path": "/id" }],
+      "children": [
+        { "name": "sku", "text": { "path": "/sku" } },
+        { "name": "note", "text": { "path": "/note", "missing": "Empty", "null": "Empty" } }
+      ]
+    }]
+  }
+}
+```
+
+With `{"items":[{"id":"7","sku":"A"}]}`, the result is `<orders><order id="7"><sku>A</sku><note></note></order></orders>` (empty-element spelling can vary). Each element's `path` is a JSON Pointer relative to its parent's selected value; the default empty path selects that value itself. Its attributes, text and child paths are relative to the selected element value or repeated item. Array paths require `repeat: true`; an empty array produces no elements, and a non-array is an error. Repeats may be nested. Names are XML expanded names such as `{urn:orders}order`; namespace declarations are generated, not authored as attributes. Element and attribute order follows the shape. Values must be strings, numbers or booleans; booleans use lowercase JSON spelling.
+
+Each element or value may set separate `missing` and `null` policies: `Error` (default), `Omit`, or `Empty`. For an element, `Empty` emits an empty element without evaluating its attributes or children; for an attribute or text value it emits an empty string. A repeated null item uses that element's null policy. The root must produce exactly one element and cannot repeat or use `Omit`. An element can contain text or child elements, but not both; mixed content, explicit prefix selection, XML declarations and XSD validation are not supported by this shape. Constants and transforms can be produced by the preceding parsed-data map.
+
+Shapes are limited to 262,144 characters and 256 total element/value rules, with at most 100,000 construction operations and the structured XML size, node and depth limits applied during construction. The renderer preserves metadata and outputs UTF-8 XML; it still serializes at flow boundaries. Module authors can use `StructuredXmlShape.Read` and `Build` to create the same independent versioned tree in memory. This bounded JSON-to-XML capability is not yet a universal visual mapping model or general XSLT conversion.
 
 #### Visual nested templates, conditions and transform chains
 

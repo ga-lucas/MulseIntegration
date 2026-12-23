@@ -53,7 +53,8 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
     public IReadOnlyList<ModuleCatalogEntry> GetAll()
         => _fetchModules.Values.Cast<IModule>().Concat(_parseModules.Values).Concat(_augmentModules.Values)
             .Concat(_renderModules.Values).Concat(_deliverModules.Values).Concat(_transformModules.Values)
-            .Select(module => new ModuleCatalogEntry("test-package", RuntimePackageSourceKind.BuiltIn, "test.dll", module.Descriptor)).ToArray();
+            .Select(module => new ModuleCatalogEntry("test-package", RuntimePackageSourceKind.BuiltIn, "test.dll", module.Descriptor,
+                SupportsDataContract: module is IModuleDataContractProvider)).ToArray();
 
     public IReadOnlyList<ModulePackageInfo> GetPackages() => throw new NotSupportedException();
 
@@ -96,7 +97,8 @@ internal sealed class FakeExecutableModuleCatalog : IModuleCatalog
             throw new InvalidOperationException($"No fake module registered for id '{moduleId}'.");
         }
 
-        var entry = new ModuleCatalogEntry("test-package", RuntimePackageSourceKind.BuiltIn, "test.dll", module.Descriptor);
+        var entry = new ModuleCatalogEntry("test-package", RuntimePackageSourceKind.BuiltIn, "test.dll", module.Descriptor,
+            SupportsDataContract: module is IModuleDataContractProvider);
         return ValueTask.FromResult(new ModuleLease<TModule>(module, entry, static () => ValueTask.CompletedTask));
     }
 }

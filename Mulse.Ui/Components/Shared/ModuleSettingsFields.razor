@@ -19,6 +19,10 @@
         {
             <XmlRulePolicyEditor PolicyJson='@(Settings.GetValueOrDefault(setting.Key, ""))' PolicyJsonChanged="value => Set(setting.Key, value)" />
         }
+        else if (Descriptor.Id.Equals("structured-xml-shape-render", StringComparison.OrdinalIgnoreCase) && setting.Key == "shapeJson")
+        {
+            <StructuredXmlShapeEditor Owner="Settings" Value='@Settings.GetValueOrDefault(setting.Key, "")' ValueChanged="value => Set(setting.Key, value)" References="References" />
+        }
         else
         {
             <ReferenceInput @key="(Descriptor.Id, setting.Key)" SettingKey="@setting.Key" Label="@setting.Label" InputKind="@setting.InputKind" Options="setting.Options" References="References"

@@ -139,7 +139,7 @@ public partial class Designer : IAsyncDisposable
     private bool IsExistingFlow => !string.IsNullOrWhiteSpace(FlowId);
 
     private List<FlowNode> MappingNodes => _nodes.Where(node => IsParsedMappingNode(node)
-        || (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render" or "render-dispatch" or "render-pipeline")
+        || (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render" or "render-dispatch" or "render-pipeline" or "structured-xml-shape-render")
         || node.ModuleId is "map-dispatch-augment" or "odx-program-augment" || IsNativeAugment(node)).ToList();
     private string? ActiveMappingNodeId => MappingNodes.FirstOrDefault(node => node.Id == _selectedMappingNodeId)?.Id ?? MappingNodes.FirstOrDefault()?.Id;
 

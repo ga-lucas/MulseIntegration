@@ -15,6 +15,7 @@ public partial class Designer
         {
             "xml-mapping-render" => "graphical native XML editor",
             "xslt-render" => "source-authoritative XSLT; supported inline fields require proposal review",
+            "structured-xml-shape-render" => "guided structured XML output shape",
             "render-dispatch" or "map-dispatch-augment" => "renderer choices and nested maps; preview support depends on the selected backend",
             "render-pipeline" => "ordered renderer stages and nested maps; preview supports a restricted subset",
             "odx-program-augment" => "read-only ODX source inventory with configured choice and send-pipeline editors; navigation does not validate bindings",

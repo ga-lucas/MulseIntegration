@@ -759,7 +759,8 @@ public sealed class ModuleCatalog : IModuleCatalog
                     sourceAssemblyPath,
                     module.Descriptor,
                     module is IPushTriggeredFetchModule,
-                    module is IConfirmedDeliveryModule { IsConfirmationAvailable: true });
+                    module is IConfirmedDeliveryModule { IsConfirmationAvailable: true },
+                    module is IModuleDataContractProvider);
 
                 package.Modules.Add(entry.Descriptor.Id, new RegisteredModule(entry, registration.ImplementationType, package));
             }

@@ -1160,6 +1160,10 @@
                 {
                     <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit parsed-data mapping</button>
                 }
+                else if (node.Stage == NodeStage.Render && node.ModuleId == "structured-xml-shape-render")
+                {
+                    <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit XML output shape</button>
+                }
                 else if (node.ModuleId == "xml-rules-augment")
                 {
                     <label class="field-label">Input source (blank means all payloads)</label>
@@ -1193,8 +1197,10 @@
                     <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open embedded ODX maps in Mapping</button>
                     <p>Native durable subset: supported filters and scoped receive/send correlations execute with explicit bindings. Original helpers, transaction scopes and full source translation remain incomplete. Private source JSON is editable below; this does not approve imported execution.</p>
                     @RenderSettingsEditor(catalogModule?.Settings.Where(setting => setting.Key is not ("casesJson" or "sendsJson")).ToArray(), node.Settings)
-                    <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" OdxMode="true" />
-                    <OdxSendEditor @key='(node.Id, "sends")' Settings="node.Settings" Modules="_modules" References="_configReferences" />
+                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)(!_showMappingDesigner && !_showAugmentDesigner))">
+                        <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" OdxMode="true" />
+                        <OdxSendEditor @key='(node.Id, "sends")' Settings="node.Settings" Modules="_modules" References="_configReferences" />
+                    </CascadingValue>
                 }
                 else if (IsNativeAugment(node))
                 {
@@ -1205,7 +1211,9 @@
                 else if (node.ModuleId == "render-pipeline")
                 {
                     <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open renderer stages in Mapping</button>
-                    <RenderPipelineEditor @key="node.Id" Owner="node.Settings" Value="@node.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => node.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)(!_showMappingDesigner && !_showAugmentDesigner))">
+                        <RenderPipelineEditor @key="node.Id" Owner="node.Settings" Value="@node.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => node.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                    </CascadingValue>
                 }
                 else if (node.ModuleId is "render-dispatch" or "map-dispatch-augment")
                 {
@@ -1214,7 +1222,9 @@
                         <p>The selected map replaces the working payload here. Later augments must accept its output format; this step does not deliver messages.</p>
                     }
                     <button type="button" class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Open map choices in Mapping</button>
-                    <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" SettingsModule="@node.ModuleId" />
+                    <CascadingValue Name="MappingEditorActive" Value="@((bool?)(!_showMappingDesigner && !_showAugmentDesigner))">
+                        <RenderDispatchEditor @key="node.Id" Settings="node.Settings" Modules="_modules" References="_configReferences" SettingsModule="@node.ModuleId" />
+                    </CascadingValue>
                 }
                 else
                 {
@@ -1474,6 +1484,10 @@
                         else if (mapNode.ModuleId == "render-pipeline")
                         {
                             <RenderPipelineEditor Owner="mapNode.Settings" Value="@mapNode.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => mapNode.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                        }
+                        else if (mapNode.ModuleId == "structured-xml-shape-render")
+                        {
+                            <StructuredXmlShapeEditor Owner="mapNode.Settings" Value='@mapNode.Settings.GetValueOrDefault("shapeJson", "")' ValueChanged='value => mapNode.Settings["shapeJson"] = value' References="_configReferences" />
                         }
                         else
                         {

@@ -11,6 +11,8 @@ public static class DesignerEndpoints
     public static WebApplication MapDesignerEndpoints(this WebApplication app)
     {
         Service.Mapping.ParsedDataMappingEndpoints.MapParsedDataMappingEndpoints(app);
+        Service.Mapping.StructuredXmlShapeEndpoints.MapStructuredXmlShapeEndpoints(app);
+        Service.Mapping.MappingPluginScaffold.MapMappingPluginScaffoldEndpoints(app);
         app.MapPost("/api/flow-designer/xslt/visual-proposal", (XsltVisualProposalRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";

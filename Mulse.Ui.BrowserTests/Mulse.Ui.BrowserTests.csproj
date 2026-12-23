@@ -18,5 +18,6 @@
 	</PackageReference>
 	<Using Include="Xunit" />
 	<ProjectReference Include="..\Mulse.Ui.Tests\BrowserHarness\Mulse.Ui.BrowserHarness.csproj" />
+	<ProjectReference Include="..\Mulse.SamplePlugin\Mulse.SamplePlugin.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

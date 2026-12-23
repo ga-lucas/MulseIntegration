@@ -7,7 +7,7 @@ public sealed class StructuredXmlShapeRenderModule : IRenderModule, IReplaySafeM
 {
     public ModuleDescriptor Descriptor { get; } = new(
         "structured-xml-shape-render", "Render XML from a structured shape", ModuleKind.Render,
-        "Builds an XML document from a JSON record using an explicit nested XML shape. This is an opt-in, source-configured feature.",
+        "Builds an XML document from a JSON record using an explicit nested XML shape. This is an opt-in feature.",
         [new("shapeJson", "XML output shape", "Versioned JSON shape with explicitly named XML elements, attributes and repeats. A top-level result array must contain exactly one record.", true, ModuleSettingInputKind.TextArea)]);
 
     public Task<IntegrationBatch> RenderAsync(FlowExecutionContext context, IntegrationBatch batch, ModuleStepDefinition step, CancellationToken cancellationToken)

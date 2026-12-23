@@ -16,4 +16,5 @@ public sealed record ModuleResponse(
     IReadOnlyList<string> Protocols,
     IReadOnlyList<string> Capabilities,
     bool SupportsPushTrigger = false,
-    bool SupportsConfirmation = false);
+    bool SupportsConfirmation = false,
+    bool SupportsDataContract = false);
