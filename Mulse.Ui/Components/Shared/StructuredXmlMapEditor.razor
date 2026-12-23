@@ -1,0 +1,145 @@
+@using System.Text.Json
+@using Mulse.Ui.Models
+@using Mulse.Ui.Services
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<section class="structured-xml-map-editor" aria-label="Structured XML mapping workspace">
+    <p class="field-hint">This map uses the shared structured-data engine, not the legacy XML map/XSLT compiler. It parses XML into an explicit tree, maps fields with xml:/ selectors, then builds the output from a separate XML shape. Existing maps are not converted or changed.</p>
+    <details open>
+        <summary>1. Map XML source fields to a record</summary>
+        <p class="field-hint">Discover paths from a raw XML sample in Protocol. The sample parser is used for inspection only; this render step parses each production input itself.</p>
+        <ParsedDataMappingEditor Settings="_mappingSettings" Sources="_sampleParsers" TransformModules="TransformModules" References="References" FixedInputFormat="Json" HideSourceSelector="true" MappingJsonChanged="OnMappingJsonChanged" />
+    </details>
+    <details open>
+        <summary>2. Build XML from the mapped record</summary>
+        <StructuredXmlShapeEditor Owner="Settings" Value='@Settings.GetValueOrDefault("shapeJson", "")' ValueChanged="SetShapeAsync" References="References" />
+    </details>
+    <StructuredXmlSchemaContractsEditor Settings="Settings" Changed="OnContractsChanged" />
+    <details>
+        <summary>4. Test the complete XML map</summary>
+        <label>Sample XML input <textarea class="sample-textarea" aria-label="Structured XML map sample input" @oninput="SampleChanged">@_sample</textarea></label>
+        <label>Expected XML output (optional) <textarea class="sample-textarea" aria-label="Structured XML map expected output" @oninput="ExpectedChanged">@_expected</textarea></label>
+        <label class="field-hint"><input type="checkbox" checked="@_allowTrustedPlugins" @onchange="TrustChanged" /> I trust and allow configured transform plugins to execute for this preview</label>
+        <button type="button" class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(_sample))" @onclick="PreviewAsync">Preview complete XML map</button>
+        @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+        @if (_preview is { } preview)
+        {
+            @if (preview.ExecutionWarning is not null) { <p class="warning-panel">@preview.ExecutionWarning</p> }
+            @if (preview.MatchesExpected is { } matches) { <p role="status">Expected XML @(matches ? "matches" : "does not match") the output.</p> }
+            @foreach (var output in preview.Outputs) { <pre aria-label="Structured XML map output">@output.Content</pre> }
+        }
+    </details>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private static readonly IReadOnlyList<ParsedMappingSourceViewModel> _sampleParsers =
+        [new("structured-xml-map-sample", "structured-xml-parse", new Dictionary<string, string>())];
+    private readonly Dictionary<string, string> _mappingSettings = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string>? _owner;
+    private string? _mappingJson, _shapeJson;
+    private string _sample = "", _expected = "";
+    private int _previewRevision;
+    private bool _allowTrustedPlugins, _busy, _disposed;
+    private string? _error;
+    private MappingRuntimePreviewResponseViewModel? _preview;
+    private CancellationTokenSource? _previewCancellation;
+
+    protected override void OnParametersSet()
+    {
+        var mappingJson = Settings.GetValueOrDefault("mappingJson", "");
+        var shapeJson = Settings.GetValueOrDefault("shapeJson", "");
+        if (_disposed || ReferenceEquals(_owner, Settings) && _mappingJson == mappingJson && _shapeJson == shapeJson) return;
+        _owner = Settings;
+        _mappingJson = mappingJson;
+        _shapeJson = shapeJson;
+        _mappingSettings.Clear();
+        _mappingSettings["mappingJson"] = _mappingJson;
+        _mappingSettings["inputFormat"] = "Json";
+        _mappingSettings["sourceId"] = "";
+        InvalidatePreview();
+    }
+
+    private async Task OnMappingJsonChanged(string value)
+    {
+        if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        Settings["mappingJson"] = _mappingSettings["mappingJson"] = _mappingJson = value;
+        InvalidatePreview();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task SetShapeAsync(string value)
+    {
+        if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        Settings["shapeJson"] = _shapeJson = value;
+        InvalidatePreview();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task OnContractsChanged()
+    {
+        if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        InvalidatePreview();
+        await Changed.InvokeAsync();
+    }
+
+    private void SampleChanged(ChangeEventArgs args) { _sample = args.Value?.ToString() ?? ""; InvalidatePreview(); }
+    private void ExpectedChanged(ChangeEventArgs args) { _expected = args.Value?.ToString() ?? ""; InvalidatePreview(); }
+    private void TrustChanged(ChangeEventArgs args) { _allowTrustedPlugins = args.Value is bool trusted && trusted; InvalidatePreview(); }
+
+    private void InvalidatePreview()
+    {
+        _previewRevision++;
+        _previewCancellation?.Cancel();
+        _preview = null;
+        _error = null;
+        _busy = false;
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_disposed || _busy || string.IsNullOrWhiteSpace(_sample) || !ReferenceEquals(_owner, Settings)) return;
+        var revision = ++_previewRevision;
+        var owner = Settings;
+        var signature = JsonSerializer.Serialize(new { Settings, _sample, _expected, _allowTrustedPlugins });
+        var cancellation = _previewCancellation = new CancellationTokenSource();
+        _busy = true;
+        _error = null;
+        _preview = null;
+        var expected = string.IsNullOrWhiteSpace(_expected) ? null : new[] { _expected };
+        var request = new MappingRuntimePreviewRequestViewModel(1, "structured-xml-map-render", "Synthetic",
+            new Dictionary<string, string>(Settings, StringComparer.OrdinalIgnoreCase),
+            [new("sample.xml", _sample, "application/xml", new Dictionary<string, string>())], expected,
+            _allowTrustedPlugins, expected is null ? null : ["application/xml"]);
+        bool IsCurrent() => !_disposed && revision == _previewRevision && ReferenceEquals(owner, Settings)
+            && signature == JsonSerializer.Serialize(new { Settings, _sample, _expected, _allowTrustedPlugins });
+        try
+        {
+            var result = await ApiClient.PreviewMappingRuntimeAsync(request, cancellation.Token);
+            if (IsCurrent()) _preview = result;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or NotSupportedException or JsonException or TaskCanceledException)
+        { if (IsCurrent()) _error = "Unable to preview structured XML map: " + ex.Message; }
+        finally
+        {
+            if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null;
+            cancellation.Dispose();
+            if (IsCurrent()) _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _previewCancellation?.Cancel();
+        _previewCancellation?.Dispose();
+        _previewCancellation = null;
+    }
+}

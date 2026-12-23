@@ -22,6 +22,8 @@ public sealed class ParsedDataFieldMap
     public string Kind { get; set; } = "Field";
     public string ConstantJson { get; set; } = "null";
     public string Missing { get; set; } = "Error";
+    public string DefaultJson { get; set; } = "null";
+    public bool FirstOccurrence { get; set; }
     public string TransformModule { get; set; } = string.Empty;
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInput> TransformInputs { get; set; } = [];
@@ -88,8 +90,9 @@ public static class ParsedDataMapping
         if (map.Fields is null || map.InputFields is null || map.OutputFields is null
             || map.Fields.Count > MaxFields || map.InputFields.Count > MaxFields || map.OutputFields.Count > MaxFields)
             throw new ArgumentException($"Mapping lists must contain at most {MaxFields} fields.");
-        Segments(map.RecordPath);
-        foreach (var path in map.InputFields.Concat(map.OutputFields)) Segments(path);
+        SourceSegments(map.RecordPath);
+        foreach (var path in map.InputFields) SourceSegments(path);
+        foreach (var path in map.OutputFields) Segments(path);
         var count = 0;
         ValidateFields(map.Fields, 1, 0, ref count);
         return map;
@@ -103,27 +106,36 @@ public static class ParsedDataMapping
         {
             if (field is null) throw new ArgumentException("Mapping fields cannot be null.");
             if (++count > MaxFields) throw new ArgumentException($"Mapping supports at most {MaxFields} fields across all nesting levels.");
-            Segments(field.SourcePath);
+            SourceSegments(field.SourcePath);
             ValidateScope(field.SourceScope);
             var target = Segments(field.TargetPath);
             if (target.Length == 0) throw new ArgumentException("Every mapping needs a non-root target path.");
             if (outputDepth + target.Length > 32) throw new ArgumentException("Nested output paths exceed 32 levels.");
             if (field.Kind is not ("Field" or "Constant" or "Transform" or "Object" or "Array")) throw new ArgumentException($"Unknown mapping kind '{field.Kind}'.");
-            if (field.Missing is not ("Error" or "Omit" or "Null")) throw new ArgumentException($"Unknown missing-field policy '{field.Missing}'.");
+            if (field.Missing is not ("Error" or "Omit" or "Null" or "Default")) throw new ArgumentException($"Unknown missing-field policy '{field.Missing}'.");
+            if (field.Missing == "Default")
+            {
+                if (field.Kind != "Field") throw new ArgumentException($"Missing-value defaults at '{field.TargetPath}' require a direct scalar field mapping.");
+                ParseJson(field.DefaultJson);
+            }
+            else if (field.DefaultJson != "null") throw new ArgumentException($"DefaultJson at '{field.TargetPath}' is only valid with the Default missing-value policy.");
+            if (field.FirstOccurrence && (field.Kind != "Field" || !StructuredXml.IsStructuredPath(field.SourcePath) || field.SourcePath == "xml:/"))
+                throw new ArgumentException($"First-occurrence selection at '{field.TargetPath}' requires a structured XML scalar field path.");
             if (field.Kind == "Constant") ParseJson(field.ConstantJson);
             if (field.Fields is null || field.Conditions is null || field.Conditions.Count > MaxConditions
                 || field.TransformChain is null || field.TransformChain.Count > MaxChainSteps)
                 throw new ArgumentException($"Child fields, conditions and transform chains must be non-null; at most {MaxConditions} conditions and {MaxChainSteps} chain steps are supported.");
             if (field.InputFields is null || field.OutputFields is null || field.InputFields.Count > MaxFields || field.OutputFields.Count > MaxFields)
                 throw new ArgumentException($"Nested field lists must contain at most {MaxFields} paths.");
-            foreach (var path in field.InputFields.Concat(field.OutputFields)) Segments(path);
+            foreach (var path in field.InputFields) SourceSegments(path);
+            foreach (var path in field.OutputFields) Segments(path);
             if (field.ConditionMatch is not ("All" or "Any")) throw new ArgumentException("Condition match must be All or Any.");
             if (field.Otherwise is not ("Omit" or "Null" or "Constant")) throw new ArgumentException("Otherwise must be Omit, Null or Constant.");
             if (field.Otherwise == "Constant") ParseJson(field.OtherwiseJson);
             foreach (var condition in field.Conditions)
             {
                 if (condition is null) throw new ArgumentException("Conditions cannot be null.");
-                Segments(condition.SourcePath);
+                SourceSegments(condition.SourcePath);
                 ValidateScope(condition.SourceScope);
                 if (condition.Operator is not ("Exists" or "Missing" or "IsNull" or "IsNotNull" or "Equals" or "NotEquals"
                     or "GreaterThan" or "GreaterOrEqual" or "LessThan" or "LessOrEqual" or "Contains" or "StartsWith" or "EndsWith"))
@@ -158,7 +170,7 @@ public static class ParsedDataMapping
         {
             if (input is null || (input.Kind is not ("Field" or "Constant") && !(allowPrevious && input.Kind == "Previous")))
                 throw new ArgumentException("Transform inputs must be fields or JSON constants (or Previous for chain steps); nested transforms are not supported.");
-            Segments(input.SourcePath);
+            SourceSegments(input.SourcePath);
             ValidateScope(input.SourceScope);
             if (input.Kind == "Constant") ParseJson(input.ConstantJson);
         }
@@ -207,9 +219,15 @@ public static class ParsedDataMapping
     {
         cancellationToken.ThrowIfCancellationRequested();
         var data = Normalize(text, format);
-        var rows = Rows(data, recordPath);
+        var rows = Rows(data, recordPath, cancellationToken);
         var fields = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in rows) Discover(row, string.Empty, fields, 0, cancellationToken);
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (row is not null && (StructuredXml.IsStructuredDocument(row) || StructuredXml.IsStructuredElement(row)))
+                foreach (var path in StructuredXml.DiscoverPaths(row, cancellationToken)) fields.Add(path);
+            else Discover(row, string.Empty, fields, 0, cancellationToken);
+        }
         return new(data?.ToJsonString() ?? "null", fields.Order(StringComparer.Ordinal).ToArray(), rows.Count);
     }
 
@@ -247,7 +265,7 @@ public static class ParsedDataMapping
     {
         cancellationToken.ThrowIfCancellationRequested();
         var map = PrepareMap(mappingJson, moduleInvoker, context);
-        var rows = Rows(CheckNormalizedSize(data), map.RecordPath);
+        var rows = Rows(CheckNormalizedSize(data), map.RecordPath, cancellationToken);
         if (rows.Count != 1) throw new ArgumentException("Single-record mapping requires exactly one selected input record.");
         var result = await MapRowsAsync(map, rows, cancellationToken, moduleInvoker, context).ConfigureAwait(false);
         var output = result[0]!.AsObject();
@@ -266,7 +284,7 @@ public static class ParsedDataMapping
 
     private static Task<JsonArray> MapNormalizedAsync(ParsedDataMap map, JsonNode? data, CancellationToken cancellationToken,
         IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
-        => MapRowsAsync(map, Rows(data, map.RecordPath), cancellationToken, moduleInvoker, context);
+        => MapRowsAsync(map, Rows(data, map.RecordPath, cancellationToken), cancellationToken, moduleInvoker, context);
 
     private static async Task<JsonArray> MapRowsAsync(ParsedDataMap map, IReadOnlyList<JsonNode?> rows, CancellationToken cancellationToken,
         IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
@@ -293,6 +311,7 @@ public static class ParsedDataMapping
     private sealed class MappingState(IModuleInvoker? invoker, FlowExecutionContext? context, CancellationToken cancellationToken)
     {
         private int _operations, _valueCharacters;
+        public CancellationToken CancellationToken => cancellationToken;
         public void Tick()
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -359,7 +378,28 @@ public static class ParsedDataMapping
         }
         else
         {
-            if (!ReadValue(scope, field.Kind, field.SourceScope, field.SourcePath, field.ConstantJson, null, field.Missing, location, out value)) return (false, null);
+            if (field.Kind == "Field" && (field.Missing == "Default" || field.FirstOccurrence))
+            {
+                var found = TryRead(scope.Select(field.SourceScope), field.SourcePath, out value, cancellationToken: state.CancellationToken);
+                if (!found)
+                {
+                    if (field.Missing == "Default") value = ParseJson(field.DefaultJson);
+                    else if (field.Missing == "Error") throw new ArgumentException($"Source field '{field.SourcePath}' is missing in {location}.");
+                    else if (field.Missing == "Omit") return (false, null);
+                    else value = null;
+                }
+            }
+            else if (!ReadValue(scope, field.Kind, field.SourceScope, field.SourcePath, field.ConstantJson, null, field.Missing, location, state.CancellationToken, out value)) return (false, null);
+            if (field.FirstOccurrence && value is JsonArray matches)
+            {
+                if (matches.Count == 0)
+                {
+                    if (field.Missing == "Error") throw new ArgumentException($"Source field '{field.SourcePath}' has no occurrence in {location}.");
+                    if (field.Missing == "Omit") return (false, null);
+                    value = null;
+                }
+                else value = matches[0]?.DeepClone();
+            }
             if (field.Kind == "Object" && (value is not null || field.EmitObjectOnNull))
                 value = await MapObjectAsync(field.Fields, scope.Child(value), state, location).ConfigureAwait(false);
             else if (field.Kind == "Array" && value is not null)
@@ -392,7 +432,7 @@ public static class ParsedDataMapping
         foreach (var input in definitions)
         {
             state.Tick();
-            if (!ReadValue(scope, input.Kind, input.SourceScope, input.SourcePath, input.ConstantJson, previous, missing, location, out var value)) return null;
+            if (!ReadValue(scope, input.Kind, input.SourceScope, input.SourcePath, input.ConstantJson, previous, missing, location, state.CancellationToken, out var value)) return null;
             inputs.Add(value?.DeepClone());
         }
         return inputs;
@@ -401,7 +441,7 @@ public static class ParsedDataMapping
     private static bool Matches(ParsedDataCondition condition, MappingScope scope, MappingState state)
     {
         state.Tick();
-        var exists = TryRead(scope.Select(condition.SourceScope), condition.SourcePath, out var value);
+        var exists = TryRead(scope.Select(condition.SourceScope), condition.SourcePath, out var value, cancellationToken: state.CancellationToken);
         if (condition.Operator == "Exists") return exists;
         if (condition.Operator == "Missing") return !exists;
         if (!exists) return false;
@@ -432,6 +472,13 @@ public static class ParsedDataMapping
 
     public static string Escape(string segment) => segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
 
+    private static string[] SourceSegments(string path)
+    {
+        if (!StructuredXml.IsStructuredPath(path)) return Segments(path);
+        StructuredXml.ValidateStructuredPath(path);
+        return path.Length == 5 ? [] : path[5..].Split('/');
+    }
+
     private static string[] Segments(string path)
     {
         if (path is null || path.Length > 4096) throw new ArgumentException("Field paths must be non-null and at most 4096 characters.");
@@ -446,10 +493,15 @@ public static class ParsedDataMapping
         return parts.Select(part => part.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal)).ToArray();
     }
 
-    internal static bool TryRead(JsonNode? node, string path, out JsonNode? value)
+    internal static bool TryRead(JsonNode? node, string path, out JsonNode? value, bool asCollection = false,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (StructuredXml.IsStructuredPath(path))
+            return StructuredXml.TryReadStructuredPath(node, path, out value, asCollection, cancellationToken);
         foreach (var part in Segments(path))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (node is JsonObject obj && obj.TryGetPropertyValue(part, out var child)) node = child;
             else if (node is JsonArray array && (part.Length == 1 || !part.StartsWith('0'))
                 && int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index)
@@ -460,9 +512,11 @@ public static class ParsedDataMapping
         return true;
     }
 
-    private static IReadOnlyList<JsonNode?> Rows(JsonNode? data, string recordPath)
+    private static IReadOnlyList<JsonNode?> Rows(JsonNode? data, string recordPath, CancellationToken cancellationToken)
     {
-        if (!TryRead(data, recordPath, out var selected)) throw new ArgumentException($"Record path '{recordPath}' was not found.");
+        var structuredRecordPath = StructuredXml.IsStructuredPath(recordPath) && recordPath != "xml:/";
+        if (!TryRead(data, recordPath, out var selected, asCollection: structuredRecordPath, cancellationToken: cancellationToken))
+            throw new ArgumentException($"Record path '{recordPath}' was not found.");
         return selected is JsonArray array ? array.ToArray() : [selected];
     }
 
@@ -477,11 +531,12 @@ public static class ParsedDataMapping
         current[parts[^1]] = value?.DeepClone();
     }
 
-    private static bool ReadValue(MappingScope scope, string kind, string sourceScope, string path, string constantJson, JsonNode? previous, string missing, string location, out JsonNode? value)
+    private static bool ReadValue(MappingScope scope, string kind, string sourceScope, string path, string constantJson, JsonNode? previous, string missing, string location, CancellationToken cancellationToken, out JsonNode? value)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (kind == "Constant") { value = ParseJson(constantJson); return true; }
         if (kind == "Previous") { value = previous; return true; }
-        if (TryRead(scope.Select(sourceScope), path, out value)) return true;
+        if (TryRead(scope.Select(sourceScope), path, out value, asCollection: kind == "Array", cancellationToken: cancellationToken)) return true;
         if (missing == "Error") throw new ArgumentException($"Source field '{path}' is missing in {location}.");
         value = null;
         return missing != "Omit";

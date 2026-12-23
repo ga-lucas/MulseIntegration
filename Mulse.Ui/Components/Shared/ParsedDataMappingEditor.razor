@@ -1,6 +1,7 @@
 @using System.Text.Json
 @using System.Security.Cryptography
 @using Microsoft.AspNetCore.Components.Forms
+@using Mulse.Modules.Mapping
 @using Mulse.Ui.Models
 @using Mulse.Ui.Services
 @inject IMulseApiClient ApiClient
@@ -12,7 +13,7 @@
 <section class="parsed-map" aria-label="Parsed-data mapping editor">
     <div class="action-row">
         <h3>Map parsed data</h3>
-        <HelpTooltip Label="Parsed-data mapping">Map fields after any parser, then choose a renderer for the output format. Paths use JSON Pointer: /customer/name, /0 for an array cell, ~1 for a slash and ~0 for a tilde in a name. An empty input path selects the whole record. Objects and arrays can be copied intact. Nested output paths create objects.</HelpTooltip>
+        <HelpTooltip Label="Parsed-data mapping">Map fields after a parser, then choose a renderer for the output format. JSON paths use JSON Pointer: /customer/name, /0 for an array cell, ~1 for a slash and ~0 for a tilde. When the parser produces the shared structured XML tree, use natural xml:/ selectors for elements, attributes and text. An empty input path selects the whole record. Objects and arrays can be copied intact; nested output paths create objects.</HelpTooltip>
     </div>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
     @if (_notice is not null) { <p role="status">@_notice</p> }
@@ -54,18 +55,21 @@
     </div>
     <fieldset disabled="@(_busy || _loadFailed)">
         <div hidden="@(_view != MapView.Protocol)" aria-label="Parsed-data mapping protocol">
-            <p>Choose the input and provide examples to set up your map. Samples are temporary hints, not validation rules.</p>
+            <p>Choose the input and provide examples to set up your map. Samples are temporary hints, not validation rules. To map XML structurally, select a parser that emits the shared structured XML tree; the regular XML-to-object projection remains lossy.</p>
             <div class="map-options">
-                <label>Input source
-                    <select class="selector" value="@Settings.GetValueOrDefault("sourceId", "")" @onchange="SourceChanged">
-                        <option value="">Current working batch</option>
-                        @if (Settings.GetValueOrDefault("sourceId") is { Length: > 0 } missing && !Sources.Any(source => source.Id == missing))
-                        { <option value="@missing">Missing source: @missing</option> }
-                        @foreach (var source in Sources) { <option value="@source.Id">@source.Id</option> }
-                    </select>
-                </label>
+                @if (!HideSourceSelector)
+                {
+                    <label>Input source
+                        <select class="selector" value="@Settings.GetValueOrDefault("sourceId", "")" @onchange="SourceChanged">
+                            <option value="">Current working batch</option>
+                            @if (Settings.GetValueOrDefault("sourceId") is { Length: > 0 } missing && !Sources.Any(source => source.Id == missing))
+                            { <option value="@missing">Missing source: @missing</option> }
+                            @foreach (var source in Sources) { <option value="@source.Id">@source.Id</option> }
+                        </select>
+                    </label>
+                }
                 <label>Parsed format
-                    <select class="selector" value="@Format" @onchange="FormatChanged">
+                    <select class="selector" value="@Format" @onchange="FormatChanged" disabled="@(FixedInputFormat is not null)">
                         <option value="Auto">JSON / XML (auto)</option><option value="Json">JSON</option><option value="Xml">XML</option><option value="Text">Text</option>
                     </select>
                 </label>
@@ -335,7 +339,7 @@
                         else if (field.Kind == "Transform")
                         {
                             <ParsedMappingTransformEditor Module="@field.TransformModule" ModuleChanged="value => field.TransformModule = value" Settings="field.TransformSettings" Inputs="field.TransformInputs"
-                                Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, field.TransformInputs)" />
+                                Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" SourcePaths="VisibleInputFields" SourcePathsByScope="VisibleTransformInputPaths" Changed="Persist" InputDropped="() => DropOnTransform(field, field.TransformInputs)" />
                         }
                         else
                         {
@@ -354,7 +358,16 @@
                         }
                         <span aria-hidden="true">&#8594;</span>
                         <input class="mapping-input" aria-label="Mapping output path" value='@InputText(field, "target", field.TargetPath)' @oninput='e => UpdateInput(field, "target", $"Output path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(field, "target", e.Value?.ToString(), text => field.TargetPath = text)' placeholder="/output" />
-                        <label>Missing input <select class="selector" @bind="field.Missing" @bind:after="Persist"><option>Error</option><option>Omit</option><option>Null</option></select></label>
+                        <label>Missing input <select class="selector" @bind="field.Missing" @bind:after="Persist"><option>Error</option><option>Omit</option><option>Null</option>@if (field.Kind == "Field") { <option>Default</option> }</select></label>
+                        @if (field.Missing == "Default" && field.Kind == "Field")
+                        {
+                            <ParsedMappingValueInput Label="Missing-source default (JSON)" Value="field.DefaultJson" ValueChanged="value => { field.DefaultJson = value; Persist(); }" />
+                        }
+                        @if (field.Kind == "Field" && StructuredXml.IsStructuredPath(field.SourcePath) && field.SourcePath != "xml:/")
+                        {
+                            <label><input type="checkbox" @bind="field.FirstOccurrence" @bind:after="Persist" /> Use first matching XML value in document order</label>
+                            <p class="field-hint">Matches legacy first-occurrence selection for scalar XML links. Repeats should normally use an Array mapping instead.</p>
+                        }
                         <details>
                             <summary>Conditions (@field.Conditions.Count)</summary>
                             <p>Test the containing record/item before reading this mapping. With no conditions, always map.</p>
@@ -385,7 +398,7 @@
                                 <div class="chain-step" @key="step">
                                     <strong>Step @(field.TransformChain.IndexOf(step) + 1)</strong>
                                     <ParsedMappingTransformEditor Module="@step.Module" ModuleChanged="value => step.Module = value" Settings="step.Settings" Inputs="step.Inputs" AllowPrevious="true"
-                                        Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" Changed="Persist" InputDropped="() => DropOnTransform(field, step.Inputs)" />
+                                        Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" SourcePaths="VisibleInputFields" SourcePathsByScope="VisibleTransformInputPaths" Changed="Persist" InputDropped="() => DropOnTransform(field, step.Inputs)" />
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, -1)" disabled="@(field.TransformChain.IndexOf(step) == 0)">Move step up</button>
                                     <button class="secondary-button" @onclick="() => MoveChainStep(field, step, 1)" disabled="@(field.TransformChain.IndexOf(step) == field.TransformChain.Count - 1)">Move step down</button>
                                     <button class="secondary-button" @onclick='() => RequestChange($"Remove a transform step from {field.TargetPath}? Output may change.", () => { field.TransformChain.Remove(step); Persist(); })'>Remove chain step</button>
@@ -491,6 +504,9 @@
     [Parameter] public IReadOnlyList<ParsedDataUpstreamStepViewModel>? UpstreamSteps { get; set; }
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public string? FixedInputFormat { get; set; }
+    [Parameter] public bool HideSourceSelector { get; set; }
+    [Parameter] public EventCallback<string> MappingJsonChanged { get; set; }
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
@@ -498,6 +514,7 @@
     private MappingWorkspaceSession? _scopeWorkspace;
     private MappingOwnerIdentity? _scopeParentIdentity;
     private string? _workspaceSnapshot;
+    private string? _pendingMappingJsonNotification;
     private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Settings, Sources, UpstreamSteps }, Options);
     private sealed record ParsedTargetHint(string Scope, string[] Paths);
     private sealed record ParsedMapWorkspaceDraft(string SourceSnapshot, string? Parsed, string[] Samples, int SampleIndex,
@@ -751,12 +768,13 @@
     private List<ParsedDataFieldViewModel> CurrentFields => _scopes.Count == 0 ? _map.Fields : _scopes[^1].Fields;
     private List<string> CurrentInputFields => _scopes.Count == 0 ? _map.InputFields : _scopes[^1].InputFields;
     private IReadOnlyList<string> VisibleInputFields => ScopeInputFields();
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> VisibleTransformInputPaths => ScopeInputPaths();
     private List<string> CurrentOutputFields => _scopes.Count == 0 ? _map.OutputFields : _scopes[^1].OutputFields;
     private object CurrentScopeOwner => _scopes.Count == 0 ? _map : _scopes[^1];
     private IReadOnlyList<string> VisibleOutputFields => CurrentOutputFields.Concat(TargetHints).Distinct(StringComparer.Ordinal).ToArray();
     private string ScopeLabel => "Root record" + string.Concat(_scopes.Select(template => " > " + template.TargetPath + (template.Kind == "Array" ? " [each item]" : "")));
     private static readonly string[] ConditionOperators = ["Exists", "Missing", "IsNull", "IsNotNull", "Equals", "NotEquals", "GreaterThan", "GreaterOrEqual", "LessThan", "LessOrEqual", "Contains", "StartsWith", "EndsWith"];
-    private string Format => Settings.GetValueOrDefault("inputFormat", "Auto");
+    private string Format => FixedInputFormat ?? Settings.GetValueOrDefault("inputFormat", "Auto");
 
     public void Dispose()
     {
@@ -764,6 +782,14 @@
         _disposed = true; _revision++; _operationRevision++; _busy = false;
         _catalogLifetime.Cancel(); _catalogLifetime.Dispose();
         if (_subscribedInputs is not null) _subscribedInputs.Changed -= InputsChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var mappingJson = _pendingMappingJsonNotification;
+        _pendingMappingJsonNotification = null;
+        if (mappingJson is not null && MappingJsonChanged.HasDelegate)
+            await MappingJsonChanged.InvokeAsync(mappingJson);
     }
 
     protected override void OnParametersSet()
@@ -784,6 +810,7 @@
         var snapshot = Snapshot();
         var ownerChanged = !ReferenceEquals(_loadedOwner, Settings) || !ReferenceEquals(priorWorkspace, _scopeWorkspace)
             || priorIdentity != _workspaceScope?.Identity || !priorRevisionCurrent;
+        if (ownerChanged) _pendingMappingJsonNotification = null;
         if (!ownerChanged && !workspaceChanged && snapshot == _currentSnapshot && _loaded is not null) return;
         _revision++;
         _operationRevision++;
@@ -886,7 +913,8 @@
         ClearSelection(); _error = null;
     }
     private void LeaveScope() { _revision++; CancelChange(); if (_scopes.Count > 0) _scopes.RemoveAt(_scopes.Count - 1); ClearSelection(); _error = null; }
-    private IReadOnlyList<string> ScopeInputFields()
+    private IReadOnlyList<string> ScopeInputFields() => ScopeInputPaths()["Current"];
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> ScopeInputPaths()
     {
         IReadOnlyList<string> root = _map.InputFields.Concat(_sourceHints).Concat(_contractInputHintsByScope.GetValueOrDefault("") ?? []).Distinct(StringComparer.Ordinal).ToArray();
         IReadOnlyList<string> current = root, parent = root;
@@ -894,16 +922,29 @@
         {
             var field = _scopes[index];
             var source = field.SourceScope switch { "Root" => root, "Parent" => parent, _ => current };
-            var projected = source.Where(path => field.SourcePath.Length == 0 || path.StartsWith(field.SourcePath + "/", StringComparison.Ordinal) || path == field.SourcePath)
-                .Select(path => path[field.SourcePath.Length..]);
-            if (field.Kind == "Array")
+            var projected = StructuredXml.IsStructuredPath(field.SourcePath)
+                ? ProjectStructuredXmlPaths(source, field.SourcePath)
+                : source.Where(path => field.SourcePath.Length == 0 || path.StartsWith(field.SourcePath + "/", StringComparison.Ordinal) || path == field.SourcePath)
+                    .Select(path => path[field.SourcePath.Length..]);
+            if (field.Kind == "Array" && !StructuredXml.IsStructuredPath(field.SourcePath))
                 projected = projected.Where(path => path.Length > 0).Select(path => path.IndexOf('/', 1) is var slash && slash >= 0 ? path[slash..] : "");
             var combined = field.InputFields.Concat(projected)
                 .Concat(_contractInputHintsByScope.GetValueOrDefault(ScopePath(_scopes.Take(index + 1))) ?? []).Distinct(StringComparer.Ordinal).ToArray();
             parent = current;
             current = combined;
         }
-        return current.Distinct(StringComparer.Ordinal).ToArray();
+        return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["Current"] = current.Distinct(StringComparer.Ordinal).ToArray(),
+            ["Parent"] = parent.Distinct(StringComparer.Ordinal).ToArray(),
+            ["Root"] = root
+        };
+    }
+    private static IEnumerable<string> ProjectStructuredXmlPaths(IEnumerable<string> paths, string sourcePath)
+    {
+        var prefix = sourcePath == "xml:/" ? "xml:" : sourcePath;
+        return paths.Where(path => path.StartsWith(prefix + "/", StringComparison.Ordinal) && path != sourcePath)
+            .Select(path => "xml:" + path[prefix.Length..]);
     }
     private void RequestChange(string description, Action change) { _pendingDescription = description; _pendingChange = change; _pendingInputRevision = Inputs.Revision; }
     private void CancelChange() { _pendingDescription = null; _pendingChange = null; }
@@ -992,6 +1033,7 @@
         _previewMatches = null;
         RecordWorkspaceMutation();
         if (_selectedMapping is not null) { _selectedInput = _selectedMapping.SourcePath; _selectedOutput = _selectedMapping.TargetPath; }
+        if (MappingJsonChanged.HasDelegate) _pendingMappingJsonNotification = json;
     }
     private static string Display(string path) => path.Length == 0 ? "(whole record)" : path;
     private static string PathFor(string value) => value.StartsWith('/') ? value : "/" + value.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);

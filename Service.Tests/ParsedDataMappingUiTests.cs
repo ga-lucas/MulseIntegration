@@ -82,6 +82,93 @@ public sealed class ParsedDataMappingUiTests
     }
 
     [Fact]
+    public async Task StructuredXmlSchemaContractsExposeAccessibleSourceAndTargetUploadControls()
+    {
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<StructuredXmlSchemaContractsEditor>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { ["Settings"] = new Dictionary<string, string>() }));
+            var html = rendered.ToHtmlString();
+            Assert.Contains("3. Attach optional source and target XSD contracts", html);
+            Assert.Contains("aria-label=\"Upload source XSD bundle\"", html);
+            Assert.Contains("aria-label=\"Upload target XSD bundle\"", html);
+            Assert.Contains("Validate each input against source XSDs", html);
+            Assert.Contains("Validate rendered output against target XSDs", html);
+            Assert.Contains("external files are never loaded", html);
+        });
+    }
+
+    [Fact]
+    public async Task MappingJsonChangedCallback_IsAwaitedAfterPersist()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        var editor = Editor(settings, new MulseApiClient(http));
+        var callbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? notifiedJson = null;
+        async Task NotifyAsync(string json)
+        {
+            callbackStarted.SetResult();
+            await callbackRelease.Task.WaitAsync(TestContext.Current.CancellationToken);
+            notifiedJson = json;
+        }
+        editor.MappingJsonChanged = EventCallback.Factory.Create<string>(new object(), (Func<string, Task>)NotifyAsync);
+
+        Invoke(editor, "AddInputMapping", "/id");
+        Assert.Null(notifiedJson);
+        var afterRender = (Task)Invoke(editor, "OnAfterRenderAsync", false)!;
+        await callbackStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.False(afterRender.IsCompleted);
+        callbackRelease.SetResult();
+        await afterRender;
+
+        Assert.Equal(settings["mappingJson"], notifiedJson);
+    }
+
+    [Fact]
+    public async Task TransformInputPathSuggestionsFollowSelectedScopeWithoutHidingManualPaths()
+    {
+        var currentPaths = new[] { "xml:/Input/Value/text()", "/current" };
+        var parentPaths = new[] { "xml:/Input/@id", "/parent" };
+        var transform = new ParsedMappingTransformEditor
+        {
+            Inputs = [new() { Kind = "Field", SourceScope = "Parent", SourcePath = "/custom/manual" }],
+            Settings = [],
+            SourcePaths = currentPaths,
+            SourcePathsByScope = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            {
+                ["Current"] = currentPaths,
+                ["Parent"] = parentPaths,
+                ["Root"] = ["/root"]
+            }
+        };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<ParsedMappingTransformEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(ParsedMappingTransformEditor.Inputs)] = transform.Inputs,
+                [nameof(ParsedMappingTransformEditor.Settings)] = transform.Settings,
+                [nameof(ParsedMappingTransformEditor.SourcePaths)] = currentPaths,
+                [nameof(ParsedMappingTransformEditor.SourcePathsByScope)] = transform.SourcePathsByScope
+            }));
+            var html = rendered.ToHtmlString();
+            Assert.Contains("<datalist", html);
+            Assert.Contains("value=\"xml:/Input/@id\"", html);
+            Assert.Contains("value=\"/parent\"", html);
+            Assert.DoesNotContain("value=\"xml:/Input/Value/text()\"", html);
+            Assert.DoesNotContain("value=\"/root\"", html);
+            Assert.Contains("value=\"/custom/manual\"", html);
+        });
+    }
+
+    [Fact]
     public void RuntimeValue_RequiresAvailableModuleAndCurrentOwnerWithoutPendingInput()
     {
         using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
@@ -1558,6 +1645,10 @@ public sealed class ParsedDataMappingUiTests
         var visible = (IReadOnlyList<string>)Property(editor, "VisibleInputFields").GetValue(editor)!;
         Assert.Contains("/sku", visible);
         Assert.Contains("/manual", visible);
+        var scoped = (IReadOnlyDictionary<string, IReadOnlyList<string>>)Property(editor, "VisibleTransformInputPaths").GetValue(editor)!;
+        Assert.Contains("/sku", scoped["Current"]);
+        Assert.Contains("/lines/0/sku", scoped["Parent"]);
+        Assert.Contains("/orders/0/lines/0/sku", scoped["Root"]);
         Assert.Equal(original, settings["mappingJson"]);
     }
 

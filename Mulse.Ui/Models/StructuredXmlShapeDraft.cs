@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Mulse.Modules.Mapping;
 
 namespace Mulse.Ui.Models;
 
@@ -33,7 +34,7 @@ internal static class StructuredXmlShapeDraft
         var context = sample;
         foreach (var element in entry.Ancestors.Append(entry.Element))
         {
-            if (!TryRead(context, element.Path, out context)) return null;
+            if (!TryRead(context, element.Path, out context, element.Repeat)) return null;
             if (element.Repeat)
             {
                 if (context is not JsonArray array) return null;
@@ -102,14 +103,23 @@ internal static class StructuredXmlShapeDraft
         for (var index = 0; index < node.Children.Count; index++) Add(node.Children[index], key + "/" + index, label, next, result);
     }
 
-    public static JsonNode? ReadSample(string sample)
+    public static JsonNode? ReadSample(string sample, string format = "Json", CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(sample) || sample.Length > 1_000_000) throw new JsonException("Enter a JSON sample of at most 1000000 characters.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(sample) || sample.Length > 1_000_000)
+            throw new JsonException("Enter a sample of at most 1000000 characters.");
+        if (format == "Xml")
+        {
+            try { return StructuredData.Parse(sample, StructuredDataFormat.Xml, cancellationToken); }
+            catch (ArgumentException exception) { throw new JsonException("Enter valid structured XML.", exception); }
+        }
+        if (format != "Json") throw new JsonException("Choose JSON or XML for the source sample.");
         using var document = JsonDocument.Parse(sample);
         MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Sample", StringComparer.Ordinal);
         var data = JsonNode.Parse(sample);
         if (data is not JsonArray records) return data;
         if (records.Count != 1) throw new JsonException("The sample array must contain exactly one mapped record.");
+        cancellationToken.ThrowIfCancellationRequested();
         return records[0];
     }
 
@@ -119,20 +129,29 @@ internal static class StructuredXmlShapeDraft
         var chain = forElement ? entry.Ancestors : entry.Ancestors.Append(entry.Element);
         foreach (var element in chain)
         {
-            if (!TryRead(context, element.Path, out context)) return [];
+            if (!TryRead(context, element.Path, out context, element.Repeat)) return [];
             if (element.Repeat)
             {
                 if (context is not JsonArray array) return [];
                 context = array.FirstOrDefault(item => item is not null);
             }
         }
+        if (StructuredXml.IsStructuredDocument(context) || StructuredXml.IsStructuredElement(context))
+            return StructuredXml.DiscoverPaths(context);
         var paths = new List<string>();
         Discover(context, "", 0, paths);
         return paths;
     }
 
-    private static bool TryRead(JsonNode? node, string path, out JsonNode? result)
+    private static void Add(string path, List<string> paths)
     {
+        if (paths.Count < 256 && path.Length <= 4096 && !paths.Contains(path, StringComparer.Ordinal)) paths.Add(path);
+    }
+
+    private static bool TryRead(JsonNode? node, string path, out JsonNode? result, bool asCollection = false)
+    {
+        if (StructuredXml.IsStructuredPath(path))
+            return StructuredXml.TryReadStructuredPath(node, path, out result, asCollection);
         result = node;
         if (path.Length == 0) return true;
         if (!path.StartsWith('/')) return false;

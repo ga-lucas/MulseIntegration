@@ -420,6 +420,12 @@ awkward names; generated sample properties are optional/nullable. Null-only valu
 and nothing is compiled, installed or executed by generation. Adjust the SDK project reference, build outside
 the service and install/load through the normal operator-controlled package workflow.
 
+For a mapping-specific transform, open a parsed-data transform editor and expand **Create a custom transform**. The
+C# starter exposes the ordinary `ITransformModule` implementation path; implement and test the module, register it
+with `AddTransform<T>()`, build/package it, then load it under **Modules > Module Packages** and use **Refresh
+modules** in the designer. The transform remains a trusted plugin. Synthetic mapping preview asks for explicit
+trust before invoking it, but does not sandbox its code.
+
 The six typed bases also implement optional `IModuleDataContractProvider`. `ModuleDataContracts.Describe`
 uses actual serializer metadata without reading data-property values; custom converters, polymorphism,
 recursion, unavailable metadata, extension data and limits produce explicit unknown shapes. For collectible

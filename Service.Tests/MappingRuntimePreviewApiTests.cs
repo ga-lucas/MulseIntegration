@@ -34,16 +34,106 @@ public sealed class MappingRuntimePreviewApiTests
         var dispatch = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderDispatchDefinition.ModuleId);
         Assert.Equal("PreviewableBuiltIn", dispatch.Capability);
         Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xml-mapping-render").Capability);
+        Assert.Equal("PreviewableTrustedPlugin", Assert.Single(dispatch.Modules, module => module.Module == "structured-xml-map-render").Capability);
         Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xslt-render").Capability);
         Assert.Equal("SourceOnlyNotPreviewable", Assert.Single(dispatch.Modules, module => module.Module == "other-renderers").Capability);
         var join = Assert.Single(capabilities.Backends, backend => backend.Backend == MultiSourceJoinMapAugmentModule.ModuleId);
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(join.Modules, module => module.Module == "configured-transform").Capability);
+        var structuredXml = Assert.Single(capabilities.Backends, backend => backend.Backend == StructuredXmlMapRenderModule.ModuleId);
+        Assert.Equal("PreviewableBuiltIn", structuredXml.Capability);
+        Assert.Equal("PreviewableTrustedPlugin", Assert.Single(structuredXml.Modules, module => module.Module == "configured-transform").Capability);
         var pipeline = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderPipelineDefinition.ModuleId);
-        Assert.Contains("1-32 ordered inline XML map or XSLT stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Contains("1-32 ordered inline XML map, structured XML map or XSLT stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Equal("PreviewableTrustedPlugin", Assert.Single(pipeline.Modules, module => module.Module == "structured-xml-map-render").Capability);
         Assert.Equal("PreviewableBuiltIn", Assert.Single(pipeline.Modules, module => module.Module == "xslt-render").Capability);
         Assert.Contains("16,000,000 bytes", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Contains("no hard timeout", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
+    }
+
+    [Fact]
+    public async Task StructuredXmlMap_RequiresExplicitTransformTrustBeforeInvocation()
+    {
+        await using var server = await StartAsync(moduleInvoker: new NoopTransformInvoker());
+        var request = StructuredXmlMapRequest(allowTrustedPlugins: false);
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.True(body.Contains("AllowTrustedPlugins", StringComparison.Ordinal), body);
+    }
+
+    [Fact]
+    public async Task StructuredXmlMap_RunsProductionRendererAndReturnsExpectedComparison()
+    {
+        await using var server = await StartAsync(moduleInvoker: new RecordingTransformInvoker());
+        var request = StructuredXmlMapRequest(allowTrustedPlugins: true) with { ExpectedOutputs = ["<Output id=\"trusted-transform-result\" />"] };
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        response.EnsureSuccessStatusCode();
+        var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.True(preview.MatchesExpected);
+        Assert.Contains("trusted-transform-result", Assert.Single(preview.Outputs).Content, StringComparison.Ordinal);
+        Assert.Contains("without sandbox isolation", preview.ExecutionWarning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StructuredXmlPipelineStage_RequiresTrustAndUsesProductionRenderer()
+    {
+        var transforms = new RecordingTransformInvoker();
+        await using var server = await StartAsync(moduleInvoker: transforms);
+        var map = StructuredXmlMapRequest(allowTrustedPlugins: true);
+        var stages = new[] { new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, map.Settings) };
+        var settings = new Dictionary<string, string>
+        {
+            ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderPipelineDefinition.ModuleId, "Synthetic", settings,
+            [new("input.xml", "<Input id='source-value' />", "application/xml", new())], ["<Output id=\"trusted-transform-result\" />"]);
+
+        using var denied = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        Assert.Contains("AllowTrustedPlugins=true", await denied.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Equal(0, transforms.Calls);
+
+        using var accepted = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request with { AllowTrustedPlugins = true }, TestContext.Current.CancellationToken);
+        accepted.EnsureSuccessStatusCode();
+        var preview = await accepted.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.True(preview.MatchesExpected);
+        Assert.Contains("without sandbox isolation", preview.ExecutionWarning, StringComparison.Ordinal);
+        Assert.Contains(preview.Diagnostics.Calls!, call => call.Module == "structured-xml-map-render");
+        Assert.Equal(1, transforms.Calls);
+        Assert.Equal("trusted-transform-result", System.Xml.Linq.XDocument.Parse(Assert.Single(preview.Outputs).Content).Root!.Attribute("id")!.Value);
+    }
+
+    [Fact]
+    public async Task StructuredXmlDispatchChoice_RequiresTrustAndUsesProductionRenderer()
+    {
+        var transforms = new RecordingTransformInvoker();
+        await using var server = await StartAsync(moduleInvoker: transforms);
+        var map = StructuredXmlMapRequest(allowTrustedPlugins: true);
+        var choice = new RenderDispatchCase { Value = "structured", Module = StructuredXmlMapRenderModule.ModuleId, Settings = map.Settings };
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map",
+            ["casesJson"] = System.Text.Json.JsonSerializer.Serialize(new[] { choice }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [new("input.xml", "<Input id='source-value' />", "application/xml", new() { ["map"] = "structured" })],
+            ["<Output id=\"trusted-transform-result\" />"]);
+
+        using var denied = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        Assert.Contains("AllowTrustedPlugins=true", await denied.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Equal(0, transforms.Calls);
+
+        using var accepted = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request with { AllowTrustedPlugins = true }, TestContext.Current.CancellationToken);
+        accepted.EnsureSuccessStatusCode();
+        var preview = await accepted.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(preview);
+        Assert.True(preview.MatchesExpected);
+        Assert.Equal("structured", Assert.Single(preview.Diagnostics.Calls!, call => call.Module == StructuredXmlMapRenderModule.ModuleId).SelectionValues.Single());
+        Assert.Equal(1, transforms.Calls);
     }
 
     [Fact]
@@ -728,7 +818,7 @@ public sealed class MappingRuntimePreviewApiTests
             [Payload("input", "1.xml", "one", "A")]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("allows only xml-mapping-render and xslt-render", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Contains("allows only xml-mapping-render, structured-xml-map-render and xslt-render", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
     }
 
@@ -877,6 +967,23 @@ public sealed class MappingRuntimePreviewApiTests
         };
     }
 
+    private static MappingRuntimePreviewRequest StructuredXmlMapRequest(bool allowTrustedPlugins)
+    {
+        var mapping = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            Kind = "Transform", TargetPath = "/id", TransformModule = "trusted-transform",
+            TransformInputs = [new() { SourcePath = "xml:/Input/@id" }]
+        });
+        var shape = System.Text.Json.JsonSerializer.Serialize(new StructuredXmlShape
+        {
+            Root = new StructuredXmlElementShape { Name = "Output", Path = "", Attributes = [new() { Name = "id", Path = "/id" }] }
+        }, ParsedDataMapping.JsonOptions);
+        return new(1, StructuredXmlMapRenderModule.ModuleId, "Synthetic",
+            new() { ["mappingJson"] = mapping, ["shapeJson"] = shape },
+            [new("input.xml", "<Input id='source-value' />", "application/xml", new())],
+            AllowTrustedPlugins: allowTrustedPlugins);
+    }
+
     private static Dictionary<string, string> JoinSettings() => new()
     {
         ["leftSourceId"] = "L",
@@ -925,9 +1032,13 @@ public sealed class MappingRuntimePreviewApiTests
 
     private sealed class RecordingTransformInvoker : IModuleInvoker
     {
+        public int Calls { get; private set; }
         public Task<System.Text.Json.Nodes.JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context,
             IReadOnlyList<System.Text.Json.Nodes.JsonNode?> inputs, IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
-            => Task.FromResult<System.Text.Json.Nodes.JsonNode?>(System.Text.Json.Nodes.JsonValue.Create("trusted-transform-result"));
+        {
+            Calls++;
+            return Task.FromResult<System.Text.Json.Nodes.JsonNode?>(System.Text.Json.Nodes.JsonValue.Create("trusted-transform-result"));
+        }
     }
 
     private sealed class FailingTransformInvoker(string message) : IModuleInvoker

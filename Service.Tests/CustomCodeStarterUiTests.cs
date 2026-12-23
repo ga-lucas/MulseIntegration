@@ -38,6 +38,25 @@ public sealed class CustomCodeStarterUiTests
         });
     }
 
+    [Fact]
+    public async Task ParsedMappingTransformEditor_ExposesCustomTransformStarter()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<ParsedMappingTransformEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(ParsedMappingTransformEditor.Settings)] = new Dictionary<string, string>(),
+                [nameof(ParsedMappingTransformEditor.Inputs)] = new List<ParsedDataTransformInputViewModel>()
+            }));
+            var html = WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("<summary>Create a custom transform</summary>", html);
+            Assert.Contains("class MyModule : ITransformModule", html);
+            Assert.Contains("trusted server code, not in a sandbox", html);
+        });
+    }
+
     [Theory]
     [InlineData("Augment", "IOrchestrationAugmentModule")]
     [InlineData("Render", "IRenderModule")]

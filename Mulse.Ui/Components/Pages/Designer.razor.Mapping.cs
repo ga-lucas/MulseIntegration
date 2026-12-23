@@ -13,7 +13,8 @@ public partial class Designer
         if (IsNativeAugment(node)) return "native statement and shared-choice owners; message bindings remain in Augment";
         return node.ModuleId switch
         {
-            "xml-mapping-render" => "graphical native XML editor",
+            "xml-mapping-render" => "legacy graphical XML map; use the structured XML map for new XML-to-XML work",
+            "structured-xml-map-render" => "shared structured-data XML map with graphical source mapping and output shape",
             "xslt-render" => "source-authoritative XSLT; supported inline fields require proposal review",
             "structured-xml-shape-render" => "guided structured XML output shape",
             "render-dispatch" or "map-dispatch-augment" => "renderer choices and nested maps; preview support depends on the selected backend",

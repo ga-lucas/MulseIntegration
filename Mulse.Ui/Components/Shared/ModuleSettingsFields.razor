@@ -1,14 +1,20 @@
 @if (Descriptor is not null)
 {
     <p class="field-hint">@Descriptor.Description</p>
+    var structuredXmlMap = Descriptor.Id.Equals("structured-xml-map-render", StringComparison.OrdinalIgnoreCase);
     var unifiedMap = (Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) || Descriptor.Id.Equals("xslt-render", StringComparison.OrdinalIgnoreCase))
         && !ExcludedKeys.Any(key => XmlMapEditor.OwnsSetting(Descriptor.Id, key));
-    @if (unifiedMap)
+    @if (structuredXmlMap)
+    {
+        <StructuredXmlMapEditor Settings="Settings" References="References" Changed="Changed" />
+    }
+    else if (unifiedMap)
     {
         <XmlMapEditor Module="@Descriptor.Id" Settings="Settings" References="References" Changed="Changed" PipelineSample="PipelineSample" ChoiceSample="ChoiceSample" />
     }
     @foreach (var setting in Descriptor.Settings.Where(setting => !ExcludedKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase)
-        && !(unifiedMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))))
+        && !(unifiedMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))
+        && !(structuredXmlMap && (setting.Key is "mappingJson" or "shapeJson" or "sourceSchemasJson" or "targetSchemasJson" or "sourceSchemaNamesJson" or "targetSchemaNamesJson" or "validateSource" or "validateTarget" or "sourceRoot"))))
     {
         <label class="field-label">@setting.Label @(setting.IsRequired ? "*" : "")</label>
         @if (Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) && setting.Key == "mappingJson")

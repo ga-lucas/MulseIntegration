@@ -14,6 +14,142 @@ public static class StructuredXml
     public const int MaxDepth = 24;
     public const int MaxNodes = 10_000;
 
+    public static bool IsStructuredPath(string? path)
+        => path is { Length: <= 4096 } && path.StartsWith("xml:/", StringComparison.Ordinal);
+
+    public static bool IsStructuredDocument(JsonNode? node)
+        => node is JsonObject document && HasString(document, "kind", "document")
+            && document["version"] is JsonValue version && version.TryGetValue<int>(out var number) && number == 1
+            && document["children"] is JsonArray;
+
+    public static bool IsStructuredElement(JsonNode? node)
+        => node is JsonObject element && HasString(element, "kind", "element")
+            && element["name"] is JsonValue name && name.TryGetValue<string>(out _)
+            && element["attributes"] is JsonArray && element["children"] is JsonArray;
+
+    public static IReadOnlyList<string> DiscoverPaths(JsonNode context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!IsStructuredDocument(context) && !IsStructuredElement(context))
+            throw Invalid("Natural XML path discovery requires a structured XML document or element.");
+        var paths = new List<string> { "xml:/" };
+        if (context is JsonObject document && IsStructuredDocument(document))
+        {
+            foreach (var child in (JsonArray)document["children"]!)
+                if (child is JsonObject element && IsStructuredElement(element)) DiscoverElementPaths(element, "xml:", 0, paths, cancellationToken);
+        }
+        else DiscoverElementPaths((JsonObject)context, "xml:", 0, paths, cancellationToken, includeSelf: false);
+        return paths;
+    }
+
+    public static void ValidateStructuredPath(string path)
+    {
+        if (!IsStructuredPath(path)) throw Invalid("Structured XML paths must begin with 'xml:/'.");
+        var relative = path[5..];
+        if (relative.Length == 0) return;
+        var segments = relative.Split('/');
+        if (segments.Length > MaxDepth + 1)
+            throw Invalid("Structured XML paths exceed the supported depth.");
+        for (var index = 0; index < segments.Length; index++)
+        {
+            var segment = DecodePathSegment(segments[index], path);
+            if (segment == "text()")
+            {
+                if (index != segments.Length - 1) throw Invalid("text() must be the final structured XML path segment.");
+            }
+            else if (segment.StartsWith('@'))
+            {
+                if (index != segments.Length - 1 || segment.Length == 1) throw Invalid("An XML attribute must be the final path segment.");
+                ValidateExpandedName(segment[1..], path, attribute: true);
+            }
+            else ValidateExpandedName(segment, path);
+        }
+    }
+
+    public static bool TryReadStructuredPath(JsonNode? context, string path, out JsonNode? value, bool asCollection = false,
+        CancellationToken cancellationToken = default)
+    {
+        value = null;
+        ValidateStructuredPath(path);
+        if (!IsStructuredDocument(context) && !IsStructuredElement(context)) return false;
+        var relative = path[5..];
+        if (relative.Length == 0)
+        {
+            if (asCollection) throw Invalid("A repeat path must select XML child elements.");
+            value = context?.DeepClone();
+            return true;
+        }
+        var segments = relative.Split('/');
+        var finalSegment = DecodePathSegment(segments[^1], path);
+        if (asCollection && (finalSegment == "text()" || finalSegment.StartsWith('@')))
+            throw Invalid("A repeat path must select XML child elements, not text or attributes.");
+        var current = new List<JsonNode?> { context };
+        for (var index = 0; index < segments.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var segment = DecodePathSegment(segments[index], path);
+            var next = new List<JsonNode?>();
+            if (segment == "text()")
+            {
+                foreach (var parent in current)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!IsStructuredElement(parent)) continue;
+                    var children = (JsonArray)((JsonObject)parent!)["children"]!;
+                    var textNodes = children.OfType<JsonObject>()
+                        .Where(child => HasString(child, "kind", "text") || HasString(child, "kind", "cdata")).ToArray();
+                    if (textNodes.Length == 0 && !children.OfType<JsonObject>().Any(child => HasString(child, "kind", "element")))
+                        next.Add(JsonValue.Create(string.Empty));
+                    else
+                        foreach (var textNode in textNodes)
+                            if (textNode["value"] is JsonValue text && text.TryGetValue<string>(out var textValue)) next.Add(JsonValue.Create(textValue));
+                }
+            }
+            else if (segment.StartsWith('@'))
+            {
+                var name = XName.Get(segment[1..]);
+                foreach (var parent in current)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!IsStructuredElement(parent)) continue;
+                    foreach (var attribute in ((JsonArray)((JsonObject)parent!)["attributes"]!).OfType<JsonObject>())
+                        if (attribute["name"] is JsonValue attributeName && attributeName.TryGetValue<string>(out var valueName)
+                            && XName.Get(valueName) == name && attribute["value"] is JsonValue attributeValue && attributeValue.TryGetValue<string>(out var text))
+                            next.Add(JsonValue.Create(text));
+                }
+            }
+            else
+            {
+                var name = XName.Get(segment);
+                foreach (var parent in current)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var children = parent is JsonObject document && IsStructuredDocument(document)
+                        ? document["children"] as JsonArray
+                        : IsStructuredElement(parent) ? ((JsonObject)parent!)["children"] as JsonArray : null;
+                    if (children is null) continue;
+                    foreach (var child in children.OfType<JsonObject>())
+                        if (HasString(child, "kind", "element") && child["name"] is JsonValue childName
+                            && childName.TryGetValue<string>(out var valueName) && XName.Get(valueName) == name)
+                            next.Add(child);
+                }
+            }
+            if (next.Count == 0)
+            {
+                if (asCollection && index == segments.Length - 1) { current = next; break; }
+                return false;
+            }
+            current = next;
+        }
+        if (asCollection)
+        {
+            value = new JsonArray(current.Select(node => node?.DeepClone()).ToArray());
+            return true;
+        }
+        value = current.Count == 1 ? current[0]?.DeepClone() : new JsonArray(current.Select(node => node?.DeepClone()).ToArray());
+        return true;
+    }
+
     /// <summary>Parses XML into a structured document. DTDs are prohibited.</summary>
     public static JsonObject Parse(string xml, CancellationToken cancellationToken = default)
     {
@@ -48,6 +184,78 @@ public static class StructuredXml
         XmlResolver = null,
         MaxCharactersInDocument = ParsedDataMapping.MaxCharacters
     };
+
+    private static void DiscoverElementPaths(JsonObject element, string parentPath, int depth, List<string> paths,
+        CancellationToken cancellationToken, bool includeSelf = true)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (depth > MaxDepth) throw Invalid("Structured XML path discovery exceeds the supported depth.");
+        var path = parentPath;
+        if (includeSelf)
+        {
+            if (element["name"] is not JsonValue name || !name.TryGetValue<string>(out var expandedName))
+                throw Invalid("Structured XML element has no valid expanded name.");
+            ValidateExpandedName(expandedName, expandedName);
+            path += "/" + EscapePathSegment(expandedName);
+            AddDiscoveredPath(path, paths);
+        }
+        var attributes = (JsonArray)element["attributes"]!;
+        foreach (var attribute in attributes.OfType<JsonObject>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (attribute["name"] is not JsonValue name || !name.TryGetValue<string>(out var expandedName))
+                throw Invalid("Structured XML attribute has no valid expanded name.");
+            if (expandedName == "xmlns" || expandedName.StartsWith("{http://www.w3.org/2000/xmlns/}", StringComparison.Ordinal)) continue;
+            ValidateExpandedName(expandedName, expandedName, attribute: true);
+            AddDiscoveredPath(path + "/@" + EscapePathSegment(expandedName), paths);
+        }
+        var children = (JsonArray)element["children"]!;
+        var hasElementChildren = children.OfType<JsonObject>().Any(IsStructuredElement);
+        var hasTextChildren = children.OfType<JsonObject>().Any(child => HasString(child, "kind", "text") || HasString(child, "kind", "cdata"));
+        if (hasTextChildren || !hasElementChildren) AddDiscoveredPath(path + "/text()", paths);
+        foreach (var child in children.OfType<JsonObject>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsStructuredElement(child)) DiscoverElementPaths(child, path, depth + 1, paths, cancellationToken);
+        }
+    }
+
+    private static void AddDiscoveredPath(string path, List<string> paths)
+    {
+        if (path.Length > 4096) throw Invalid("Structured XML path discovery exceeds the supported path length.");
+        if (paths.Contains(path, StringComparer.Ordinal)) return;
+        if (paths.Count >= ParsedDataMapping.MaxFields) throw Invalid($"Structured XML sample has more than {ParsedDataMapping.MaxFields} discoverable paths.");
+        paths.Add(path);
+    }
+
+    private static string EscapePathSegment(string segment)
+        => segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+
+    private static bool HasString(JsonObject value, string property, string expected)
+        => value[property] is JsonValue node && node.TryGetValue<string>(out var text) && text == expected;
+
+    private static string DecodePathSegment(string segment, string path)
+    {
+        for (var index = 0; index < segment.Length; index++)
+            if (segment[index] == '~' && (++index >= segment.Length || segment[index] is not ('0' or '1')))
+                throw Invalid($"Structured XML path '{path}' contains an invalid escape.");
+        return segment.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+    }
+
+    private static void ValidateExpandedName(string name, string path, bool attribute = false)
+    {
+        try
+        {
+            var expanded = XName.Get(name);
+            XmlConvert.VerifyNCName(expanded.LocalName);
+            if (attribute && (expanded.Namespace == XNamespace.Xmlns || expanded == XName.Get("xmlns")))
+                throw Invalid("Namespace declarations are not XML data fields.");
+        }
+        catch (Exception exception) when (exception is ArgumentException or XmlException)
+        {
+            throw Invalid($"Structured XML path '{path}' contains an invalid expanded name.", exception);
+        }
+    }
 
     private static JsonObject EncodeDocument(XmlReader reader, CancellationToken cancellationToken)
     {

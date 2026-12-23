@@ -1,10 +1,24 @@
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mulse.Modules.BuiltIn.Render;
 using Mulse.Modules.Mapping;
 
 namespace Service.Tests;
 
 public sealed class StructuredDataTests
 {
+    private const string SourceSchema = """
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Input"><xs:complexType><xs:sequence><xs:element name="Item" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType></xs:element>
+        </xs:schema>
+        """;
+    private const string TargetSchema = """
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Output"><xs:complexType><xs:sequence><xs:element name="Item" type="xs:string" minOccurs="0" maxOccurs="unbounded"/></xs:sequence><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType></xs:element>
+        </xs:schema>
+        """;
+
     [Fact]
     public async Task JsonCanBeParsedMappedAndRenderedThroughTheSameDataModel()
     {
@@ -20,6 +34,251 @@ public sealed class StructuredDataTests
         Assert.True(output[0]!.AsObject().ContainsKey("none"));
         Assert.Null(StructuredData.Parse("null", StructuredDataFormat.Json, token));
         Assert.Equal("null", StructuredData.Render(null, StructuredDataFormat.Json, token));
+    }
+
+    [Fact]
+    public async Task ParsedDataMapperUsesNaturalXmlPathsAndPreservesNestedRepeats()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var input = StructuredXml.Parse("<Input id='42'><Group><Item><Value>A</Value></Item><Item><Value>B</Value></Item></Group><Group><Item><Value>C</Value></Item></Group><Group/></Input>", token);
+        var mapping = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap { SourcePath = "xml:/Input/@id", TargetPath = "/id" },
+            new ParsedDataFieldMap
+            {
+                Kind = "Array", SourcePath = "xml:/Input/Group", TargetPath = "/groups", Fields =
+                [new ParsedDataFieldMap
+                {
+                    Kind = "Array", SourcePath = "xml:/Item", TargetPath = "/items", Fields =
+                    [new ParsedDataFieldMap { SourcePath = "xml:/Value/text()", TargetPath = "/value" }]
+                }]
+            });
+        var output = await ParsedDataMapping.MapSingleDataAsync(mapping, input, token);
+        Assert.Equal("""{"id":"42","groups":[{"items":[{"value":"A"},{"value":"B"}]},{"items":[{"value":"C"}]},{"items":[]}]}""", output.ToJsonString());
+    }
+
+    [Fact]
+    public async Task SharedXmlMapperCanSelectTheFirstMatchingScalarInDocumentOrder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var input = StructuredXml.Parse("<Input><Item>A</Item><Item>B</Item></Input>", token);
+        var mapping = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            SourcePath = "xml:/Input/Item/text()", TargetPath = "/first", FirstOccurrence = true
+        });
+        var output = await ParsedDataMapping.MapSingleDataAsync(mapping, input, token);
+        Assert.Equal("A", output["first"]!.GetValue<string>());
+        var allMatches = await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            SourcePath = "xml:/Input/Item/text()", TargetPath = "/all"
+        }), input, token);
+        Assert.Equal(new[] { "A", "B" }, allMatches["all"]!.AsArray().Select(value => value!.GetValue<string>()));
+
+        var invalid = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            SourcePath = "/items", TargetPath = "/first", FirstOccurrence = true
+        });
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(invalid));
+    }
+
+    [Fact]
+    public async Task SharedXmlMapperUsesDefaultOnlyWhenTheSourcePathIsMissing()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var mapping = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            SourcePath = "xml:/Input/@id", TargetPath = "/id", Missing = "Default", DefaultJson = "\"fallback\""
+        });
+        var missing = await ParsedDataMapping.MapSingleDataAsync(mapping, StructuredXml.Parse("<Input/>", token), token);
+        var present = await ParsedDataMapping.MapSingleDataAsync(mapping, StructuredXml.Parse("<Input id=\"\"/>", token), token);
+        Assert.Equal("fallback", missing["id"]!.GetValue<string>());
+        Assert.Equal(string.Empty, present["id"]!.GetValue<string>());
+
+        var invalid = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            Kind = "Array", SourcePath = "/items", TargetPath = "/items", Missing = "Default", DefaultJson = "[]"
+        });
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(invalid));
+    }
+
+    [Fact]
+    public async Task StructuredXmlRendererMapsAndShapesOnePayloadUsingTheSharedEngine()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var mapping = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/id", TransformModule = "test-uppercase",
+                TransformInputs = [new() { SourcePath = "xml:/Input/@id" }]
+            },
+            new ParsedDataFieldMap
+            {
+                Kind = "Array", SourcePath = "xml:/Input/Item", TargetPath = "/items",
+                Fields = [new ParsedDataFieldMap { SourcePath = "xml:/Value/text()", TargetPath = "/value" }]
+            });
+        var shape = JsonSerializer.Serialize(new StructuredXmlShape
+        {
+            Root = new StructuredXmlElementShape
+            {
+                Name = "Output", Path = "", Attributes = [new() { Name = "id", Path = "/id" }],
+                Children = [new() { Name = "Item", Path = "/items", Repeat = true, Text = new() { Path = "/value" } }]
+            }
+        }, ParsedDataMapping.JsonOptions);
+        var module = new StructuredXmlMapRenderModule(new UpperCaseInvoker());
+        var sourceXml = "<?xml version=\"1.0\" encoding=\"utf-16\"?><Input id='ab'><Item><Value>A</Value></Item><Item><Value>B</Value></Item></Input>";
+        var sourceBytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(sourceXml)).ToArray();
+        var batch = new IntegrationBatch([new IntegrationPayload("source.xml", BinaryData.FromBytes(sourceBytes), "application/xml",
+            new Dictionary<string, string> { ["correlationId"] = "corr-1" })]);
+        var settings = new Dictionary<string, string>
+        {
+            ["mappingJson"] = mapping,
+            ["shapeJson"] = shape,
+            ["sourceSchemasJson"] = JsonSerializer.Serialize(new[] { SourceSchema }),
+            ["targetSchemasJson"] = JsonSerializer.Serialize(new[] { TargetSchema })
+        };
+        var result = await module.RenderAsync(new("flow", "execution", DateTimeOffset.UtcNow), batch,
+            new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = settings }, token);
+
+        var output = Assert.Single(result.Payloads);
+        Assert.Equal("source.xml", output.Name);
+        Assert.Equal("<Output id=\"AB\"><Item>A</Item><Item>B</Item></Output>", output.GetText());
+        Assert.Equal("corr-1", output.Metadata["correlationId"]);
+        Assert.Equal(StructuredXmlMapRenderModule.ModuleId, output.Metadata["mappedBy"]);
+        Assert.Equal(StructuredXmlMapRenderModule.ModuleId, output.Metadata["renderedBy"]);
+        Assert.Equal("Xml", output.Metadata["renderedFormat"]);
+    }
+
+    [Fact]
+    public async Task StructuredXmlRendererRunsDateAndStringFormulaTransformsThroughTheSharedMapper()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var mapping = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/date", TransformModule = "date-reformat-transform",
+                TransformInputs =
+                [
+                    new() { SourcePath = "xml:/Input/Date/text()" },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("yyyy-MM-dd") },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("MM/dd/yyyy") }
+                ]
+            },
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/valid", TransformModule = "date-valid-transform",
+                TransformInputs =
+                [
+                    new() { SourcePath = "xml:/Input/Date/text()" },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("MM/dd/yyyy") }
+                ]
+            },
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/code", TransformModule = "string-replace-transform",
+                TransformInputs =
+                [
+                    new() { SourcePath = "xml:/Input/Code/text()" },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("-") },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize(":") }
+                ]
+            },
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/hasMarker", TransformModule = "logical-transform",
+                TransformSettings = new() { ["operation"] = "contains" },
+                TransformInputs =
+                [
+                    new() { SourcePath = "xml:/Input/Code/text()" },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("B-") }
+                ]
+            });
+        var shape = JsonSerializer.Serialize(new StructuredXmlShape
+        {
+            Root = new StructuredXmlElementShape
+            {
+                Name = "Output", Path = "",
+                Children =
+                [
+                    new() { Name = "Date", Path = "", Text = new() { Path = "/date" } },
+                    new() { Name = "Valid", Path = "", Text = new() { Path = "/valid" } },
+                    new() { Name = "Code", Path = "", Text = new() { Path = "/code" } },
+                    new() { Name = "HasMarker", Path = "", Text = new() { Path = "/hasMarker" } }
+                ]
+            }
+        }, ParsedDataMapping.JsonOptions);
+        var module = new StructuredXmlMapRenderModule(ParsedDataMappingTests.TransformInvoker());
+        var batch = new IntegrationBatch([new IntegrationPayload("source.xml", BinaryData.FromString("<Input><Date>12/31/2024</Date><Code>A-B-a</Code></Input>"),
+            "application/xml", new Dictionary<string, string>())]);
+        var result = await module.RenderAsync(new("flow", "execution", DateTimeOffset.UtcNow), batch,
+            new ModuleStepDefinition
+            {
+                Module = StructuredXmlMapRenderModule.ModuleId,
+                Settings = new() { ["mappingJson"] = mapping, ["shapeJson"] = shape }
+            }, token);
+
+        Assert.Equal("<Output><Date>2024-12-31</Date><Valid>true</Valid><Code>A:B:a</Code><HasMarker>true</HasMarker></Output>", Assert.Single(result.Payloads).GetText());
+    }
+
+    [Fact]
+    public async Task StructuredXmlRendererRejectsSourceAndTargetSchemaViolations()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var mapping = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/Input/@id", TargetPath = "/id" });
+        var shape = JsonSerializer.Serialize(new StructuredXmlShape
+        {
+            Root = new StructuredXmlElementShape { Name = "Output", Path = "", Attributes = [new() { Name = "id", Path = "/id" }] }
+        }, ParsedDataMapping.JsonOptions);
+        var module = new StructuredXmlMapRenderModule();
+        var context = new FlowExecutionContext("flow", "execution", DateTimeOffset.UtcNow);
+        var batch = new IntegrationBatch([new IntegrationPayload("source.xml", BinaryData.FromString("<Input/>") , "application/xml", new Dictionary<string, string>())]);
+        var sourceSettings = new Dictionary<string, string>
+        {
+            ["mappingJson"] = mapping,
+            ["shapeJson"] = shape,
+            ["sourceSchemasJson"] = JsonSerializer.Serialize(new[] { SourceSchema })
+        };
+        var sourceFailure = await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(context, batch,
+            new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = sourceSettings }, token));
+        Assert.Contains("Source XSD validation failed", sourceFailure.Message);
+
+        var targetSettings = new Dictionary<string, string>
+        {
+            ["mappingJson"] = mapping,
+            ["shapeJson"] = shape,
+            ["targetSchemasJson"] = JsonSerializer.Serialize(new[] { """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Output"><xs:complexType><xs:sequence><xs:element name="Required" type="xs:string"/></xs:sequence><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType></xs:element>
+                </xs:schema>
+                """ })
+        };
+        var validInput = new IntegrationBatch([new IntegrationPayload("source.xml", BinaryData.FromString("<Input id='1'/>") , "application/xml", new Dictionary<string, string>())]);
+        var targetFailure = await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(context, validInput,
+            new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = targetSettings }, token));
+        Assert.Contains("Target XSD validation failed", targetFailure.Message);
+    }
+
+    [Fact]
+    public async Task StructuredXmlRendererEnforcesConfiguredSourceRootExpandedName()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var module = new StructuredXmlMapRenderModule();
+        var settings = new Dictionary<string, string>
+        {
+            ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/{urn:input}Input/@id", TargetPath = "/id" }),
+            ["shapeJson"] = JsonSerializer.Serialize(new StructuredXmlShape
+            {
+                Root = new StructuredXmlElementShape { Name = "Output", Attributes = [new() { Name = "id", Path = "/id" }] }
+            }, ParsedDataMapping.JsonOptions),
+            ["sourceRoot"] = "{urn:input}Input"
+        };
+        var batch = new IntegrationBatch([new IntegrationPayload("source.xml", BinaryData.FromString("<Input xmlns='urn:input' id='1'/>") , "application/xml", new Dictionary<string, string>())]);
+        var context = new FlowExecutionContext("flow", "execution", DateTimeOffset.UtcNow);
+        var valid = await module.RenderAsync(context, batch, new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = settings }, token);
+        Assert.Equal("<Output id=\"1\" />", Assert.Single(valid.Payloads).GetText());
+
+        settings["sourceRoot"] = "{urn:other}Input";
+        var failure = await Assert.ThrowsAsync<ArgumentException>(() => module.RenderAsync(context, batch,
+            new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = settings }, token));
+        Assert.Contains("must be '{urn:other}Input'", failure.Message);
     }
 
     [Fact]
@@ -84,6 +343,17 @@ public sealed class StructuredDataTests
         cancelled.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => StructuredData.Parse("{}", StructuredDataFormat.Json, cancelled.Token));
         Assert.ThrowsAny<OperationCanceledException>(() => StructuredData.Render(null, StructuredDataFormat.Json, cancelled.Token));
+    }
+
+    private sealed class UpperCaseInvoker : IModuleInvoker
+    {
+        public Task<JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context, IReadOnlyList<JsonNode?> inputs,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal("test-uppercase", moduleId);
+            return Task.FromResult<JsonNode?>(JsonValue.Create(inputs[0]!.GetValue<string>().ToUpperInvariant()));
+        }
     }
 
     private sealed class CountingInvoker : IModuleInvoker

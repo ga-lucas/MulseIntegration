@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Mulse.ServiceDefaults\Mulse.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\Mulse.Modules\Mulse.Modules.csproj" />
   </ItemGroup>
 
   <ItemGroup>

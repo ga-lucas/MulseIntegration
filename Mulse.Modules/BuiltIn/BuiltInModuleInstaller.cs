@@ -25,6 +25,7 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddRender<XmlRenderModule>();
         builder.AddRender<StructuredXmlRenderModule>();
         builder.AddRender<StructuredXmlShapeRenderModule>();
+        builder.AddRender<StructuredXmlMapRenderModule>();
         builder.AddRender<RenderDispatchModule>();
         builder.AddRender<RenderPipelineModule>();
         builder.AddRender<XmlPartsRenderModule>();
@@ -40,6 +41,10 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddTransform<MultiplyTransformModule>();
         builder.AddTransform<DivideTransformModule>();
         builder.AddTransform<CoalesceTransformModule>();
+        builder.AddTransform<StringReplaceTransformModule>();
+        builder.AddTransform<DateReformatTransformModule>();
+        builder.AddTransform<DateValidTransformModule>();
+        builder.AddTransform<LogicalTransformModule>();
         builder.AddTransform<SubstringTransformModule>();
         builder.AddTransform<UpperCaseTransformModule>();
         builder.AddTransform<LowerCaseTransformModule>();

@@ -413,7 +413,9 @@ public sealed class XmlMappingUiTests
             Invoke(designer, "SetMappingWorkspace", true);
             await designer.SetParametersAsync(ParameterView.Empty);
             var html = rendered.ToHtmlString();
-            Assert.Contains("Add XML mapping render", html);
+            Assert.Contains("Add XML map", html);
+            Assert.Contains("Advanced formats and compatibility", html);
+            Assert.Contains("Add legacy XML map (compatibility)", html);
             Assert.Contains("XML mapping editor", html);
             Assert.Contains("XML source path", html);
             Assert.Contains("XML target path", html);
@@ -453,6 +455,14 @@ public sealed class XmlMappingUiTests
             Assert.Same(preview, Field(editor, "_preview").GetValue(editor));
             Assert.Equal(63d, Field(designer, "_toolboxShare").GetValue(designer));
             Assert.Contains("aria-valuenow=\"63\"", rendered.ToHtmlString());
+            Invoke(designer, "AddStructuredXmlMappingRender");
+            await designer.SetParametersAsync(ParameterView.Empty);
+            var structuredNodes = ((IEnumerable)Field(designer, "_nodes").GetValue(designer)!).Cast<object>()
+                .Where(node => (string)Property(node, "ModuleId").GetValue(node)! == "structured-xml-map-render").ToArray();
+            var structured = Assert.Single(structuredNodes);
+            var structuredSettings = (Dictionary<string, string>)Property(structured, "Settings").GetValue(structured)!;
+            Assert.Contains("\"version\":1", structuredSettings["mappingJson"]);
+            Assert.Equal(string.Empty, structuredSettings["shapeJson"]);
             Invoke(designer, "AddXmlMappingRender");
             await designer.SetParametersAsync(ParameterView.Empty);
             var nodes = ((IEnumerable)Field(designer, "_nodes").GetValue(designer)!).Cast<object>();
@@ -1055,7 +1065,11 @@ public sealed class XmlMappingUiTests
                 }
             }
             else if (request.RequestUri.AbsolutePath is "/api/config-values/usages" or "/api/config-values/references") payload = Array.Empty<string>();
-            else if (request.RequestUri.AbsolutePath == "/api/modules") payload = new ModuleViewModel[] { new("xml-mapping-render", "XML mapping render", "Render", "XML maps", [], [], [], []) };
+            else if (request.RequestUri.AbsolutePath == "/api/modules") payload = new ModuleViewModel[]
+            {
+                new("xml-mapping-render", "XML mapping render", "Render", "XML maps", [], [], [], []),
+                new("structured-xml-map-render", "Structured XML map render", "Render", "XML maps", [], [], [], [])
+            };
             else if (request.Method == HttpMethod.Post || request.Method == HttpMethod.Put)
             {
                 var json = await request.Content!.ReadAsStringAsync(cancellationToken);

@@ -51,7 +51,7 @@ public static class MappingRuntimePreview
     private const int MaxPayloadCharacters = 1_000_000;
     private const int MaxAggregateCharacters = 4_000_000;
     private static readonly HashSet<string> DispatchableRenderers = new(StringComparer.Ordinal)
-        { "xml-mapping-render", "xslt-render" };
+        { "xml-mapping-render", "structured-xml-map-render", "xslt-render" };
 
     public static MappingRuntimePreviewCapabilityResponse DescribeCapabilities() => new(CurrentVersion,
     [
@@ -61,18 +61,26 @@ public static class MappingRuntimePreview
             new(MultiSourceJoinMapAugmentModule.ModuleId, "PreviewableBuiltIn", "Uses the production join implementation."),
             new("configured-transform", "PreviewableTrustedPlugin", "Runs trusted configured transform modules only after explicit acknowledgement; code is not sandboxed.")
         ]),
+        new(StructuredXmlMapRenderModule.ModuleId, "PreviewableBuiltIn",
+            "Runs the production structured XML parser, parsed-data mapper and XML shape renderer on synthetic input. Configured transform modules require explicit trust acknowledgement.",
+        [
+            new(StructuredXmlMapRenderModule.ModuleId, "PreviewableBuiltIn", "Uses the production structured-data XML mapping renderer."),
+            new("configured-transform", "PreviewableTrustedPlugin", "Runs trusted configured transform modules only after explicit acknowledgement; code is not sandboxed.")
+        ]),
         new(RenderDispatchDefinition.ModuleId, "PreviewableBuiltIn",
-            "Only inline visual XML maps and inline XSLT 1.0 are invoked. Other renderers, file paths and config/secret references are rejected.",
+            "Only inline visual XML maps, structured XML maps and inline XSLT 1.0 are invoked. Structured-map transforms require explicit trust acknowledgement. Other renderers, file paths and config/secret references are rejected.",
         [
             new("xml-mapping-render", "PreviewableBuiltIn", "Invoked through the production renderer."),
+            new("structured-xml-map-render", "PreviewableTrustedPlugin", "Uses the production renderer; configured transforms require explicit acknowledgement and are not sandboxed."),
             new("xslt-render", "PreviewableBuiltIn", "Invoked through the production renderer with inline stylesheet text only."),
-            new("other-renderers", "SourceOnlyNotPreviewable", "Plugin and other renderer modules are not invoked by synthetic dispatch preview.")
+            new("other-renderers", "SourceOnlyNotPreviewable", "Other renderer modules are not invoked by synthetic dispatch preview.")
         ]),
         new(RenderPipelineDefinition.ModuleId, "PreviewableBuiltIn",
-            "Supports 1-32 ordered inline XML map or XSLT stages, optionally preceded by xml-parts-render; xml-parts-render may also run alone. Other stages and nested pipelines are rejected before invocation.",
+            "Supports 1-32 ordered inline XML map, structured XML map or XSLT stages, optionally preceded by xml-parts-render; xml-parts-render may also run alone. Structured-map transforms require explicit trust acknowledgement. Other stages and nested pipelines are rejected before invocation.",
         [
             new("xml-parts-render", "PreviewableBuiltIn", "Allowed only as the first stage, including a one-stage pipeline."),
             new("xml-mapping-render", "PreviewableBuiltIn", "Uses the production renderer with an inline map."),
+            new("structured-xml-map-render", "PreviewableTrustedPlugin", "Uses the production renderer; configured transforms require explicit acknowledgement and are not sandboxed."),
             new("xslt-render", "PreviewableBuiltIn", "Uses the production renderer with an inline stylesheet.")
         ])
     ], "The encoded HTTP request body is limited to 16,000,000 bytes, independently of decoded content limits. Requests accept 1-64 inputs, at most 1,000,000 bytes or characters per input or expected fixture and 4,000,000 aggregate bytes or characters; input metadata is limited to 65,536 aggregate bytes or characters. Join preview limits each source to 10,000 rows and 100,000 row comparisons. A scenario permits at most 128 backend calls and 16,384 diagnostic-trace characters, with a 15-second cooperative deadline and 16,000,000 aggregate bytes/characters processed across stages and transforms. Outputs are limited to 64 payloads, 1,000,000 bytes or characters per payload, 4,000,000 aggregate bytes or characters and 65,536 aggregate metadata bytes or characters; dispatch totals are checked after each renderer call, pipeline outputs at each stage, and join records as they are materialized. Backends can allocate before returning. Cancellation is cooperative; no hard timeout or process isolation is provided.");
@@ -96,8 +104,18 @@ public static class MappingRuntimePreview
         var batch = new IntegrationBatch(payloads);
         budget.CheckBatch(batch, "input");
         var context = new FlowExecutionContext("mapping-preview", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
-        var hasTrustedTransformMapping = request.Backend == MultiSourceJoinMapAugmentModule.ModuleId
-            && ContainsTransformMapping(request.Settings.GetValueOrDefault("mappingJson", ""));
+        var hasTrustedTransformMapping = request.Backend switch
+        {
+            var backend when backend == MultiSourceJoinMapAugmentModule.ModuleId
+                => ContainsTransformMapping(request.Settings.GetValueOrDefault("mappingJson", "")),
+            var backend when backend == StructuredXmlMapRenderModule.ModuleId
+                => ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(request.Settings.GetValueOrDefault("mappingJson", ""))).Any(),
+            var backend when backend == RenderPipelineDefinition.ModuleId
+                => RenderPipelineDefinition.Read(request.Settings.GetValueOrDefault("stagesJson", "")).Any(stage => HasStructuredTransformMapping(stage.Module, stage.Settings)),
+            var backend when backend == RenderDispatchDefinition.ModuleId
+                => RenderDispatchDefinition.Read(request.Settings.GetValueOrDefault("casesJson", "")).Any(choice => HasStructuredTransformMapping(choice.Module, choice.Settings)),
+            _ => false
+        };
 
         IntegrationBatch output;
         MappingRuntimePreviewDiagnostics diagnostics;
@@ -125,17 +143,48 @@ public static class MappingRuntimePreview
                 result.Diagnostics.MatchedPairCount, result.Diagnostics.UnmatchedLeftCount, result.Diagnostics.UnmatchedRightCount,
                 result.Diagnostics.JoinKind, result.Diagnostics.Cardinality);
         }
+        else if (request.Backend == StructuredXmlMapRenderModule.ModuleId)
+        {
+            if (hasTrustedTransformMapping && !request.AllowTrustedPlugins)
+                throw new ArgumentException("Structured XML mapping with transform plugins requires explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview.");
+            if (request.Settings.Values.Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
+                throw new ArgumentException("Synthetic mapping preview never resolves config/secret references; use inline settings.");
+            ValidateInlineJsonReferences(request.Settings);
+            var renderer = new StructuredXmlMapRenderModule(new BudgetedModuleInvoker(services.GetRequiredService<IModuleInvoker>(), budget));
+            try
+            {
+                output = await renderer.RenderAsync(context, batch,
+                    new ModuleStepDefinition { Module = request.Backend, Settings = request.Settings }, scenarioToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (budget.DeadlineExceeded)
+            {
+                throw budget.CreateDeadlineException();
+            }
+            outputFormats = Enumerable.Repeat("XML", output.Payloads.Count).ToArray();
+            diagnostics = new(payloads.Length, output.Payloads.Count);
+        }
         else if (request.Backend == RenderDispatchDefinition.ModuleId)
         {
             var definitions = RenderDispatchDefinition.Read(request.Settings.GetValueOrDefault("casesJson", ""));
             if (definitions.Any(choice => !DispatchableRenderers.Contains(choice.Module)))
-                throw new ArgumentException("Synthetic dispatch preview allows only xml-mapping-render and xslt-render choices; plugin and other renderer code is not invoked.");
+                throw new ArgumentException("Synthetic dispatch preview allows only xml-mapping-render, structured-xml-map-render and xslt-render choices; other renderer code is not invoked.");
             if (definitions.SelectMany(choice => choice.Settings.Values).Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
                 throw new ArgumentException("Synthetic dispatch preview never resolves config/secret references; use inline settings.");
             if (definitions.Where(choice => choice.Module == "xslt-render").SelectMany(choice => choice.Settings)
                 .Any(pair => string.Equals(pair.Key, "xsltPath", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(pair.Value)))
                 throw new ArgumentException("Synthetic dispatch preview does not read XSLT files; use an inline stylesheet.");
-            var invoker = services.GetRequiredService<IRenderModuleInvoker>();
+            foreach (var choice in definitions.Where(choice => choice.Module == StructuredXmlMapRenderModule.ModuleId))
+            {
+                if (string.IsNullOrWhiteSpace(choice.Settings.GetValueOrDefault("mappingJson")))
+                    throw new ArgumentException("Synthetic dispatch preview requires inline XML mapping settings.");
+                if (string.IsNullOrWhiteSpace(choice.Settings.GetValueOrDefault("shapeJson")))
+                    throw new ArgumentException("Synthetic dispatch preview requires an inline structured XML output shape.");
+                ValidateInlineJsonReferences(choice.Settings);
+            }
+            if (hasTrustedTransformMapping && !request.AllowTrustedPlugins)
+                throw new ArgumentException("Structured XML mapping with transform plugins requires explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview.");
+            var invoker = new BudgetedStructuredXmlRenderInvoker(services.GetRequiredService<IRenderModuleInvoker>(),
+                new BudgetedModuleInvoker(services.GetRequiredService<IModuleInvoker>(), budget));
             var tracing = new TracingRenderInvoker(invoker, request.Settings.GetValueOrDefault("metadataKey", ""), replaceFormatsOnEachCall: false, captureFormats: request.ExpectedOutputs is not null, budget);
             var dispatch = new RenderDispatchModule(tracing);
             try
@@ -154,7 +203,10 @@ public static class MappingRuntimePreview
         {
             var stages = RenderPipelineDefinition.Read(request.Settings.GetValueOrDefault("stagesJson", ""));
             ValidatePipelineStages(stages);
-            var invoker = services.GetRequiredService<IRenderModuleInvoker>();
+            if (hasTrustedTransformMapping && !request.AllowTrustedPlugins)
+                throw new ArgumentException("Structured XML mapping with transform plugins requires explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview.");
+            var invoker = new BudgetedStructuredXmlRenderInvoker(services.GetRequiredService<IRenderModuleInvoker>(),
+                new BudgetedModuleInvoker(services.GetRequiredService<IModuleInvoker>(), budget));
             var tracing = new TracingRenderInvoker(invoker, "", replaceFormatsOnEachCall: true, captureFormats: request.ExpectedOutputs is not null, budget);
             var pipeline = new RenderPipelineModule(tracing);
             try
@@ -171,7 +223,7 @@ public static class MappingRuntimePreview
         }
         else
         {
-            throw new ArgumentException("Synthetic runtime preview supports only the multi-source join, renderer dispatch, and ordered renderer pipeline backends.");
+            throw new ArgumentException("Synthetic runtime preview supports only the multi-source join, structured XML map, renderer dispatch, and ordered renderer pipeline backends.");
         }
 
         budget.CheckBatch(output, "output");
@@ -199,9 +251,9 @@ public static class MappingRuntimePreview
         {
             var stage = stages[index];
             var settings = new Dictionary<string, string>(stage.Settings, StringComparer.OrdinalIgnoreCase);
-            if (stage.Module != "xml-mapping-render" && stage.Module != "xslt-render"
+            if (stage.Module != "xml-mapping-render" && stage.Module != StructuredXmlMapRenderModule.ModuleId && stage.Module != "xslt-render"
                 && !(index == 0 && stage.Module == "xml-parts-render"))
-                throw new ArgumentException("Synthetic pipeline preview allows only inline xml-mapping-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked.");
+                throw new ArgumentException("Synthetic pipeline preview allows only inline xml-mapping-render, structured-xml-map-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked.");
             if (settings.Values.Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
                 throw new ArgumentException("Synthetic pipeline preview never resolves config/secret references; use inline settings.");
             if (stage.Module == "xslt-render")
@@ -211,8 +263,10 @@ public static class MappingRuntimePreview
                 if (string.IsNullOrWhiteSpace(settings.GetValueOrDefault("xsltText")))
                     throw new ArgumentException("Synthetic pipeline preview requires an inline XSLT stylesheet.");
             }
-            if (stage.Module == "xml-mapping-render" && string.IsNullOrWhiteSpace(settings.GetValueOrDefault("mappingJson")))
-                throw new ArgumentException("Synthetic pipeline preview requires an inline XML mapping.");
+            if (stage.Module is "xml-mapping-render" or StructuredXmlMapRenderModule.ModuleId && string.IsNullOrWhiteSpace(settings.GetValueOrDefault("mappingJson")))
+                throw new ArgumentException("Synthetic pipeline preview requires inline XML mapping settings.");
+            if (stage.Module == StructuredXmlMapRenderModule.ModuleId && string.IsNullOrWhiteSpace(settings.GetValueOrDefault("shapeJson")))
+                throw new ArgumentException("Synthetic pipeline preview requires an inline structured XML output shape.");
             ValidateInlineJsonReferences(settings);
         }
     }
@@ -328,6 +382,10 @@ public static class MappingRuntimePreview
         return (resultMatches, new(actual.Count, expected.Count, countMatches, comparisons));
     }
 
+    private static bool HasStructuredTransformMapping(string module, IReadOnlyDictionary<string, string> settings)
+        => string.Equals(module, StructuredXmlMapRenderModule.ModuleId, StringComparison.OrdinalIgnoreCase)
+            && ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(settings.GetValueOrDefault("mappingJson", ""))).Any();
+
     private static bool ContainsTransformMapping(string mappingJson)
     {
         if (string.IsNullOrWhiteSpace(mappingJson)) return false;
@@ -356,7 +414,7 @@ public static class MappingRuntimePreview
             budget.RecordCall(moduleId, batch.Payloads.Count, values);
             var rendererFormat = captureFormats ? moduleId switch
             {
-                "xml-mapping-render" => "XML",
+                "xml-mapping-render" or StructuredXmlMapRenderModule.ModuleId => "XML",
                 "xslt-render" => XmlMapWorkspacePreview.InspectXsltOutputFormat(
                     settings.FirstOrDefault(pair => string.Equals(pair.Key, "xsltText", StringComparison.OrdinalIgnoreCase)).Value ?? ""),
                 _ => null
@@ -375,6 +433,22 @@ public static class MappingRuntimePreview
             foreach (var payload in rendered.Payloads)
                 OutputFormats.Add(rendererFormat ?? MappingOutputComparison.FormatFromContentType(payload.ContentType));
             return rendered;
+        }
+    }
+
+    private sealed class BudgetedStructuredXmlRenderInvoker(IRenderModuleInvoker inner, IModuleInvoker moduleInvoker) : IRenderModuleInvoker
+    {
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            if (!string.Equals(moduleId, StructuredXmlMapRenderModule.ModuleId, StringComparison.OrdinalIgnoreCase))
+                return inner.RenderAsync(moduleId, context, batch, settings, cancellationToken);
+            var renderer = new StructuredXmlMapRenderModule(moduleInvoker);
+            return renderer.RenderAsync(context, batch, new ModuleStepDefinition
+            {
+                Module = moduleId,
+                Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase)
+            }, cancellationToken);
         }
     }
 

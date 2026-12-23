@@ -40,7 +40,8 @@
             else if (input.Kind == "Field")
             {
                 <select class="selector" aria-label="Transform input scope" @bind="input.SourceScope" @bind:after="NotifyAsync"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select>
-                <input class="mapping-input" aria-label="Transform input path" value="@(Drafts.Get(InputKey(input)) ?? input.SourcePath)" @oninput='e => UpdateInput(input, e.Value?.ToString())' @onchange='e => SetInputAsync(input, e.Value?.ToString())' placeholder="/input" />
+                <input class="mapping-input" aria-label="Transform input path" list="@PathListId(input)" value="@(Drafts.Get(InputKey(input)) ?? input.SourcePath)" @oninput='e => UpdateInput(input, e.Value?.ToString())' @onchange='e => SetInputAsync(input, e.Value?.ToString())' placeholder="/input" />
+                <datalist id="@PathListId(input)">@foreach (var path in PathSuggestions(input)) { <option value="@path"></option> }</datalist>
             }
             <button class="secondary-button" @onclick="() => MoveInputAsync(input, -1)" disabled="@(Inputs.IndexOf(input) == 0)">Move up</button>
             <button class="secondary-button" @onclick="() => MoveInputAsync(input, 1)" disabled="@(Inputs.IndexOf(input) == Inputs.Count - 1)">Move down</button>
@@ -56,6 +57,11 @@
         </div>
     }
     <button class="secondary-button" @onclick="AddInputAsync">Add transform input</button>
+    <details>
+        <summary>Create a custom transform</summary>
+        <p class="field-hint">For a reusable C# transform, create and test an ITransformModule plugin, load it in Module Packages, then refresh the transform list. The plugin is trusted server code, not sandboxed.</p>
+        <CustomCodeStarter Phase="Transform" />
+    </details>
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
 </div>
 
@@ -69,12 +75,18 @@
     [Parameter] public bool AllowPrevious { get; set; }
     [Parameter] public bool Active { get; set; } = true;
     [Parameter] public string DefaultInputPath { get; set; } = "";
+    [Parameter] public IReadOnlyList<string> SourcePaths { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<string, IReadOnlyList<string>> SourcePathsByScope { get; set; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public EventCallback InputDropped { get; set; }
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
     private readonly PendingMappingInputs _localInputs = new();
     private PendingMappingInputs Drafts => SharedInputs ?? _localInputs;
     private readonly Dictionary<ParsedDataTransformInputViewModel, object> _draftKeys = [];
+    private readonly string _pathListPrefix = "transform-paths-" + Guid.NewGuid().ToString("N");
+    private string PathListId(ParsedDataTransformInputViewModel input) => _pathListPrefix + "-" + Inputs.IndexOf(input);
+    private IReadOnlyList<string> PathSuggestions(ParsedDataTransformInputViewModel input)
+        => SourcePathsByScope.TryGetValue(input.SourceScope, out var paths) ? paths : SourcePaths;
     private object InputKey(ParsedDataTransformInputViewModel input)
     {
         if (!_draftKeys.TryGetValue(input, out var key)) _draftKeys[input] = key = new object();

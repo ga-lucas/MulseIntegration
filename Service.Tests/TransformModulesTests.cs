@@ -14,7 +14,7 @@ public sealed class TransformModulesTests
             Context,
             inputs,
             new ModuleStepDefinition { Module = module.Descriptor.Id, Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase) },
-            CancellationToken.None);
+            TestContext.Current.CancellationToken);
 
     private static Dictionary<string, string> Settings(params (string Key, string Value)[] values)
         => values.ToDictionary(static value => value.Key, static value => value.Value, StringComparer.OrdinalIgnoreCase);
@@ -44,8 +44,8 @@ public sealed class TransformModulesTests
         Assert.Equal(
             new[]
             {
-                "add-transform", "coalesce-transform", "concat-transform", "divide-transform", "format-date-transform",
-                "lowercase-transform", "multiply-transform", "round-transform", "runtime-value-transform", "stored-value-transform", "substring-transform",
+                "add-transform", "coalesce-transform", "concat-transform", "date-reformat-transform", "date-valid-transform", "divide-transform", "format-date-transform",
+                "logical-transform", "lowercase-transform", "multiply-transform", "round-transform", "runtime-value-transform", "stored-value-transform", "string-replace-transform", "substring-transform",
                 "subtract-transform", "trim-transform", "uppercase-transform"
             },
             descriptors.Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal).ToArray());
@@ -268,5 +268,71 @@ public sealed class TransformModulesTests
         await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("outputFormat", "yyyy")), Json("\"2024-01-01\""), Json("\"2024-01-02\"")));
         var missingFormat = await Assert.ThrowsAsync<ArgumentException>(() => InvokeAsync(module, Json("\"2024-01-01\"")));
         Assert.Contains("'outputFormat'", missingFormat.Message);
+    }
+
+    [Fact]
+    public async Task StringReplace_UsesOrdinalReplacementAndTreatsEmptySearchAsNoOp()
+    {
+        var module = new StringReplaceTransformModule();
+
+        Assert.Equal("X a X", Text(await InvokeAsync(module, Json("\"A a A\""), Json("\"A\""), Json("\"X\""))));
+        Assert.Equal("abc", Text(await InvokeAsync(module, Json("\"abc\""), Json("\"\""), Json("\"X\""))));
+        Assert.Equal("ab", Text(await InvokeAsync(module, Json("\"a-b\""), Json("\"-\""), Json("\"\""))));
+        Assert.Equal(string.Empty, Text(await InvokeAsync(module, null, Json("\"a\""), Json("\"x\""))));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeAsync(module, Json("\"a\""), Json("\"a\"")));
+    }
+
+    [Fact]
+    public async Task DateReformat_UsesExplicitCultureAndOptionalExactFormats()
+    {
+        var module = new DateReformatTransformModule();
+
+        Assert.Equal("2024-12-31", Text(await InvokeAsync(module, Json("\"12/31/2024\""), Json("\"yyyy-MM-dd\""), Json("\"MM/dd/yyyy\""))));
+        Assert.Equal("2024-12-31", Text(await InvokeAsync(module, Json("\"12/31/2024\""), Json("\"yyyy-MM-dd\""), Json("\"MM/dd/yyyy|M/d/yyyy\""))));
+        Assert.Equal("2024-12-31", Text(await InvokeAsync(module, Json("\"12/31/2024\""), Json("\"yyyy-MM-dd\""), Json("\"\""))));
+        Assert.Equal(string.Empty, Text(await InvokeAsync(module, Json("\"31/12/2024\""), Json("\"yyyy-MM-dd\""), Json("\"MM/dd/yyyy\""))));
+        Assert.Equal(string.Empty, Text(await InvokeAsync(module, Json("\"not a date\""), Json("\"yyyy-MM-dd\""), Json("\"\""))));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeAsync(module, Json("\"12/31/2024\""), Json("\"yyyy\"")));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeAsync(module, Json("\"12/31/2024\""), Json("\"\""), Json("\"MM/dd/yyyy\"")));
+    }
+
+    [Fact]
+    public async Task DateValid_MatchesTheDateReformatParserRules()
+    {
+        var module = new DateValidTransformModule();
+
+        Assert.True(Assert.IsAssignableFrom<JsonValue>(await InvokeAsync(module, Json("\"12/31/2024\""), Json("\"MM/dd/yyyy\""))).GetValue<bool>());
+        Assert.False(Assert.IsAssignableFrom<JsonValue>(await InvokeAsync(module, Json("\"31/12/2024\""), Json("\"MM/dd/yyyy\""))).GetValue<bool>());
+        Assert.False(Assert.IsAssignableFrom<JsonValue>(await InvokeAsync(module, null, Json("\"MM/dd/yyyy\""))).GetValue<bool>());
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeAsync(module, Json("\"12/31/2024\"")));
+    }
+
+    [Fact]
+    public async Task LogicalTransform_MatchesLegacyComparisonAndTruthRules()
+    {
+        var module = new LogicalTransformModule();
+        Assert.True(Assert.IsAssignableFrom<JsonValue>(await InvokeAsync(module, Json("\"1\""), Json("\"1.0\""))).GetValue<bool>());
+        async Task<bool> Evaluate(string operation, params JsonNode?[] inputs)
+            => Assert.IsAssignableFrom<JsonValue>(await InvokeWithSettingsAsync(module, Settings(("operation", operation)), inputs)).GetValue<bool>();
+
+        Assert.True(await Evaluate("eq", Json("\"01\""), Json("\"1.0\"")));
+        Assert.True(await Evaluate("gt", Json("\"10\""), Json("\"2\"")));
+        Assert.True(await Evaluate("gte", Json("\"2\""), Json("\"2\"")));
+        Assert.True(await Evaluate("lt", Json("\"1\""), Json("\"2\"")));
+        Assert.True(await Evaluate("lte", Json("\"2\""), Json("\"2\"")));
+        Assert.True(await Evaluate("ne", Json("\"1\""), Json("\"2\"")));
+        Assert.False(await Evaluate("gt", Json("\"NaN\""), Json("\"1\"")));
+        Assert.False(await Evaluate("eq", Json("\"NaN\""), Json("\"NaN\"")));
+        Assert.True(await Evaluate("ne", Json("\"NaN\""), Json("\"NaN\"")));
+        Assert.True(await Evaluate("gt", Json("\"b\""), Json("\"a\"")));
+        Assert.True(await Evaluate("contains", Json("\"A-b\""), Json("\"-\"")));
+        Assert.False(await Evaluate("contains", Json("\"A-b\""), Json("\"a\"")));
+        Assert.True(await Evaluate("and", Json("\"true\""), Json("2"), Json("\"1\"")));
+        Assert.False(await Evaluate("or", Json("\"false\""), Json("0")));
+        Assert.True(await Evaluate("not", Json("\"false\"")));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "and")), Json("true")));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "or")), Enumerable.Repeat(Json("true"), 17).ToArray()));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "eq")), Json("1")));
+        await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "unknown")), Json("1")));
     }
 }

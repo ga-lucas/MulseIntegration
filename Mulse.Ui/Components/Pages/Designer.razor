@@ -1160,6 +1160,10 @@
                 {
                     <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit parsed-data mapping</button>
                 }
+                else if (node.Stage == NodeStage.Render && node.ModuleId == "structured-xml-map-render")
+                {
+                    <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit structured XML map</button>
+                }
                 else if (node.Stage == NodeStage.Render && node.ModuleId == "structured-xml-shape-render")
                 {
                     <button class="secondary-button" @onclick="() => OpenMappingDesigner(node)">Edit XML output shape</button>
@@ -1433,8 +1437,13 @@
                         </select>
                     }
                     <button class="secondary-button" @onclick="AddParsedDataMapping" title="Adds a tree map after parsing. It accepts JSON/XML/text and produces JSON for a downstream renderer.">Add tree map (parsed data)</button>
-                    <button class="secondary-button" @onclick="AddXmlMappingRender">Add XML mapping render</button>
-                    <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
+                    <button class="run-button" @onclick="AddStructuredXmlMappingRender" title="Create new XML-to-XML maps with structured XML selectors, the shared mapping engine, optional XSD contracts and a graphical output shape.">Add XML map</button>
+                    <details>
+                        <summary>Advanced formats and compatibility</summary>
+                        <p class="field-hint">Use XSLT when its source language or semantics are required. The legacy mapper remains available for compatibility until parity and per-map migration evidence are complete; existing maps are never converted automatically.</p>
+                        <button class="secondary-button" @onclick="AddXmlMappingRender" title="Compatibility editor for existing XML maps; new maps should use the shared XML map.">Add legacy XML map (compatibility)</button>
+                        <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
+                    </details>
                 </div>
                 <details open>
                     <summary>Mapping entry-point inventory</summary>
@@ -1456,7 +1465,7 @@
                 }
                 @if (MappingNodes.Count == 0)
                 {
-                    <p>Add a tree map after any parser to connect structured input to JSON output, or add an XML mapping render for XML-to-XML mappings.</p>
+                    <p>Add a tree map after parsing for structured-data-to-JSON mapping, or create an XML-to-XML map with the shared engine.</p>
                 }
                 @foreach (var mapNode in MappingNodes)
                 {
@@ -1484,6 +1493,10 @@
                         else if (mapNode.ModuleId == "render-pipeline")
                         {
                             <RenderPipelineEditor Owner="mapNode.Settings" Value="@mapNode.Settings.GetValueOrDefault("stagesJson", "[]")" ValueChanged='value => mapNode.Settings["stagesJson"] = value' Modules="_modules" References="_configReferences" />
+                        }
+                        else if (mapNode.ModuleId == "structured-xml-map-render")
+                        {
+                            <StructuredXmlMapEditor Settings="mapNode.Settings" TransformModules="TransformModules" References="_configReferences" />
                         }
                         else if (mapNode.ModuleId == "structured-xml-shape-render")
                         {

@@ -11,6 +11,56 @@ namespace Service.Tests;
 public sealed class StructuredXmlShapeUiTests
 {
     [Fact]
+    public void StructuredXmlSampleUsesSharedTreePathsForGraphicalMapping()
+    {
+        const string xml = "<Input id='42'><Name>Ada</Name></Input>";
+        using var editor = Editor("""{"root":{"name":"Result","children":[{"name":"Name","text":{}}]}}""", "{}");
+        Invoke(editor, "SampleFormatChanged", new ChangeEventArgs { Value = "Xml" });
+        Set(editor, "_sample", xml);
+        Invoke(editor, "DiscoverSample");
+        Assert.Null(Get(editor, "_error"));
+        Assert.True(StructuredXml.IsStructuredDocument(Assert.IsType<JsonObject>(Get(editor, "_sampleNode"))));
+        var sourcePath = "xml:/Input/Name/text()";
+        Invoke(editor, "ConnectCanvasPaths", (sourcePath, "/Name"));
+        Assert.Null(Get(editor, "_error"));
+        Assert.Equal(sourcePath, Draft(editor).Root!.Children[0].Text!.Path);
+        Assert.Equal("<Result><Name>Ada</Name></Result>", Render(editor, xml));
+        Assert.DoesNotContain("Ada", editor.SharedInputs!.Entries.Single().Text);
+    }
+
+    [Fact]
+    public void XmlSampleOverTheSharedDiscoveryLimitIsRejectedBeforeRenderingHints()
+    {
+        using var editor = new StructuredXmlShapeEditor();
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.Value), "{\"root\":{\"name\":\"Result\"}}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.SharedInputs), new PendingMappingInputs());
+        Invoke(editor, "RefreshScope"); Invoke(editor, "Load");
+        Invoke(editor, "SampleFormatChanged", new ChangeEventArgs { Value = "Xml" });
+        Set(editor, "_sample", "<Input " + string.Join(" ", Enumerable.Range(0, 257).Select(index => $"a{index}='x'")) + "/>" );
+
+        Invoke(editor, "DiscoverSample");
+
+        Assert.False(Assert.IsType<bool>(Get(editor, "_hintsAvailable")));
+        Assert.Contains("more than 256 discoverable paths", Assert.IsType<string>(Get(editor, "_error")));
+        Assert.Null(Get(editor, "_sampleNode"));
+    }
+
+    [Fact]
+    public void NestedXmlRepeatsCanMapFieldsFromASingleObservedItem()
+    {
+        const string xml = "<Input><Group><Item><Value>A</Value></Item></Group></Input>";
+        using var editor = Editor("""{"root":{"name":"Result","children":[{"name":"Group","path":"xml:/Input/Group","repeat":true,"children":[{"name":"Item","path":"xml:/Item","repeat":true,"children":[{"name":"Value","text":{}}]}]}]}}""", "{}");
+        Invoke(editor, "SampleFormatChanged", new ChangeEventArgs { Value = "Xml" });
+        Set(editor, "_sample", xml);
+        Invoke(editor, "DiscoverSample");
+        Invoke(editor, "SelectElement", new ChangeEventArgs { Value = "0/0/0/0" });
+        Invoke(editor, "ConnectCanvasPaths", ("xml:/Value/text()", "/text()"));
+        Assert.Null(Get(editor, "_error"));
+        Assert.Equal("xml:/Value/text()", Draft(editor).Root!.Children[0].Children[0].Children[0].Text!.Path);
+        Assert.Equal("<Result><Group><Item><Value>A</Value></Item></Group></Result>", Render(editor, xml));
+    }
+
+    [Fact]
     public void GraphicalObjectScopeAndChildValueUseRelativePointersAndPreserveGrouping()
     {
         using var editor = Editor("""{"root":{"name":"r","children":[{"name":"customer","children":[{"name":"name"}]}]}}""",
@@ -231,7 +281,9 @@ public sealed class StructuredXmlShapeUiTests
     {
         var token = TestContext.Current.CancellationToken;
         var shape = StructuredXmlShape.Read(Assert.IsType<string>(Get(editor, "_draftSnapshot")));
-        return StructuredXml.Render(shape.Build(JsonNode.Parse(sample), token), token);
+        var format = Assert.IsType<string>(Get(editor, "_sampleFormat"));
+        JsonNode? input = format == "Xml" ? StructuredXml.Parse(sample, token) : JsonNode.Parse(sample);
+        return StructuredXml.Render(shape.Build(input, token), token);
     }
 
     private static StructuredXmlShapeViewModel Draft(StructuredXmlShapeEditor editor) => Assert.IsType<StructuredXmlShapeViewModel>(Get(editor, "_draft"));

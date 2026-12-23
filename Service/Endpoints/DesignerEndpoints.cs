@@ -121,7 +121,15 @@ public static class DesignerEndpoints
             .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
             .WithName("PreviewMappingRuntimeScenario")
             .WithSummary("Execute a versioned synthetic join, renderer-dispatch, or ordered renderer pipeline against actual backends")
-            .WithDescription("Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. Expected outputs use the selected XSLT's compiled OutputSettings.OutputMethod when available (the renderer's ContentType and metadata are not changed); other outputs use their declared content types, and expected content type is inferred from the effective actual format unless explicitly supplied. JSON uses structural equality (object property order ignored, array order significant), XML uses semantic expanded-name equality (prefixes, namespace declarations, attribute order and declarations ignored; child order significant; element-only indentation is ignored unless xml:space='preserve'; mixed-content whitespace, comments and processing instructions remain significant), and text/HTML uses exact text without XML parsing. Comparison diagnostics report validity for both actual and expected formats. Join transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. Dispatch allows only visual XML and inline XSLT, without file or config/secret references. Pipeline preview allows 1-32 inline XML-map or XSLT stages, optionally preceded by xml-parts-render, which may also run alone; all stages are checked before invocation. Join preview limits rows, pair comparisons and materialized output; renderer outputs are bounded at each stage. The whole scenario has a cooperative 15-second deadline and bounded backend-call/trace budgets. These are not hard timeouts or process isolation; plugins may allocate before returning. GET /api/flow-designer/maps/runtime-preview/capabilities lists backend/module classifications and current limits.")
+            .WithDescription(
+                "Accepts one transient synthetic input batch and inline backend settings only. The orchestrator does not create flows or invoke fetch or delivery modules. " +
+                "Expected outputs use the selected XSLT's compiled OutputSettings.OutputMethod when available (the renderer's ContentType and metadata are not changed); other outputs use their declared content types, and expected content type is inferred from the effective actual format unless explicitly supplied. " +
+                "JSON uses structural equality (object property order ignored, array order significant), XML uses semantic expanded-name equality (prefixes, namespace declarations, attribute order and declarations ignored; child order significant; element-only indentation is ignored unless xml:space='preserve'; mixed-content whitespace, comments and processing instructions remain significant), and text/HTML uses exact text without XML parsing. " +
+                "Comparison diagnostics report validity for both actual and expected formats. Join and structured XML renderer transforms require AllowTrustedPlugins=true; trusted code is not sandboxed and may perform arbitrary I/O. " +
+                "Dispatch allows inline visual XML, structured XML and inline XSLT, without file or config/secret references; structured-map transforms require explicit acknowledgement. " +
+                "Pipeline preview allows 1-32 inline XML-map, structured XML-map or XSLT stages, optionally preceded by xml-parts-render, which may also run alone; structured-map transforms require explicit acknowledgement. All stages are checked before invocation. " +
+                "Join preview limits rows, pair comparisons and materialized output; renderer outputs are bounded at each stage. The whole scenario has a cooperative 15-second deadline and bounded backend-call/trace budgets. " +
+                "These are not hard timeouts or process isolation; plugins may allocate before returning. GET /api/flow-designer/maps/runtime-preview/capabilities lists backend/module classifications and current limits.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
@@ -294,15 +302,19 @@ public static class DesignerEndpoints
             return "Every synthetic input must select a configured renderer using the configured metadata key; selection values are case-sensitive.";
         if (message == $"Unsupported mapping preview scenario version {version}; expected {MappingRuntimePreview.CurrentVersion}."
             || message is "Join mappings with transform plugins require explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview."
+                or "Structured XML mapping with transform plugins requires explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview."
                 or "Mapping runtime preview executionMode must be Synthetic."
-                or "Synthetic dispatch preview allows only xml-mapping-render and xslt-render choices; plugin and other renderer code is not invoked."
+                or "Synthetic dispatch preview allows only xml-mapping-render, structured-xml-map-render and xslt-render choices; other renderer code is not invoked."
                 or "Synthetic dispatch preview never resolves config/secret references; use inline settings."
                 or "Synthetic dispatch preview does not read XSLT files; use an inline stylesheet."
-                or "Synthetic pipeline preview allows only inline xml-mapping-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked."
+                or "Synthetic dispatch preview requires inline XML mapping settings."
+                or "Synthetic dispatch preview requires an inline structured XML output shape."
+                or "Synthetic pipeline preview allows only inline xml-mapping-render, structured-xml-map-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked."
                 or "Synthetic pipeline preview never resolves config/secret references; use inline settings."
                 or "Synthetic pipeline preview does not read XSLT files; use an inline stylesheet."
                 or "Synthetic pipeline preview requires an inline XSLT stylesheet."
-                or "Synthetic pipeline preview requires an inline XML mapping."
+                or "Synthetic pipeline preview requires inline XML mapping settings."
+                or "Synthetic pipeline preview requires an inline structured XML output shape."
                 or "Synthetic pipeline preview requires valid inline mappingJson JSON."
                 or "Synthetic pipeline preview requires valid inline parametersJson JSON."
                 or "Synthetic runtime preview supports only the multi-source join, renderer dispatch, and ordered renderer pipeline backends."

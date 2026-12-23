@@ -22,6 +22,7 @@ public sealed class RenderPipelineUiTests
         new("first", "First renderer", "Render", "First stage", [new("option", "Stage option", "Native option", false, "Text", "default", [])], [], [], []),
         new("second", "Second renderer", "Render", "Second stage", [], [], [], []),
         new("delivery", "Delivery", "Deliver", "Destination", [new("path", "Destination path", "Native path", true, "Text", "default-path", [])], [], [], []),
+        new("structured-xml-map-render", "Structured XML map", "Render", "XML mapping", [], [], [], []),
         new("render-pipeline", "Pipeline", "Render", "Pipeline", [new("stagesJson", "Stages", "Stages", true, "TextArea", "[]", [])], [], [], [])
     ];
     private static object? Invoke(object instance, string name, params object?[] args) => instance.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(instance, args);
@@ -95,6 +96,39 @@ public sealed class RenderPipelineUiTests
         Assert.Equal(FlowExecutionOutcome.Completed, (await runtime.ExecuteAsync("scratch", TestContext.Current.CancellationToken)).Outcome);
         Assert.Equal(new[] { "second", "first" }, visited); Assert.Equal("second-output", delivered.Single().Payloads.Single().GetText());
         await (Task)Invoke(editor, "Remove", first)!; Assert.Single(RenderPipelineDefinition.Read(saved));
+    }
+
+    [Fact]
+    public async Task PipelinePreviewRequiresExplicitTrustAcknowledgementForStructuredTransforms()
+    {
+        var mapping = JsonSerializer.Serialize(new ParsedDataMap
+        {
+            Fields = [new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/id", TransformModule = "trusted-transform",
+                TransformInputs = [new() { SourcePath = "xml:/Input/@id" }]
+            }]
+        }, JsonSerializerOptions.Web);
+        var stages = JsonSerializer.Serialize(new[]
+        {
+            new RenderPipelineStage("structured-xml-map-render", new Dictionary<string, string> { ["mappingJson"] = mapping, ["shapeJson"] = "{}" })
+        }, JsonSerializerOptions.Web);
+        var html = await Render<XmlMapPreview>(new()
+        {
+            ["Module"] = "render-pipeline",
+            ["Settings"] = new Dictionary<string, string> { ["stagesJson"] = stages }
+        });
+        Assert.Contains("I trust and allow configured transform plugins to execute for this preview", html);
+        var cases = JsonSerializer.Serialize(new[]
+        {
+            new RenderDispatchCase { Value = "selected", Module = "structured-xml-map-render", Settings = new Dictionary<string, string> { ["mappingJson"] = mapping } }
+        }, JsonSerializerOptions.Web);
+        var dispatchHtml = await Render<XmlMapPreview>(new()
+        {
+            ["Module"] = "render-dispatch",
+            ["Settings"] = new Dictionary<string, string> { ["metadataKey"] = "map", ["casesJson"] = cases }
+        });
+        Assert.Contains("I trust and allow configured transform plugins to execute for this preview", dispatchHtml);
     }
 
     [Fact]

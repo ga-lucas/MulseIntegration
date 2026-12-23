@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace Mulse.Modules.Mapping;
 
-/// <summary>Explicit XML output shape over JSON-like values. Paths are JSON Pointers relative to the current element.</summary>
+/// <summary>Explicit XML output shape over JSON-like values, with JSON Pointer and structured-XML source paths.</summary>
 public sealed class StructuredXmlShape
 {
     public int Version { get; set; } = 1;
@@ -94,7 +94,20 @@ public sealed class StructuredXmlShape
         }
     }
 
-    private static void ValidatePath(string path) => ParsedDataMapping.TryRead(null, path, out _);
+    private static void ValidatePath(string path)
+    {
+        if (StructuredXml.IsStructuredPath(path)) StructuredXml.ValidateStructuredPath(path);
+        else ParsedDataMapping.TryRead(null, path, out _);
+    }
+
+    private static bool TryRead(JsonNode? context, string path, bool asCollection, CancellationToken token, out JsonNode? value)
+    {
+        token.ThrowIfCancellationRequested();
+        return StructuredXml.IsStructuredPath(path)
+            ? StructuredXml.TryReadStructuredPath(context, path, out value, asCollection, token)
+            : ParsedDataMapping.TryRead(context, path, out value);
+    }
+
     private static void ValidatePolicy(string policy)
     {
         if (policy is not ("Error" or "Omit" or "Empty")) throw new ArgumentException("XML shape policies must be Error, Omit or Empty.");
@@ -103,7 +116,7 @@ public sealed class StructuredXmlShape
     private static JsonArray BuildElement(StructuredXmlElementShape shape, JsonNode? context, int depth, BuildState state)
     {
         state.Tick();
-        var found = ParsedDataMapping.TryRead(context, shape.Path, out var selected);
+        var found = TryRead(context, shape.Path, shape.Repeat, state.Token, out var selected);
         if (!found || selected is null)
         {
             var action = found ? shape.Null : shape.Missing;
@@ -169,7 +182,7 @@ public sealed class StructuredXmlShape
     private static string? ResolveValue(StructuredXmlValueShape shape, JsonNode context, string label, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var found = ParsedDataMapping.TryRead(context, shape.Path, out var value);
+        var found = TryRead(context, shape.Path, false, token, out var value);
         if (!found || value is null)
         {
             var action = found ? shape.Null : shape.Missing;

@@ -234,13 +234,16 @@
     }
     private readonly HashSet<string> _collapsedSource = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedTarget = new(StringComparer.Ordinal);
-    private static string Label(string path) => path.Length == 0 ? "(whole record)" : path;
+    private static string Label(string path) => path.Length == 0 ? "(whole record)" : path.StartsWith("xml:/", StringComparison.Ordinal) ? path[4..] : path;
     private static int Depth(string path) => path.Count(character => character == '/');
     private static IEnumerable<string> Ancestors(string path)
     {
-        if (!path.StartsWith('/')) yield break;
-        for (var index = path.IndexOf('/', 1); index >= 0; index = path.IndexOf('/', index + 1))
-            yield return path[..index];
+        var prefix = path.StartsWith("xml:/", StringComparison.Ordinal) ? "xml:" : string.Empty;
+        var treePath = prefix.Length == 0 ? path : path[prefix.Length..];
+        if (!treePath.StartsWith('/') || treePath == "/") yield break;
+        for (var index = treePath.IndexOf('/', 1); index >= 0; index = treePath.IndexOf('/', index + 1))
+            yield return prefix + treePath[..index];
+        if (prefix.Length > 0) yield return prefix + "/";
     }
     private static HashSet<string> Branches(IEnumerable<string> paths) => paths.SelectMany(Ancestors).ToHashSet(StringComparer.Ordinal);
     private static IReadOnlyList<string> VisiblePaths(IReadOnlyList<string> paths, string search, IReadOnlySet<string> collapsed)

@@ -181,7 +181,9 @@ public sealed class ParsedDataMappingTests
 
     internal static IModuleInvoker TransformInvoker() => new ModuleInvoker(new ServiceCollection()
         .AddSingleton<IModuleCatalog>(new FakeExecutableModuleCatalog()
-            .AddTransform(new ConcatTransformModule()).AddTransform(new MultiplyTransformModule()).AddTransform(new UpperCaseTransformModule()))
+            .AddTransform(new ConcatTransformModule()).AddTransform(new MultiplyTransformModule()).AddTransform(new UpperCaseTransformModule())
+            .AddTransform(new StringReplaceTransformModule()).AddTransform(new DateReformatTransformModule()).AddTransform(new DateValidTransformModule())
+            .AddTransform(new LogicalTransformModule()))
         .BuildServiceProvider());
 
     [Fact]

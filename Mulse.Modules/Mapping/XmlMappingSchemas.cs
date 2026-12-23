@@ -80,19 +80,42 @@ public static class XmlMappingSchemas
 
     public static void Validate(string xml, XmlSchemaSet schemas, string side, CancellationToken cancellationToken = default)
     {
+        try
+        {
+            using var reader = XmlReader.Create(new StringReader(xml), ValidationSettings(schemas, side));
+            ValidateReader(reader, cancellationToken);
+        }
+        catch (XmlException exception) { throw new ArgumentException($"{side} XML is invalid: {exception.Message}", exception); }
+        catch (XmlSchemaValidationException exception) { throw new ArgumentException($"{side} XSD validation failed: {exception.Message}", exception); }
+    }
+
+    public static void Validate(Stream xml, XmlSchemaSet schemas, string side, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(xml);
+        try
+        {
+            using var reader = XmlReader.Create(xml, ValidationSettings(schemas, side));
+            ValidateReader(reader, cancellationToken);
+        }
+        catch (XmlException exception) { throw new ArgumentException($"{side} XML is invalid: {exception.Message}", exception); }
+        catch (XmlSchemaValidationException exception) { throw new ArgumentException($"{side} XSD validation failed: {exception.Message}", exception); }
+    }
+
+    private static XmlReaderSettings ValidationSettings(XmlSchemaSet schemas, string side)
+    {
+        ArgumentNullException.ThrowIfNull(schemas);
         var settings = Settings();
         settings.MaxCharactersInDocument = 4_000_000;
         settings.ValidationType = ValidationType.Schema;
         settings.Schemas = schemas;
         settings.ValidationFlags = XmlSchemaValidationFlags.ReportValidationWarnings | XmlSchemaValidationFlags.ProcessIdentityConstraints;
         settings.ValidationEventHandler += (_, args) => throw new ArgumentException($"{side} XSD validation failed: {args.Message}");
-        try
-        {
-            using var reader = XmlReader.Create(new StringReader(xml), settings);
-            while (reader.Read()) cancellationToken.ThrowIfCancellationRequested();
-        }
-        catch (XmlException exception) { throw new ArgumentException($"{side} XML is invalid: {exception.Message}", exception); }
-        catch (XmlSchemaValidationException exception) { throw new ArgumentException($"{side} XSD validation failed: {exception.Message}", exception); }
+        return settings;
+    }
+
+    private static void ValidateReader(XmlReader reader, CancellationToken cancellationToken)
+    {
+        while (reader.Read()) cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static XmlReaderSettings Settings() => new()

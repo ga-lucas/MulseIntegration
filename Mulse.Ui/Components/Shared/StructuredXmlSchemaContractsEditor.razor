@@ -1,0 +1,218 @@
+@using System.Text
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.Forms
+@using Mulse.Ui.Models
+
+<section aria-label="Structured XML schema contracts">
+    <details>
+        <summary>3. Attach optional source and target XSD contracts</summary>
+        <p class="field-hint">Attached XSDs are saved with this render step and validated at runtime. Samples remain hints. Include imported namespaces in the selected files; external files are never loaded. Each bundle supports up to 16 XSDs and 1,000,000 total characters.</p>
+        @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+        <fieldset disabled="@_busy">
+            <h4>Source XML contract</h4>
+            <label class="field-label">Required source root (optional expanded name)
+                <input class="mapping-input" aria-label="Required XML source root" maxlength="4096" value="@Settings.GetValueOrDefault("sourceRoot", string.Empty)" @onchange="e => SetSourceRootAsync(e.Value?.ToString() ?? string.Empty)" />
+            </label>
+            <p class="field-hint">Use a local name such as Order for no namespace, or {urn:example}Order for a namespaced root.</p>
+            <label><input type="checkbox" checked="@_validateSource" disabled="@(_sourceSchemas.Count == 0)" @onchange="e => SetValidationAsync(true, e.Value is true)" /> Validate each input against source XSDs</label>
+            <label class="field-label">Upload source XSD files (select the complete bundle)
+                <InputFile OnChange="e => ReadSchemasAsync(e, true)" accept=".xsd,application/xml,text/xml" multiple aria-label="Upload source XSD bundle" />
+            </label>
+            <p>@_sourceSchemas.Count source schema(s) attached. Validation is enabled when a bundle is attached unless you turn it off.</p>
+            @if (_sourceSchemas.Count > 0)
+            {
+                <ul>@foreach (var name in _sourceNames) { <li>@name</li> }</ul>
+                <button type="button" class="secondary-button" @onclick="() => RequestRemove(true)">Remove source XSD bundle</button>
+                @if (_removeSource) { <p role="alert">Remove source schemas from this map? Runtime source validation will stop.</p><button type="button" class="secondary-button" @onclick="() => RemoveAsync(true)">Confirm source schema removal</button><button type="button" class="secondary-button" @onclick="CancelRemove">Keep source schemas</button> }
+            }
+
+            <h4>Target XML contract</h4>
+            <label><input type="checkbox" checked="@_validateTarget" disabled="@(_targetSchemas.Count == 0)" @onchange="e => SetValidationAsync(false, e.Value is true)" /> Validate rendered output against target XSDs</label>
+            <label class="field-label">Upload target XSD files (select the complete bundle)
+                <InputFile OnChange="e => ReadSchemasAsync(e, false)" accept=".xsd,application/xml,text/xml" multiple aria-label="Upload target XSD bundle" />
+            </label>
+            <p>@_targetSchemas.Count target schema(s) attached. Validation is enabled when a bundle is attached unless you turn it off.</p>
+            @if (_targetSchemas.Count > 0)
+            {
+                <ul>@foreach (var name in _targetNames) { <li>@name</li> }</ul>
+                <button type="button" class="secondary-button" @onclick="() => RequestRemove(false)">Remove target XSD bundle</button>
+                @if (_removeTarget) { <p role="alert">Remove target schemas from this map? Runtime output validation will stop.</p><button type="button" class="secondary-button" @onclick="() => RemoveAsync(false)">Confirm target schema removal</button><button type="button" class="secondary-button" @onclick="CancelRemove">Keep target schemas</button> }
+            }
+        </fieldset>
+    </details>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private const long MaximumSchemaBytes = 2_000_000;
+    private const int MaximumSchemas = 16;
+    private const int MaximumSchemaCharacters = 1_000_000;
+    private Dictionary<string, string>? _owner;
+    private List<string> _sourceSchemas = [];
+    private List<string> _targetSchemas = [];
+    private List<string> _sourceNames = [];
+    private List<string> _targetNames = [];
+    private bool _validateSource = true, _validateTarget = true, _busy, _removeSource, _removeTarget;
+    private int _revision;
+    private string? _error;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_owner, Settings)) return;
+        _owner = Settings;
+        _revision++;
+        _busy = false;
+        _removeSource = _removeTarget = false;
+        _error = null;
+        _sourceSchemas = ReadBundle("sourceSchemasJson");
+        _targetSchemas = ReadBundle("targetSchemasJson");
+        _validateSource = ReadBoolean("validateSource");
+        _validateTarget = ReadBoolean("validateTarget");
+        _sourceNames = ReadNames("sourceSchemaNamesJson", _sourceSchemas.Count, "Source");
+        _targetNames = ReadNames("targetSchemaNamesJson", _targetSchemas.Count, "Target");
+    }
+
+    private List<string> ReadBundle(string key)
+    {
+        if (!Settings.TryGetValue(key, out var json) || string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            var schemas = JsonSerializer.Deserialize<List<string>>(json) ?? throw new ArgumentException($"{key} must be a JSON array of XSD documents.");
+            ValidateBundle(schemas);
+            _ = Mulse.Modules.Mapping.XmlMappingSchemas.Compile(schemas);
+            return schemas;
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException)
+        {
+            _error = $"Unable to load saved {key}: {exception.Message}. The original setting is preserved.";
+            return [];
+        }
+    }
+
+    private List<string> ReadNames(string key, int count, string side)
+    {
+        if (count == 0) return [];
+        if (Settings.TryGetValue(key, out var json))
+        {
+            try
+            {
+                var names = JsonSerializer.Deserialize<List<string>>(json);
+                if (names is { Count: > 0 } && names.Count == count && names.All(name => !string.IsNullOrWhiteSpace(name) && name.Length <= 256)) return names;
+            }
+            catch (JsonException exception) { _error = $"Unable to load saved {key}: {exception.Message}. The schema bundle itself is preserved."; }
+        }
+        return Enumerable.Range(0, count).Select(index => $"{side} schema {index + 1}").ToList();
+    }
+
+    private bool ReadBoolean(string key)
+    {
+        if (!Settings.TryGetValue(key, out var value)) return true;
+        if (bool.TryParse(value, out var enabled)) return enabled;
+        _error = $"Saved {key} must be true or false; the original setting is preserved.";
+        return true;
+    }
+
+    private static void ValidateBundle(IReadOnlyList<string> schemas)
+    {
+        if (schemas.Count > MaximumSchemas || schemas.Any(string.IsNullOrWhiteSpace) || schemas.Sum(schema => (long)schema.Length) > MaximumSchemaCharacters)
+            throw new ArgumentException("XSD bundle must contain at most 16 documents and 1,000,000 total characters.");
+    }
+
+    private async Task ReadSchemasAsync(InputFileChangeEventArgs args, bool source)
+    {
+        if (_busy || _owner is null) return;
+        var owner = _owner;
+        var revision = ++_revision;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var files = args.GetMultipleFiles(MaximumSchemas);
+            if (files.Count == 0) throw new ArgumentException("Select at least one XSD file.");
+            var schemas = new List<string>(files.Count);
+            var names = new List<string>(files.Count);
+            long totalBytes = 0;
+            foreach (var file in files)
+            {
+                totalBytes += file.Size;
+                if (totalBytes > MaximumSchemaBytes) throw new ArgumentException("Selected XSD files exceed the 2,000,000-byte upload limit.");
+                await using var stream = file.OpenReadStream(MaximumSchemaBytes);
+                using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+                schemas.Add(await reader.ReadToEndAsync());
+                names.Add(file.Name);
+            }
+            ValidateBundle(schemas);
+            _ = Mulse.Modules.Mapping.XmlMappingSchemas.Compile(schemas);
+            if (revision != _revision || !ReferenceEquals(owner, Settings)) return;
+            await PersistBundleAsync(source, schemas, names);
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or InvalidOperationException or DecoderFallbackException or System.Xml.XmlException or System.Xml.Schema.XmlSchemaException)
+        {
+            if (revision == _revision && ReferenceEquals(owner, Settings)) _error = $"Unable to attach XSD bundle; the saved schemas are unchanged: {exception.Message}";
+        }
+        finally
+        {
+            if (revision == _revision && ReferenceEquals(owner, Settings)) _busy = false;
+        }
+    }
+
+    private async Task SetSourceRootAsync(string root)
+    {
+        if (_busy || _owner is null || !ReferenceEquals(_owner, Settings)) return;
+        if (root.Length > 4096) { _error = "The required source root must not exceed 4,096 characters."; return; }
+        if (string.IsNullOrWhiteSpace(root)) Settings.Remove("sourceRoot");
+        else Settings["sourceRoot"] = root;
+        _error = null;
+        await Changed.InvokeAsync();
+    }
+
+    private async Task SetValidationAsync(bool source, bool enabled)
+    {
+        if (_busy || _owner is null || !ReferenceEquals(_owner, Settings)) return;
+        if (source) _validateSource = enabled; else _validateTarget = enabled;
+        Settings[source ? "validateSource" : "validateTarget"] = enabled.ToString().ToLowerInvariant();
+        _error = null;
+        await Changed.InvokeAsync();
+    }
+
+    private void RequestRemove(bool source)
+    {
+        _removeSource = source;
+        _removeTarget = !source;
+    }
+
+    private void CancelRemove() => _removeSource = _removeTarget = false;
+
+    private async Task RemoveAsync(bool source)
+    {
+        if (_owner is null || !ReferenceEquals(_owner, Settings)) return;
+        _removeSource = _removeTarget = false;
+        await PersistBundleAsync(source, [], []);
+    }
+
+    private async Task PersistBundleAsync(bool source, List<string> schemas, List<string> names)
+    {
+        if (_owner is null || !ReferenceEquals(_owner, Settings)) return;
+        var key = source ? "sourceSchemasJson" : "targetSchemasJson";
+        var namesKey = source ? "sourceSchemaNamesJson" : "targetSchemaNamesJson";
+        if (schemas.Count == 0)
+        {
+            Settings.Remove(key);
+            Settings.Remove(namesKey);
+            Settings.Remove(source ? "validateSource" : "validateTarget");
+            if (source) { _validateSource = true; _sourceNames = []; }
+            else { _validateTarget = true; _targetNames = []; }
+        }
+        else
+        {
+            Settings[key] = JsonSerializer.Serialize(schemas);
+            Settings[namesKey] = JsonSerializer.Serialize(names);
+            if (source) _sourceNames = names; else _targetNames = names;
+        }
+        if (source) _sourceSchemas = schemas; else _targetSchemas = schemas;
+        _error = null;
+        await Changed.InvokeAsync();
+    }
+}

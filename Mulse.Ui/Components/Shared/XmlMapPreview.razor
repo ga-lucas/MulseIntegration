@@ -2,13 +2,14 @@
 @using Microsoft.AspNetCore.Components.Forms
 @using Mulse.Ui.Models
 @using System.Text
+@using Mulse.Modules.Mapping
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
 <details open="@Expanded">
     <summary>Test map with synthetic XML</summary>
     <p class="field-hint">Samples and expected output are not saved. Fixtures are retained per map owner and renderer during this editor session; results are cleared when the owner changes. Flow and execution values use a synthetic context. This never runs a flow or destination, reads Service files, or resolves config/secrets. A matching preview is not production equivalence.</p>
-    <p class="field-hint">Single-input workspace pipelines allow only visual XML maps and inline XSLT. Each stage receives the previous output; only the final stage may return text/HTML. That preview tests one payload, not batch metadata, names/content types, plugin behavior or deliveries. All stages must succeed before any result is shown.</p>
+    <p class="field-hint">Single-input workspace pipelines allow visual XML maps, structured XML maps and inline XSLT. Each stage receives the previous output; only the final stage may return text/HTML. That preview tests one payload, not batch metadata, names/content types or deliveries. All stages must succeed before any result is shown.</p>
     @if (IsSelection)
     {
         <label class="field-label">Synthetic selection value (exact, case-sensitive)
@@ -89,10 +90,14 @@
             <textarea class="sample-textarea" aria-label="Preview-only XSLT copy" value="@_copy" @oninput="e => SetInput(ref _copy, e)"></textarea>
         </details>
     }
-    <button type="button" class="secondary-button" disabled="@(_busy || Module == "render-pipeline" && _useMultiInput)" @onclick="PreviewAsync">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
+    @if (RequiresTrustedPluginAcknowledgement)
+    {
+        <label class="field-label"><input type="checkbox" checked="@_allowTrustedPlugins" @onchange="SetTrustedPlugins" /> I trust and allow configured transform plugins to execute for this preview</label>
+    }
+    <button type="button" class="secondary-button" disabled="@(_busy || Module == "render-pipeline" && _useMultiInput || RequiresTrustedPluginAcknowledgement && !_allowTrustedPlugins)" @onclick="PreviewAsync">@(_busy ? "Previewing..." : "Preview XML mapping")</button>
     @if (Module == "render-pipeline")
     {
-        <button type="button" class="secondary-button" disabled="@_busy" @onclick="PreviewRuntimePipelineAsync">@(_useMultiInput ? "Preview production pipeline with ordered inputs" : "Preview production pipeline with one input")</button>
+        <button type="button" class="secondary-button" disabled="@(_busy || RequiresTrustedPluginAcknowledgement && !_allowTrustedPlugins)" @onclick="PreviewRuntimePipelineAsync">@(_useMultiInput ? "Preview production pipeline with ordered inputs" : "Preview production pipeline with one input")</button>
         <p class="warning-panel">Runs the actual allowed renderers in the service process with synthetic XML and empty input metadata. This is not sandboxed and has no hard timeout; use trusted mappings and non-sensitive data. Unsupported stages, paths and references are rejected.</p>
     }
     @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
@@ -170,7 +175,7 @@
     private string? _workspaceSnapshot, _workspaceModule;
     private readonly CancellationTokenSource _lifetime = new();
     private string _sample = "", _expected = "", _selection = "", _copy = "", _snapshot = "";
-    private bool _busy, _useCopy;
+    private bool _busy, _useCopy, _allowTrustedPlugins;
     private int _revision;
     private string? _error;
     private XmlMapWorkspaceResponseViewModel? _preview;
@@ -192,6 +197,46 @@
     private object CurrentOwner => Owner ?? Settings;
     private string WorkspaceSnapshot => JsonSerializer.Serialize(new { Module, Settings });
     private bool IsSelection => Module is "render-dispatch" or "map-dispatch-augment";
+    private bool RequiresTrustedPluginAcknowledgement
+    {
+        get
+        {
+            var collectionKey = Module switch
+            {
+                "render-pipeline" => "stagesJson",
+                "render-dispatch" => "casesJson",
+                _ => null
+            };
+            if (collectionKey is null) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(Settings.GetValueOrDefault(collectionKey, "[]"));
+                if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+                foreach (var stage in document.RootElement.EnumerateArray())
+                {
+                    if (!TryGetProperty(stage, "module", out var module) || module.ValueKind != JsonValueKind.String
+                        || module.GetString() != "structured-xml-map-render"
+                        || !TryGetProperty(stage, "settings", out var settings)
+                        || !TryGetProperty(settings, "mappingJson", out var mapping)
+                        || mapping.ValueKind != JsonValueKind.String) continue;
+                    var mappingJson = mapping.GetString();
+                    if (!string.IsNullOrWhiteSpace(mappingJson)
+                        && ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(mappingJson)).Any()) return true;
+                }
+            }
+            catch (Exception exception) when (exception is JsonException or ArgumentException) { }
+            return false;
+        }
+    }
+    private static bool TryGetProperty(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind != JsonValueKind.Object) { value = default; return false; }
+        foreach (var property in element.EnumerateObject())
+            if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) { value = property.Value; return true; }
+        value = default;
+        return false;
+    }
+    private void SetTrustedPlugins(ChangeEventArgs args) { _allowTrustedPlugins = args.Value is bool trusted && trusted; Invalidate(); }
     private void RefreshWorkspace()
     {
         if (MappingWorkspace is null) return;
@@ -238,7 +283,11 @@
         if (!changed && _snapshot == snapshot) return;
         var sourceChanged = _snapshot.Length > 0 && _snapshot != snapshot;
         _snapshot = snapshot;
-        if (sourceChanged || changed && MappingWorkspace is null) Invalidate();
+        if (sourceChanged || changed)
+        {
+            _allowTrustedPlugins = false;
+            if (sourceChanged || MappingWorkspace is null) Invalidate();
+        }
     }
     private void RestoreLocalFixture(Fixture? fixture)
     {
@@ -427,7 +476,19 @@
                     : [new MappingRuntimePreviewPayloadViewModel("sample.xml", _sample, "application/xml", new(StringComparer.OrdinalIgnoreCase))];
                 var expected = string.IsNullOrWhiteSpace(_expected) ? null : new[] { _expected };
                 var result = await ApiClient.PreviewMappingRuntimeAsync(
-                    new(1, "render-pipeline", "Synthetic", settings, inputs, expected), _lifetime.Token);
+                    new(1, "render-pipeline", "Synthetic", settings, inputs, expected, AllowTrustedPlugins: _allowTrustedPlugins), _lifetime.Token);
+                if (IsCurrent(revision, owner, module, ticket, snapshot) && snapshot == WorkspaceSnapshot)
+                { _runtimePreview = result; PersistWorkspaceDraft(recordMutation: false); }
+            }
+            else if (Module == "render-dispatch")
+            {
+                var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var metadataKey = settings.GetValueOrDefault("metadataKey", "");
+                if (!string.IsNullOrWhiteSpace(metadataKey)) metadata[metadataKey] = _selection;
+                var inputs = new[] { new MappingRuntimePreviewPayloadViewModel("sample.xml", _sample, "application/xml", metadata) };
+                var expected = string.IsNullOrWhiteSpace(_expected) ? null : new[] { _expected };
+                var result = await ApiClient.PreviewMappingRuntimeAsync(
+                    new(1, "render-dispatch", "Synthetic", settings, inputs, expected, AllowTrustedPlugins: _allowTrustedPlugins), _lifetime.Token);
                 if (IsCurrent(revision, owner, module, ticket, snapshot) && snapshot == WorkspaceSnapshot)
                 { _runtimePreview = result; PersistWorkspaceDraft(recordMutation: false); }
             }

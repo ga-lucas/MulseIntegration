@@ -110,6 +110,69 @@ public sealed class FlowRuntimeTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_MapsStructuredXmlToNestedXmlShapeWithTransformAndPreservesMetadata()
+    {
+        const string xml = "<Input xmlns='urn:input' id='42'><Group><Item code='A'><Value>Ada</Value></Item><Item code='B'><Value>Grace</Value></Item></Group><Group><Item code='C'><Value>Lin</Value></Item></Group></Input>";
+        var payload = new IntegrationPayload("input.xml", BinaryData.FromString(xml), "application/xml", new Dictionary<string, string> { ["correlationId"] = "kept" });
+        var delivered = new List<IntegrationBatch>();
+        var catalog = new FakeExecutableModuleCatalog()
+            .AddFetch(DelegateModuleFactory.Fetch("fake-fetch", new IntegrationBatch([payload])))
+            .AddParse(new Mulse.Modules.BuiltIn.Parse.StructuredXmlParseModule())
+            .AddTransform(new Mulse.Modules.BuiltIn.Transform.ConcatTransformModule())
+            .AddAugment(new Mulse.Modules.BuiltIn.Augment.ParsedDataMapAugmentModule(ParsedDataMappingTests.TransformInvoker()))
+            .AddRender(new Mulse.Modules.BuiltIn.Render.StructuredXmlShapeRenderModule())
+            .AddDeliver(DelegateModuleFactory.Deliver("fake-deliver", delivered));
+        var item = new Mulse.Modules.Mapping.ParsedDataFieldMap
+        {
+            Kind = "Array", SourcePath = "xml:/{urn:input}Item", TargetPath = "/items", Fields =
+            [
+                new() { SourcePath = "xml:/@code", TargetPath = "/code" },
+                new()
+                {
+                    Kind = "Transform", TargetPath = "/label", TransformModule = "concat-transform",
+                    TransformInputs =
+                    [
+                        new() { SourcePath = "xml:/{urn:input}Value/text()" },
+                        new() { Kind = "Constant", ConstantJson = "\" mapped\"" }
+                    ]
+                }
+            ]
+        };
+        var mapping = ParsedDataMappingTests.MapJson(
+            new() { SourcePath = "xml:/{urn:input}Input/@id", TargetPath = "/id" },
+            new()
+            {
+                Kind = "Array", SourcePath = "xml:/{urn:input}Input/{urn:input}Group", TargetPath = "/groups",
+                Fields = [item]
+            });
+        const string shape = "{\"root\":{\"name\":\"{urn:output}Result\",\"attributes\":[{\"name\":\"id\",\"path\":\"/id\"}],\"children\":[{\"name\":\"{urn:output}Group\",\"path\":\"/groups\",\"repeat\":true,\"children\":[{\"name\":\"{urn:output}Item\",\"path\":\"/items\",\"repeat\":true,\"attributes\":[{\"name\":\"code\",\"path\":\"/code\"}],\"children\":[{\"name\":\"{urn:output}Label\",\"text\":{\"path\":\"/label\"}}]}]}]}}";
+        var pipeline = SingleSourceSingleRoutePipeline();
+        pipeline.Parses[0] = new() { Id = "primary", Parse = new() { Module = "structured-xml-parse" }, FetchNodeIds = ["primary-fetch"] };
+        pipeline.Augments.Add(new() { Module = "parsed-data-map-augment", Settings = new() { ["mappingJson"] = mapping } });
+        pipeline.Deliveries[0] = new() { Render = new() { Module = "structured-xml-shape-render", Settings = new() { ["shapeJson"] = shape } }, Delivers = [new() { Deliver = new() { Module = "fake-deliver" } }] };
+        var (runtime, _, _) = CreateRuntime(catalog, pipeline);
+
+        var result = await runtime.ExecuteAsync("flow-1", TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowExecutionOutcome.Completed, result.Outcome);
+        var output = Assert.Single(Assert.Single(delivered).Payloads);
+        Assert.Equal("application/xml", output.ContentType);
+        Assert.Equal("kept", output.Metadata["correlationId"]);
+        Assert.Equal("primary", output.Metadata["sourceId"]);
+        Assert.Equal("structured-xml-parse", output.Metadata["parsedBy"]);
+        Assert.Equal("parsed-data-map-augment", output.Metadata["mappedBy"]);
+        Assert.Equal("structured-xml-shape-render", output.Metadata["renderedBy"]);
+        var document = System.Xml.Linq.XDocument.Parse(output.GetText());
+        System.Xml.Linq.XNamespace ns = "urn:output";
+        Assert.Equal("42", document.Root!.Attribute("id")!.Value);
+        var groups = document.Root.Elements(ns + "Group").ToArray();
+        Assert.Equal(2, groups.Length);
+        Assert.Equal(new[] { "A", "B" }, groups[0].Elements(ns + "Item").Select(element => element.Attribute("code")!.Value));
+        Assert.Equal(new[] { "Ada mapped", "Grace mapped" }, groups[0].Elements(ns + "Item").Select(element => element.Element(ns + "Label")!.Value));
+        Assert.Equal(new[] { "Lin mapped" }, groups[1].Elements(ns + "Item").Select(element => element.Element(ns + "Label")!.Value));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_MapsJsonToExplicitNestedXmlShape()
     {
         var delivered = new List<IntegrationBatch>();

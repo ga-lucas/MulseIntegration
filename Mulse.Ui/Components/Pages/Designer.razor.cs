@@ -139,7 +139,7 @@ public partial class Designer : IAsyncDisposable
     private bool IsExistingFlow => !string.IsNullOrWhiteSpace(FlowId);
 
     private List<FlowNode> MappingNodes => _nodes.Where(node => IsParsedMappingNode(node)
-        || (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "xslt-render" or "render-dispatch" or "render-pipeline" or "structured-xml-shape-render")
+        || (node.Stage == NodeStage.Render && node.ModuleId is "xml-mapping-render" or "structured-xml-map-render" or "xslt-render" or "render-dispatch" or "render-pipeline" or "structured-xml-shape-render")
         || node.ModuleId is "map-dispatch-augment" or "odx-program-augment" || IsNativeAugment(node)).ToList();
     private string? ActiveMappingNodeId => MappingNodes.FirstOrDefault(node => node.Id == _selectedMappingNodeId)?.Id ?? MappingNodes.FirstOrDefault()?.Id;
 
@@ -176,13 +176,22 @@ public partial class Designer : IAsyncDisposable
     private void AddXmlMappingRender() => AddMappingRender("xml-mapping-render",
         new() { ["mappingJson"] = JsonSerializer.Serialize(new XmlMappingViewModel(), JsonOptions) });
 
+    private void AddStructuredXmlMappingRender() => AddMappingRender("structured-xml-map-render",
+        new()
+        {
+            ["mappingJson"] = JsonSerializer.Serialize(new ParsedDataMapViewModel(), JsonOptions),
+            ["shapeJson"] = ""
+        });
+
     private void AddXsltMappingRender() => AddMappingRender("xslt-render", new() { ["xsltText"] = "", ["parametersJson"] = "{}", ["outputExtension"] = ".xml" });
 
     private void AddMappingRender(string module, Dictionary<string, string> settings)
     {
         if (FindCatalogModule(module) is null)
         {
-            _errorMessage = "Load the compatibility package to add an XML or XSLT mapping render.";
+            _errorMessage = module == "structured-xml-map-render"
+                ? "Refresh modules after updating the Service to add the structured XML map renderer."
+                : "Load the compatibility package to add an XML or XSLT mapping render.";
             return;
         }
         var route = Routes.FirstOrDefault(candidate => candidate.Render is null);
@@ -191,7 +200,13 @@ public partial class Designer : IAsyncDisposable
         _selectedNodeId = render.Id;
         OpenMappingDesigner(render);
         AutoLayout();
-        _statusMessage = "Added " + (module == "xslt-render" ? "XSLT map" : "XML mapping render") + ". Edit its map in Mapping Designer and add a deliver node before saving.";
+        var label = module switch
+        {
+            "xslt-render" => "XSLT map",
+            "structured-xml-map-render" => "structured XML map using the shared mapping engine",
+            _ => "legacy XML mapping render"
+        };
+        _statusMessage = $"Added {label}. Edit its map in Mapping Designer and add a deliver node before saving.";
     }
 
     private FlowNode? SelectedNode => _nodes.FirstOrDefault(node => string.Equals(node.Id, _selectedNodeId, StringComparison.Ordinal));

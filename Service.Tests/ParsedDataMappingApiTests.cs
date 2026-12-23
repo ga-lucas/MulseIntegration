@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -20,6 +21,57 @@ namespace Service.Tests;
 
 public sealed class ParsedDataMappingApiTests
 {
+    [Fact]
+    public async Task StructuredXmlParserDiscoveryOffersNaturalPathsAndExplicitSingletonRecordRepeat()
+    {
+        var catalog = new SampleCatalog();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddProblemDetails();
+        builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+        ApiTestValidation.Register(builder.Services);
+        builder.Services.AddSingleton<IModuleCatalog>(catalog);
+        builder.Services.AddSingleton<IModuleInvoker, ModuleInvoker>();
+        builder.Services.AddSingleton<IFlowDesignService>(_ => throw new InvalidOperationException("Sample mapping must not create flows or run source fetching."));
+        await using var app = builder.Build();
+        app.UseExceptionHandler(); app.MapDesignerEndpoints();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+            var client = new MulseApiClient(http);
+            using var inspectResponse = await http.PostAsJsonAsync("/api/flow-designer/parsed-mapping/inspect", new ParsedDataSampleRequestViewModel(
+                "<Input xmlns='urn:input' id='42'><Group><Item><Value>Ada</Value></Item></Group></Input>",
+                RecordPath: "xml:/{urn:input}Input/{urn:input}Group/{urn:input}Item",
+                ParserModule: "structured-xml-parse", AllowTrustedPlugins: true), cancellationToken: TestContext.Current.CancellationToken);
+            var inspectBody = await inspectResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.True(inspectResponse.IsSuccessStatusCode, $"Inspection returned {(int)inspectResponse.StatusCode}: {inspectBody}");
+            var inspection = JsonSerializer.Deserialize<ParsedDataInspectionViewModel>(inspectBody, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            Assert.Equal(1, inspection.RecordCount);
+            Assert.Contains("xml:/", inspection.Fields);
+            Assert.Contains("xml:/{urn:input}Value/text()", inspection.Fields);
+            Assert.Contains("xml:/Input/@id", StructuredXml.DiscoverPaths(StructuredXml.Parse("<Input id='42'/>", TestContext.Current.CancellationToken)));
+            Assert.DoesNotContain("/children", inspection.Fields);
+
+            var mapping = JsonSerializer.Serialize(new ParsedDataMap
+            {
+                RecordPath = "xml:/{urn:input}Input/{urn:input}Group/{urn:input}Item",
+                Fields = [new ParsedDataFieldMap
+                {
+                    Kind = "Transform", TargetPath = "/label", TransformModule = "concat-transform",
+                    TransformSettings = new() { ["separator"] = "" },
+                    TransformInputs = [new() { SourcePath = "xml:/{urn:input}Value/text()" }, new() { Kind = "Constant", ConstantJson = "\" mapped\"" }]
+                }]
+            }, ParsedDataMapping.JsonOptions);
+            var preview = await client.PreviewParsedDataMappingAsync(new(mapping, inspection.ParsedData, "Json", AllowTrustedPlugins: true), TestContext.Current.CancellationToken);
+            Assert.Equal("[{\"label\":\"Ada mapped\"}]", preview.OutputJson);
+            Assert.Equal(1, catalog.ParserCalls);
+        }
+        finally { await app.StopAsync(TestContext.Current.CancellationToken); }
+    }
+
     [Fact]
     public async Task DiscoveryAndPreview_ParseSuppliedSamplesOnlyAndShareRuntimeSemantics()
     {
@@ -184,7 +236,7 @@ public sealed class ParsedDataMappingApiTests
         public Dictionary<string, string>? LastSettings;
         public ValueTask<ModuleLease<IParseModule>> LeaseParseAsync(string moduleId, CancellationToken cancellationToken)
         {
-            IParseModule module = moduleId switch { "json-parse" => new JsonParseModule(), "excel-parse" => new ExcelParseModule(), "multiple" => new MultipleParser(), "many" => new ManyParser(), _ => throw new KeyNotFoundException(moduleId) };
+            IParseModule module = moduleId switch { "json-parse" => new JsonParseModule(), "excel-parse" => new ExcelParseModule(), "structured-xml-parse" => new StructuredXmlParseModule(), "multiple" => new MultipleParser(), "many" => new ManyParser(), _ => throw new KeyNotFoundException(moduleId) };
             ParserCalls++;
             return ValueTask.FromResult(new ModuleLease<IParseModule>(new RecordingParser(module, this),
                 new("sample", RuntimePackageSourceKind.BuiltIn, "", module.Descriptor), () => { Releases++; return ValueTask.CompletedTask; }));
