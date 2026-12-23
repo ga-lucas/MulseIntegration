@@ -13,6 +13,7 @@ public sealed class ParsedDataMap
     public List<string> InputFields { get; set; } = [];
     public List<string> OutputFields { get; set; } = [];
     public List<ParsedDataFieldMap> Fields { get; set; } = [];
+    public List<ParsedDataFormulaFunction> CustomFunctions { get; set; } = [];
 }
 
 public sealed class ParsedDataFieldMap
@@ -27,6 +28,9 @@ public sealed class ParsedDataFieldMap
     public string TransformModule { get; set; } = string.Empty;
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInput> TransformInputs { get; set; } = [];
+    public ParsedDataFormulaExpression? Formula { get; set; }
+    public ParsedDataFormulaExpression? FormulaCondition { get; set; }
+    public ParsedDataFormulaExpression? ItemCondition { get; set; }
     public string SourceScope { get; set; } = "Current";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool EmitObjectOnNull { get; set; }
@@ -95,6 +99,7 @@ public static class ParsedDataMapping
         foreach (var path in map.OutputFields) Segments(path);
         var count = 0;
         ValidateFields(map.Fields, 1, 0, ref count);
+        ParsedDataFormulaRuntime.Validate(map.CustomFunctions, map.Fields);
         return map;
     }
 
@@ -111,7 +116,7 @@ public static class ParsedDataMapping
             var target = Segments(field.TargetPath);
             if (target.Length == 0) throw new ArgumentException("Every mapping needs a non-root target path.");
             if (outputDepth + target.Length > 32) throw new ArgumentException("Nested output paths exceed 32 levels.");
-            if (field.Kind is not ("Field" or "Constant" or "Transform" or "Object" or "Array")) throw new ArgumentException($"Unknown mapping kind '{field.Kind}'.");
+            if (field.Kind is not ("Field" or "Constant" or "Transform" or "Formula" or "Object" or "Array")) throw new ArgumentException($"Unknown mapping kind '{field.Kind}'.");
             if (field.Missing is not ("Error" or "Omit" or "Null" or "Default")) throw new ArgumentException($"Unknown missing-field policy '{field.Missing}'.");
             if (field.Missing == "Default")
             {
@@ -142,6 +147,11 @@ public static class ParsedDataMapping
                     throw new ArgumentException($"Unknown condition operator '{condition.Operator}'.");
                 if (condition.Operator is not ("Exists" or "Missing" or "IsNull" or "IsNotNull")) ParseJson(condition.ValueJson);
             }
+            if (field.Kind != "Formula" && field.Formula is not null) throw new ArgumentException($"Formula data at '{field.TargetPath}' requires Kind Formula.");
+            if (field.ItemCondition is not null && field.Kind != "Array")
+                throw new ArgumentException($"Array item conditions at '{field.TargetPath}' require Kind Array.");
+            if (field.Kind == "Formula" && (field.Formula is null || field.TransformModule.Length > 0 || field.TransformInputs.Count > 0))
+                throw new ArgumentException($"Formula mapping '{field.TargetPath}' requires an expression and cannot also configure a transform module or transform inputs.");
             ValidateTransform(field.TransformModule, field.TransformSettings, field.TransformInputs, false, field.Kind == "Transform");
             foreach (var step in field.TransformChain)
             {
@@ -176,7 +186,11 @@ public static class ParsedDataMapping
         }
     }
 
-    public static IEnumerable<string> TransformModules(ParsedDataMap map) => TransformModules(map.Fields);
+    public static IEnumerable<string> TransformModules(ParsedDataMap map)
+        => TransformModules(map.Fields).Concat(ParsedDataFormulaRuntime.Modules(map.Fields, map.CustomFunctions));
+
+    private static bool ContainsFormula(IEnumerable<ParsedDataFieldMap> fields)
+        => fields.Any(field => field.Kind == "Formula" || field.FormulaCondition is not null || field.ItemCondition is not null || ContainsFormula(field.Fields));
 
     private static IEnumerable<string> TransformModules(IEnumerable<ParsedDataFieldMap> fields)
     {
@@ -265,9 +279,10 @@ public static class ParsedDataMapping
     {
         cancellationToken.ThrowIfCancellationRequested();
         var map = PrepareMap(mappingJson, moduleInvoker, context);
-        var rows = Rows(CheckNormalizedSize(data), map.RecordPath, cancellationToken);
+        var normalized = CheckNormalizedSize(data);
+        var rows = Rows(normalized, map.RecordPath, cancellationToken);
         if (rows.Count != 1) throw new ArgumentException("Single-record mapping requires exactly one selected input record.");
-        var result = await MapRowsAsync(map, rows, cancellationToken, moduleInvoker, context).ConfigureAwait(false);
+        var result = await MapRowsAsync(map, rows, normalized, cancellationToken, moduleInvoker, context).ConfigureAwait(false);
         var output = result[0]!.AsObject();
         result.RemoveAt(0);
         return output;
@@ -276,25 +291,30 @@ public static class ParsedDataMapping
     private static ParsedDataMap PrepareMap(string mappingJson, IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
     {
         var map = ReadMap(mappingJson);
-        if (map.Fields.Count == 0) throw new ArgumentException("Add at least one field mapping before previewing or running.");
-        if (TransformModules(map).Any() && (moduleInvoker is null || context is null))
-            throw new InvalidOperationException("Transform mappings require a module invoker and execution context. Use MapAsync with the host's module invoker.");
+        if (map.CustomFunctions.Any(function => function.Body is null))
+            throw new ArgumentException($"Custom formula function '{map.CustomFunctions.First(function => function.Body is null).Name}' is an unimplemented stub. Supply its formula before running this map.");
+        if ((TransformModules(map).Any() || ContainsFormula(map.Fields)) && (moduleInvoker is null || context is null))
+            throw new InvalidOperationException("Transform and formula mappings require a module invoker and execution context. Use MapAsync with the host's module invoker.");
         return map;
     }
 
     private static Task<JsonArray> MapNormalizedAsync(ParsedDataMap map, JsonNode? data, CancellationToken cancellationToken,
         IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
-        => MapRowsAsync(map, Rows(data, map.RecordPath, cancellationToken), cancellationToken, moduleInvoker, context);
+        => MapRowsAsync(map, Rows(data, map.RecordPath, cancellationToken), data, cancellationToken, moduleInvoker, context);
 
-    private static async Task<JsonArray> MapRowsAsync(ParsedDataMap map, IReadOnlyList<JsonNode?> rows, CancellationToken cancellationToken,
+    private static async Task<JsonArray> MapRowsAsync(ParsedDataMap map, IReadOnlyList<JsonNode?> rows, JsonNode? originalData, CancellationToken cancellationToken,
         IModuleInvoker? moduleInvoker, FlowExecutionContext? context)
     {
         var state = new MappingState(moduleInvoker, context, cancellationToken);
+        var rootRecords = map.RecordPath.Length > 0 && TryRead(originalData, map.RecordPath, out var selected, asCollection: StructuredXml.IsStructuredPath(map.RecordPath), cancellationToken)
+            ? selected as JsonArray : null;
         var result = new JsonArray();
         var length = 1;
-        foreach (var row in rows)
+        for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
         {
-            var output = await MapObjectAsync(map.Fields, new(row, row, row), state, $"record {result.Count + 1}").ConfigureAwait(false);
+            var row = rows[rowIndex];
+            IReadOnlyList<ParsedDataFormulaRepeatScope> repeats = rootRecords is null ? [] : [new(map.RecordPath, originalData, rootRecords, rowIndex)];
+            var output = await MapObjectAsync(map.Fields, map.CustomFunctions, new(row, row, row, repeats), state, $"record {result.Count + 1}").ConfigureAwait(false);
             length += output.ToJsonString().Length + 1;
             CheckOutputSize(length);
             result.Add(output);
@@ -302,10 +322,12 @@ public static class ParsedDataMapping
         return result;
     }
 
-    private sealed record MappingScope(JsonNode? Current, JsonNode? Parent, JsonNode? Root)
+    private sealed record MappingScope(JsonNode? Current, JsonNode? Parent, JsonNode? Root, IReadOnlyList<ParsedDataFormulaRepeatScope> Repeats)
     {
         public JsonNode? Select(string scope) => scope switch { "Parent" => Parent, "Root" => Root, _ => Current };
-        public MappingScope Child(JsonNode? node) => new(node, Current, Root);
+        public MappingScope Child(JsonNode? node) => new(node, Current, Root, Repeats);
+        public MappingScope RepeatChild(JsonNode? node, ParsedDataFormulaRepeatScope repeat)
+            => new(node, Current, Root, Repeats.Append(repeat).ToArray());
     }
 
     private sealed class MappingState(IModuleInvoker? invoker, FlowExecutionContext? context, CancellationToken cancellationToken)
@@ -337,7 +359,7 @@ public static class ParsedDataMapping
         if (length > MaxOutputCharacters) throw new ArgumentException($"Mapped output exceeds {MaxOutputCharacters} characters.");
     }
 
-    private static async Task<JsonObject> MapObjectAsync(List<ParsedDataFieldMap> fields, MappingScope scope, MappingState state, string location)
+    private static async Task<JsonObject> MapObjectAsync(List<ParsedDataFieldMap> fields, IReadOnlyList<ParsedDataFormulaFunction> functions, MappingScope scope, MappingState state, string location)
     {
         var output = new JsonObject();
         state.Tick();
@@ -347,6 +369,12 @@ public static class ParsedDataMapping
             var matches = field.Conditions.Count == 0 || (field.ConditionMatch == "All"
                 ? field.Conditions.All(condition => Matches(condition, scope, state))
                 : field.Conditions.Any(condition => Matches(condition, scope, state)));
+            if (matches && field.FormulaCondition is not null)
+            {
+                var condition = await ParsedDataFormulaRuntime.EvaluateAsync(field.FormulaCondition, functions, scope.Select(field.SourceScope), scope.Parent, scope.Root,
+                    scope.Repeats, state.InvokeAsync, state.Tick, state.CancellationToken).ConfigureAwait(false);
+                if (!ParsedDataFormulaRuntime.IsExactTrue(condition, state.CancellationToken)) continue;
+            }
             JsonNode? value;
             if (!matches)
             {
@@ -356,7 +384,7 @@ public static class ParsedDataMapping
             }
             else
             {
-                var resolved = await ResolveFieldAsync(field, scope, state, location + " target " + field.TargetPath).ConfigureAwait(false);
+                var resolved = await ResolveFieldAsync(field, functions, scope, state, location + " target " + field.TargetPath).ConfigureAwait(false);
                 if (!resolved.Include) continue;
                 value = resolved.Value;
                 if (field.Kind is not ("Object" or "Array") || field.TransformChain.Count > 0) state.ChargeValue(value);
@@ -367,7 +395,7 @@ public static class ParsedDataMapping
         return output;
     }
 
-    private static async Task<(bool Include, JsonNode? Value)> ResolveFieldAsync(ParsedDataFieldMap field, MappingScope scope, MappingState state, string location)
+    private static async Task<(bool Include, JsonNode? Value)> ResolveFieldAsync(ParsedDataFieldMap field, IReadOnlyList<ParsedDataFormulaFunction> functions, MappingScope scope, MappingState state, string location)
     {
         JsonNode? value;
         if (field.Kind == "Transform")
@@ -375,6 +403,11 @@ public static class ParsedDataMapping
             var inputs = ResolveInputs(field.TransformInputs, scope, null, field.Missing, state, location);
             if (inputs is null) return (false, null);
             value = await state.InvokeAsync(field.TransformModule, inputs, field.TransformSettings).ConfigureAwait(false);
+        }
+        else if (field.Kind == "Formula")
+        {
+            value = await ParsedDataFormulaRuntime.EvaluateAsync(field.Formula!, functions, scope.Select(field.SourceScope), scope.Parent, scope.Root, scope.Repeats,
+                state.InvokeAsync, state.Tick, state.CancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -401,15 +434,24 @@ public static class ParsedDataMapping
                 else value = matches[0]?.DeepClone();
             }
             if (field.Kind == "Object" && (value is not null || field.EmitObjectOnNull))
-                value = await MapObjectAsync(field.Fields, scope.Child(value), state, location).ConfigureAwait(false);
+                value = await MapObjectAsync(field.Fields, functions, scope.Child(value), state, location).ConfigureAwait(false);
             else if (field.Kind == "Array" && value is not null)
             {
                 if (value is not JsonArray source) throw new ArgumentException($"Source field '{field.SourcePath}' must be an array at {location}.");
                 var array = new JsonArray();
                 var length = 1;
-                foreach (var item in source)
+                for (var itemIndex = 0; itemIndex < source.Count; itemIndex++)
                 {
-                    var mapped = await MapObjectAsync(field.Fields, scope.Child(item), state, location + $" item {array.Count + 1}").ConfigureAwait(false);
+                    var item = source[itemIndex];
+                    var repeat = new ParsedDataFormulaRepeatScope(field.SourcePath, scope.Select(field.SourceScope), source, itemIndex);
+                    var itemScope = scope.RepeatChild(item, repeat);
+                    if (field.ItemCondition is not null)
+                    {
+                        var condition = await ParsedDataFormulaRuntime.EvaluateAsync(field.ItemCondition, functions, itemScope.Select(field.SourceScope),
+                            itemScope.Parent, itemScope.Root, itemScope.Repeats, state.InvokeAsync, state.Tick, state.CancellationToken).ConfigureAwait(false);
+                        if (!ParsedDataFormulaRuntime.IsExactTrue(condition, state.CancellationToken)) continue;
+                    }
+                    var mapped = await MapObjectAsync(field.Fields, functions, itemScope, state, location + $" item {array.Count + 1}").ConfigureAwait(false);
                     length += mapped.ToJsonString().Length + 1;
                     CheckOutputSize(length);
                     array.Add(mapped);
@@ -471,6 +513,8 @@ public static class ParsedDataMapping
     }
 
     public static string Escape(string segment) => segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+
+    internal static string[] ValidateSourcePath(string path) => SourceSegments(path);
 
     private static string[] SourceSegments(string path)
     {

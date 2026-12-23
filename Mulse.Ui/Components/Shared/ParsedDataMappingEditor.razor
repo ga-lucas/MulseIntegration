@@ -329,17 +329,45 @@
                     <button class="secondary-button" @onclick="AddMapping">Add mapping</button>
                     <button class="secondary-button" @onclick="AddConstant">Add constant</button>
                 </div>
+                <details>
+                    <summary>Custom formula functions (@_map.CustomFunctions.Count)</summary>
+                    <p>Define reusable named formulas with parameters. In the body, read parameters as <code>$name</code>; source paths are not available inside a function body. Formula functions are shared by all fields in this map.</p>
+                    <div class="action-row">
+                        <label>Function name <input class="mapping-input" aria-label="New formula function name" @bind="_newFormulaFunctionName" /></label>
+                        <label>Parameters <input class="mapping-input" aria-label="New formula function parameters" @bind="_newFormulaFunctionParameters" placeholder="value, prefix" /></label>
+                        <button type="button" class="secondary-button" @onclick="AddFormulaFunction">Add formula function</button>
+                    </div>
+                    @foreach (var function in _map.CustomFunctions)
+                    {
+                        <section class="connection" @key="function">
+                            <strong>@(function.Name + "(" + string.Join(", ", function.Parameters.Select(parameter => parameter.Name)) + ")")</strong>
+                            <label>Parameters <input class="mapping-input" aria-label="Parameters for @function.Name" value="@function.ParameterNamesText" @onchange="e => UpdateFormulaFunctionParameters(function, e.Value?.ToString())" /></label>
+                            <label>Description <input class="mapping-input" value="@function.Description" @onchange="e => UpdateFormulaFunctionDescription(function, e.Value?.ToString())" /></label>
+                            <label>Formula body <textarea class="mapping-input" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" aria-label="Formula body for @function.Name" value="@function.BodyText" @onchange="e => UpdateFormulaFunctionBody(function, e.Value?.ToString())"></textarea></label>
+                            @if (function.Body is null) { <p class="field-hint">This is an unimplemented stub and cannot run until a formula body is supplied.</p> }
+                            <button type="button" class="secondary-button" @onclick='() => RequestChange($"Remove formula function {function.Name}? Fields that call it will become invalid.", () => RemoveFormulaFunction(function))'>Remove function</button>
+                        </section>
+                    }
+                </details>
                 @foreach (var field in CurrentFields)
                 {
                     <div class="connection" @key="field" hidden="@(_selectedMapping is not null && _selectedMapping != field)" @ondragover:preventDefault @ondrop="() => DropOnMapping(field)" @ondrop:stopPropagation>
                         <button class="field-node" draggable="true" aria-pressed="@(_selectedMapping == field)" @onclick="() => SelectMapping(field)" @ondragstart="() => BeginMappingDrag(field)" @ondragend="ClearDrag">Select mapping: @Display(field.SourcePath) &#8594; @field.TargetPath</button>
-                        <label>Reads from <select class="selector" @bind="field.Kind" @bind:after="() => KindChanged(field)"><option value="Field">Input field</option><option value="Constant">Constant</option><option value="Transform">Transform</option><option value="Object">Object template</option><option value="Array">Repeating array</option></select></label>
+                        <label>Reads from <select class="selector" @bind="field.Kind" @bind:after="() => KindChanged(field)"><option value="Field">Input field</option><option value="Constant">Constant</option><option value="Transform">Transform chain</option><option value="Formula">Formula</option><option value="Object">Object template</option><option value="Array">Repeating array</option></select></label>
                         @if (field.Kind == "Constant")
                         { <p class="field-hint">Select this mapping to edit its constant beside the canvas.</p> }
                         else if (field.Kind == "Transform")
                         {
                             <ParsedMappingTransformEditor Module="@field.TransformModule" ModuleChanged="value => field.TransformModule = value" Settings="field.TransformSettings" Inputs="field.TransformInputs"
                                 Modules="AvailableTransforms" References="References" Active="@(_view == MapView.Graphical)" DefaultInputPath="@(_selectedInput ?? field.SourcePath)" SourcePaths="VisibleInputFields" SourcePathsByScope="VisibleTransformInputPaths" Changed="Persist" InputDropped="() => DropOnTransform(field, field.TransformInputs)" />
+                        }
+                        else if (field.Kind == "Formula")
+                        {
+                            <label>Formula source scope <select class="selector" @bind="field.SourceScope" @bind:after="Persist"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select></label>
+                            <p>Build a value from source paths and functions, for example <code>StringConcat(/first, ' ', StringUpperCase(/last))</code>. The function reference includes nested repeats, index selection and cumulative operations; Test checks the real map runtime.</p>
+                            <details><summary>Available built-in formula functions</summary><ul>@foreach (var functionName in XmlFormula.Functions.Keys) { <li>@XmlFormula.Summaries.GetValueOrDefault(functionName, functionName)</li> }</ul></details>
+                            <textarea class="mapping-input" aria-label="Mapping formula" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" value="@field.FormulaText" @onchange="e => UpdateFormula(field, e.Value?.ToString())"></textarea>
+                            @if (field.Formula is null) { <p class="field-hint">Enter a valid formula before saving or previewing this mapping.</p> }
                         }
                         else
                         {
@@ -358,7 +386,10 @@
                         }
                         <span aria-hidden="true">&#8594;</span>
                         <input class="mapping-input" aria-label="Mapping output path" value='@InputText(field, "target", field.TargetPath)' @oninput='e => UpdateInput(field, "target", $"Output path for {field.TargetPath}", e.Value?.ToString())' @onchange='e => CommitInput(field, "target", e.Value?.ToString(), text => field.TargetPath = text)' placeholder="/output" />
-                        <label>Missing input <select class="selector" @bind="field.Missing" @bind:after="Persist"><option>Error</option><option>Omit</option><option>Null</option>@if (field.Kind == "Field") { <option>Default</option> }</select></label>
+                        @if (field.Kind != "Formula")
+                        {
+                            <label>Missing input <select class="selector" @bind="field.Missing" @bind:after="Persist"><option>Error</option><option>Omit</option><option>Null</option>@if (field.Kind == "Field") { <option>Default</option> }</select></label>
+                        }
                         @if (field.Missing == "Default" && field.Kind == "Field")
                         {
                             <ParsedMappingValueInput Label="Missing-source default (JSON)" Value="field.DefaultJson" ValueChanged="value => { field.DefaultJson = value; Persist(); }" />
@@ -386,6 +417,7 @@
                                 </div>
                             }
                             <button class="secondary-button" @onclick="() => AddCondition(field)">Add condition</button>
+                            <label>Formula condition (optional; output is omitted unless it returns true)<textarea class="mapping-input" aria-label="Formula condition" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" value="@field.FormulaConditionText" @onchange="e => UpdateFormulaCondition(field, e.Value?.ToString())"></textarea></label>
                             <label>When conditions do not match <select class="selector" @bind="field.Otherwise" @bind:after="Persist"><option value="Omit">Omit output field</option><option value="Null">Write null</option><option value="Constant">Write constant</option></select></label>
                             @if (field.Otherwise == "Constant")
                             { <ParsedMappingValueInput Label="Otherwise constant" Value="@field.OtherwiseJson" ValueChanged="value => { field.OtherwiseJson = value; Persist(); }" /> }
@@ -728,6 +760,8 @@
     private bool _useSyntheticConfiguredValues;
     private string _syntheticConfiguredValue = string.Empty;
     private string _simpleTransform = string.Empty;
+    private string _newFormulaFunctionName = string.Empty;
+    private string _newFormulaFunctionParameters = "value";
     private string _newOutputType = "Text";
     private string _runtimeValue = string.Empty;
     private string _storedReference = string.Empty;
@@ -856,18 +890,30 @@
             MappingJsonValidation.RejectDuplicateProperties(document.RootElement, "Mapping");
             var map = JsonSerializer.Deserialize<ParsedDataMapViewModel>(json, Options) ?? throw new JsonException("Mapping must be an object.");
             var count = 0;
-            if (map.Version != 1 || map.RecordPath is null || !ValidPaths(map.InputFields) || !ValidPaths(map.OutputFields)
+            if (map.Version != 1 || map.RecordPath is null || !ValidPaths(map.InputFields) || !ValidPaths(map.OutputFields) || map.CustomFunctions is null || map.CustomFunctions.Count > XmlFormula.MaxCustomFunctions
                 || !ValidFields(map.Fields, 1, ref count))
                 throw new JsonException("Unsupported or invalid mapping document (maximum 256 mappings, 8 template levels, 32 conditions and 16 chain steps).");
+            ParsedDataMapping.ReadMap(json);
             if (!ownerChanged && map.RecordPath != _map.RecordPath) InvalidateSample();
             _map = map;
+            foreach (var field in FlattenFields(_map.Fields))
+            {
+                if (field.Formula is not null) field.FormulaText = FormatFormula(field.Formula);
+                if (field.FormulaCondition is not null) field.FormulaConditionText = FormatFormula(field.FormulaCondition);
+            }
+            foreach (var function in _map.CustomFunctions)
+            {
+                function.ParameterNamesText = string.Join(", ", function.Parameters.Select(parameter => parameter.Name));
+                if (function.Body is not null) function.BodyText = FormatFormula(function.Body);
+            }
             _scopes.Clear();
             ClearSelection();
             _loadFailed = false;
             _error = null;
             _preview = null;
         }
-        catch (JsonException ex) { InvalidateSample(); _loadFailed = true; _error = $"Unable to load mapping: {ex.Message}"; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        { InvalidateSample(); _loadFailed = true; _error = $"Unable to load mapping: {ex.Message}"; }
         var mappingLoadError = _loadFailed ? _error : null;
         RefreshWorkspace();
         if (MappingWorkspace is not null && _workspaceScope is not null)
@@ -893,8 +939,8 @@
         foreach (var field in fields)
         {
             if (field is null || ++count > 256 || field.Kind is null || field.SourcePath is null || field.TargetPath is null || field.SourceScope is null
-                || field.ConstantJson is null || field.Missing is null || field.TransformModule is null || field.ConditionMatch is null || field.Otherwise is null || field.OtherwiseJson is null
-                || !ValidSettings(field.TransformSettings) || !ValidInputs(field.TransformInputs) || !ValidPaths(field.InputFields) || !ValidPaths(field.OutputFields)
+                 || field.ConstantJson is null || field.Missing is null || field.TransformModule is null || field.ConditionMatch is null || field.Otherwise is null || field.OtherwiseJson is null
+                 || field.FormulaText is null || field.FormulaConditionText is null || !ValidSettings(field.TransformSettings) || !ValidInputs(field.TransformInputs) || !ValidPaths(field.InputFields) || !ValidPaths(field.OutputFields)
                 || field.Conditions is null || field.Conditions.Count > 32 || field.Conditions.Any(condition => condition is null || condition.SourcePath is null || condition.SourceScope is null || condition.Operator is null || condition.ValueJson is null)
                 || field.TransformChain is null || field.TransformChain.Count > 16 || field.TransformChain.Any(step => step is null || step.Module is null || !ValidSettings(step.Settings) || !ValidInputs(step.Inputs))
                 || field.Fields is null || (field.Fields.Count > 0 && !ValidFields(field.Fields, depth + 1, ref count))) return false;
@@ -1327,8 +1373,141 @@
     {
         if (field.Kind == "Transform" && field.TransformInputs.Count == 0)
             field.TransformInputs.Add(new() { SourcePath = field.SourcePath, SourceScope = field.SourceScope });
+        if (field.Kind == "Formula")
+        {
+            field.TransformModule = string.Empty; field.TransformSettings.Clear(); field.TransformInputs.Clear();
+            field.FirstOccurrence = false;
+            if (field.Missing == "Default") field.Missing = "Error";
+            if (field.Formula is null)
+            {
+                var starter = field.SourcePath.Length > 0
+                    ? new XmlValueExpressionViewModel { Kind = "Source", SourcePath = field.SourcePath }
+                    : XmlFormula.Starter();
+                field.Formula = ConvertFormula(starter);
+                field.FormulaText = FormatFormula(field.Formula);
+            }
+        }
+        else { field.Formula = null; field.FormulaText = string.Empty; }
         Persist();
     }
+    private static IEnumerable<ParsedDataFieldViewModel> FlattenFields(IEnumerable<ParsedDataFieldViewModel> fields)
+    {
+        foreach (var field in fields)
+        {
+            yield return field;
+            foreach (var child in FlattenFields(field.Fields)) yield return child;
+        }
+    }
+    private XmlFormulaContext FormulaContext(IEnumerable<string>? parameters = null)
+        => new(_map.CustomFunctions.ToDictionary(function => function.Name, function => function.Parameters.Count, StringComparer.Ordinal), parameters?.ToHashSet(StringComparer.Ordinal));
+    private static bool TryParseFormula(string? text, XmlFormulaContext context, out ParsedDataFormulaExpression? formula, out string? error)
+    {
+        formula = null;
+        if (!XmlFormula.TryParse(text, out var parsed, out error, context) || parsed is null) return false;
+        formula = ConvertFormula(parsed);
+        return true;
+    }
+    private static ParsedDataFormulaExpression ConvertFormula(XmlValueExpressionViewModel expression)
+        => new() { Kind = expression.Kind, SourcePath = expression.SourcePath, Constant = expression.Constant, Function = expression.Function,
+            Name = expression.Name, Arguments = (expression.Arguments ?? []).Select(ConvertFormula).ToList() };
+    private static XmlValueExpressionViewModel ToEditorFormula(ParsedDataFormulaExpression expression)
+        => new() { Kind = expression.Kind, SourcePath = expression.SourcePath, Constant = expression.Constant, Function = expression.Function,
+            Name = expression.Name, Arguments = (expression.Arguments ?? []).Select(ToEditorFormula).ToList() };
+    private static string FormatFormula(ParsedDataFormulaExpression expression) => XmlFormula.Format(ToEditorFormula(expression));
+    private void UpdateFormula(ParsedDataFieldViewModel field, string? text)
+    {
+        if (!TryParseFormula(text, FormulaContext(), out var formula, out var error)) { _error = $"Invalid formula: {error}"; return; }
+        var previous = field.Formula;
+        field.Formula = formula;
+        field.FormulaText = text ?? string.Empty;
+        try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
+        catch (ArgumentException exception) { field.Formula = previous; _error = $"Invalid formula: {exception.Message}"; return; }
+        _error = null; Persist();
+    }
+    private void UpdateFormulaCondition(ParsedDataFieldViewModel field, string? text)
+    {
+        var conditionText = text?.Trim() ?? string.Empty;
+        if (conditionText.Length == 0)
+        {
+            field.FormulaCondition = null; field.FormulaConditionText = string.Empty; _error = null; Persist(); return;
+        }
+        if (!TryParseFormula(conditionText, FormulaContext(), out var condition, out var error)) { _error = $"Invalid formula condition: {error}"; return; }
+        var previous = field.FormulaCondition;
+        field.FormulaCondition = condition;
+        field.FormulaConditionText = conditionText;
+        try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
+        catch (ArgumentException exception) { field.FormulaCondition = previous; _error = $"Invalid formula condition: {exception.Message}"; return; }
+        _error = null; Persist();
+    }
+    private void AddFormulaFunction()
+    {
+        var name = _newFormulaFunctionName.Trim();
+        var parameterText = _newFormulaFunctionParameters.Trim();
+        var parameters = parameterText.Length == 0 ? [] : parameterText.Split(',', StringSplitOptions.TrimEntries);
+        if (_map.CustomFunctions.Count >= XmlFormula.MaxCustomFunctions)
+        { _error = $"A map supports at most {XmlFormula.MaxCustomFunctions} custom formula functions."; return; }
+        if (!XmlFormula.IsIdentifier(name) || XmlFormula.Functions.ContainsKey(name) || _map.CustomFunctions.Any(function => function.Name == name))
+        { _error = "Choose a unique function name using letters, digits and underscores; built-in names are reserved."; return; }
+        if (parameters.Length > XmlFormula.MaxCustomParameters || parameters.Any(parameter => !XmlFormula.IsIdentifier(parameter)) || parameters.Distinct(StringComparer.Ordinal).Count() != parameters.Length)
+        { _error = $"Use at most {XmlFormula.MaxCustomParameters} unique parameter names made of letters, digits and underscores."; return; }
+        _map.CustomFunctions.Add(new() { Name = name, Parameters = parameters.Select(parameter => new ParsedDataFormulaParameter { Name = parameter }).ToList(), ParameterNamesText = string.Join(", ", parameters) });
+        _newFormulaFunctionName = string.Empty; _error = null; Persist();
+    }
+    private void UpdateFormulaFunctionParameters(ParsedDataFormulaFunctionViewModel function, string? value)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        var parameters = text.Length == 0 ? [] : text.Split(',', StringSplitOptions.TrimEntries);
+        if (parameters.Length > XmlFormula.MaxCustomParameters || parameters.Any(parameter => !XmlFormula.IsIdentifier(parameter)) || parameters.Distinct(StringComparer.Ordinal).Count() != parameters.Length)
+        { _error = $"Use at most {XmlFormula.MaxCustomParameters} unique parameter names made of letters, digits and underscores."; return; }
+        var previousParameters = function.Parameters;
+        var previousParameterText = function.ParameterNamesText;
+        var previousBody = function.Body;
+        function.Parameters = parameters.Select(parameter => new ParsedDataFormulaParameter { Name = parameter }).ToList();
+        function.ParameterNamesText = string.Join(", ", parameters);
+        if (function.Body is not null)
+        {
+            if (!TryParseFormula(function.BodyText, FormulaContext(parameters), out var body, out var error))
+            {
+                function.Parameters = previousParameters; function.ParameterNamesText = previousParameterText;
+                _error = $"Invalid function body: {error}"; return;
+            }
+            function.Body = body;
+        }
+        try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
+        catch (ArgumentException exception)
+        {
+            function.Parameters = previousParameters; function.ParameterNamesText = previousParameterText; function.Body = previousBody;
+            _error = $"Invalid function parameters: {exception.Message}"; return;
+        }
+        _error = null; Persist();
+    }
+    private void UpdateFormulaFunctionDescription(ParsedDataFormulaFunctionViewModel function, string? description)
+    {
+        var value = description ?? string.Empty;
+        if (value.Length > 4096) { _error = "Function descriptions cannot exceed 4096 characters."; return; }
+        function.Description = value; _error = null; Persist();
+    }
+    private void UpdateFormulaFunctionBody(ParsedDataFormulaFunctionViewModel function, string? text)
+    {
+        var bodyText = text ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(bodyText)) { function.Body = null; function.BodyText = string.Empty; _error = null; Persist(); return; }
+        if (!TryParseFormula(bodyText, FormulaContext(function.Parameters.Select(parameter => parameter.Name)), out var body, out var error))
+        { _error = $"Invalid body for {function.Name}: {error}"; return; }
+        var previous = function.Body;
+        function.Body = body; function.BodyText = bodyText;
+        try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
+        catch (ArgumentException exception) { function.Body = previous; _error = $"Invalid body for {function.Name}: {exception.Message}"; return; }
+        _error = null; Persist();
+    }
+    private void RemoveFormulaFunction(ParsedDataFormulaFunctionViewModel function)
+    {
+        if (FlattenFields(_map.Fields).Any(field => field.Formula is not null && CallsFunction(field.Formula, function.Name))
+            || _map.CustomFunctions.Any(other => other != function && other.Body is not null && CallsFunction(other.Body, function.Name)))
+        { _error = $"Update formulas that call {function.Name} before removing it."; return; }
+        _map.CustomFunctions.Remove(function); _error = null; Persist();
+    }
+    private static bool CallsFunction(ParsedDataFormulaExpression expression, string name)
+        => expression.Kind == "Custom" && expression.Name == name || expression.Arguments.Any(argument => CallsFunction(argument, name));
     private void AddCondition(ParsedDataFieldViewModel field)
     {
         if (field.Conditions.Count >= 32) { _error = "Each mapping supports at most 32 conditions."; return; }

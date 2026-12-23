@@ -426,6 +426,7 @@ public sealed class XmlMappingUiTests
             Assert.Contains("XSD schema trees and BizTalk map import", html);
             Assert.Contains("Inspect source schema tree", html);
             Assert.Contains("Create native map proposal", html);
+            Assert.Contains("Create shared-engine migration candidate", html);
             Assert.Contains("Add string operation", html);
             Assert.Contains("ASCII case conversion", html);
             Assert.Contains("id=\"flow-workspace\" class=\"flow-workspace\" role=\"tabpanel\" aria-labelledby=\"flow-workspace-tab\" hidden", html);
@@ -476,6 +477,31 @@ public sealed class XmlMappingUiTests
             Assert.Equal(2, components.Created.OfType<XmlMappingEditor>().Count());
             Assert.Same(preview, Field(editor, "_preview").GetValue(editor));
         });
+    }
+
+    [Fact]
+    public async Task SharedCandidateComparisonRunsBothRenderersAndClearsWhenSampleChanges()
+    {
+        var proposal = new SharedXmlMappingConversionViewModel("{\"fields\":[]}", "{\"version\":1}", "[]", "[]", null, false, false, []);
+        var handler = new SharedCandidateComparisonHandler(proposal);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var tools = new XmlMappingSourceTools();
+        Property(tools, "ApiClient").SetValue(tools, new MulseApiClient(http));
+        Property(tools, "CurrentMapping").SetValue(tools, "legacy-map");
+        Property(tools, "SampleXml").SetValue(tools, "<Input/>");
+        Invoke(tools, "OnParametersSet");
+
+        await (Task)Invoke(tools, "ProposeSharedConversionAsync")!;
+        Field(tools, "_trustSharedPreview").SetValue(tools, true);
+        await (Task)Invoke(tools, "CompareSharedCandidateAsync")!;
+
+        Assert.Equal(["xml-mapping-render", "structured-xml-map-render"], handler.PreviewRequests.Select(request => request.Backend));
+        Assert.Equal("<Result/>", Assert.Single(handler.PreviewRequests[1].ExpectedOutputs!));
+        Assert.True(handler.PreviewRequests[1].AllowTrustedPlugins);
+        Assert.True(Assert.IsType<MappingRuntimePreviewResponseViewModel>(Field(tools, "_sharedComparison").GetValue(tools)).MatchesExpected);
+        Property(tools, "SampleXml").SetValue(tools, "<Input><Changed/></Input>");
+        Invoke(tools, "OnParametersSet");
+        Assert.Null(Field(tools, "_sharedComparison").GetValue(tools));
     }
 
     [Theory]
@@ -1025,6 +1051,27 @@ public sealed class XmlMappingUiTests
             return Completion.Task.WaitAsync(cancellationToken);
         }
     }
+    private sealed class SharedCandidateComparisonHandler(SharedXmlMappingConversionViewModel proposal) : HttpMessageHandler
+    {
+        public List<MappingRuntimePreviewRequestViewModel> PreviewRequests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            object payload;
+            if (request.RequestUri!.AbsolutePath == "/api/flow-designer/xml-mapping/shared-conversion") payload = proposal;
+            else if (request.RequestUri.AbsolutePath == "/api/flow-designer/maps/runtime-preview")
+            {
+                var preview = JsonSerializer.Deserialize<MappingRuntimePreviewRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
+                PreviewRequests.Add(preview);
+                var output = new MappingRuntimePreviewOutputViewModel("sample.xml", "<Result/>", "application/xml", new Dictionary<string, string>());
+                payload = new MappingRuntimePreviewResponseViewModel(1, preview.Backend, preview.ExecutionMode, [output],
+                    new(1, 1), preview.Backend == "structured-xml-map-render");
+            }
+            else throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
+            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(payload, payload.GetType(), Options), System.Text.Encoding.UTF8, "application/json") };
+        }
+    }
+
     private sealed class SavingHandler : HttpMessageHandler
     {
         public PipelineDefinition? Saved { get; private set; }

@@ -109,6 +109,15 @@ public sealed class XmlMappingApiTests
             var proposal = await client.ImportNativeXmlMappingAsync(new(NativeMapImportTests.Map(), [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]), TestContext.Current.CancellationToken);
             Assert.Contains("tn1:Result", proposal.MappingJson);
             Assert.NotEmpty(proposal.Warnings);
+            using var sharedResponse = await http.PostAsJsonAsync("/api/flow-designer/xml-mapping/shared-conversion",
+                new XmlMappingSharedConversionRequestViewModel(proposal.MappingJson, [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]), TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, sharedResponse.StatusCode);
+            Assert.True(sharedResponse.Headers.CacheControl?.NoStore);
+            var sharedProposal = await sharedResponse.Content.ReadFromJsonAsync<SharedXmlMappingConversionViewModel>(TestContext.Current.CancellationToken);
+            Assert.NotNull(sharedProposal);
+            Assert.Contains("Fields", sharedProposal.MappingJson);
+            Assert.Contains("Result", sharedProposal.ShapeJson);
+            Assert.NotEmpty(sharedProposal.Warnings);
             var conversionError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ImportNativeXmlMappingAsync(new(NativeMapImportTests.Map("Order/Item"), [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]), TestContext.Current.CancellationToken));
             Assert.Contains("non-repeating target", conversionError.Message);
             var schemaError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.AnalyzeXmlMappingSchemasAsync(new(["<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"]), TestContext.Current.CancellationToken));

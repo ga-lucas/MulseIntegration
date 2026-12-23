@@ -23,6 +23,7 @@ public static class XmlMappingFunctionCatalog
             or XmlMappingFunction.StringTrim or XmlMappingFunction.DateNow or XmlMappingFunction.MathAbs
             or XmlMappingFunction.StringTrimLeft or XmlMappingFunction.StringTrimRight or XmlMappingFunction.RecordPosition
             or XmlMappingFunction.RecordCount => (1, 1),
+        XmlMappingFunction.AnyRecord => (2, 2),
         XmlMappingFunction.CumulativeSum or XmlMappingFunction.CumulativeAverage or XmlMappingFunction.CumulativeMin
             or XmlMappingFunction.CumulativeMax or XmlMappingFunction.CumulativeConcat => (1, 3),
         XmlMappingFunction.IndexValue => (3, 17),
@@ -112,6 +113,7 @@ public static class XmlMappingFunctionCatalog
         XmlMappingFunction.CumulativeMax => "CumulativeMax(source) or CumulativeMax(record, [condition,] value): largest of the values over every node the source path selects (BizTalk Cumulative Maximum functoid; empty when none). With a record, the value formula is evaluated once per record node, only where the optional condition is true. Non-numeric values give an empty result. Inside a repeating record only that record's nodes are folded; the record must not be the repeat the target sits in.",
         XmlMappingFunction.CumulativeConcat => "CumulativeConcat(source) or CumulativeConcat(record, [condition,] value): the values over every node the source path selects, joined in document order without a separator (BizTalk Cumulative Concatenate functoid; empty when none). With a record, the value formula is evaluated once per record node, only where the optional condition is true. Inside a repeating record only that record's nodes are folded; the record must not be the repeat the target sits in.",
         XmlMappingFunction.IndexValue => "IndexValue(value, level1, index1, [level2, index2, ...]): the value at a source path, taking the index-th occurrence (1-based) of each listed level (BizTalk Index functoid). Each level is the source path of a repeating record that is an ancestor of the value (or the value itself), listed outermost first; the index is any formula. Empty when no such node exists or an index is not a whole number. Levels must lie below the repeat the target sits in.",
+        XmlMappingFunction.AnyRecord => "AnyRecord(records, condition): true when exactly one selected record matches the condition; false when none match and fails when more than one matches. The condition is evaluated once per selected record.",
         _ => throw new ArgumentOutOfRangeException(nameof(function))
     };
 

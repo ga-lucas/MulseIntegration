@@ -170,6 +170,14 @@ public sealed class XmlMappingFunctions(TimeProvider timeProvider, FlowExecution
 
     public string StringTrimRight(string str) => str?.TrimEnd() ?? string.Empty;
 
+    public string AnyRecord(string matches)
+    {
+        if (!int.TryParse(matches, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count < 0)
+            throw new ArgumentException("AnyRecord requires a valid match count.");
+        if (count > 1) throw new InvalidOperationException("AnyRecord matched more than one source record.");
+        return count == 1 ? "true" : "false";
+    }
+
     /// <summary>Raised when a map calls a custom function that is still an imported stub.</summary>
     public string Unimplemented(string name) => throw new InvalidOperationException($"Custom function '{name}' is an unimplemented stub. Supply its formula before running this map.");
 

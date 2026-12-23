@@ -77,8 +77,71 @@ public sealed class ParsedDataMappingUiTests
             Assert.Contains("Add target path", html);
             Assert.Contains("aria-label=\"Mapping JSON source view\"", html);
             Assert.Contains("aria-label=\"Test mapping view\"", html);
+            Assert.Contains("Custom formula functions", html);
+            Assert.Contains("aria-label=\"Formula condition\"", html);
+            Assert.Contains("value=\"Formula\"", html);
             Assert.Contains("aria-label=\"Load mapping JSON file\"", html);
         });
+    }
+
+    [Fact]
+    public async Task GraphicalEditorAuthorsAndExecutesParameterizedCustomFormulas()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_newFormulaFunctionName").SetValue(editor, "Prefix");
+        Field(editor, "_newFormulaFunctionParameters").SetValue(editor, "value");
+        Invoke(editor, "AddFormulaFunction");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var function = Assert.Single(map.CustomFunctions);
+        Invoke(editor, "UpdateFormulaFunctionBody", function, "StringConcat('item:', StringUpperCase($value))");
+        var field = new ParsedDataFieldViewModel { Kind = "Formula", TargetPath = "/display" };
+        map.Fields.Add(field);
+        Invoke(editor, "UpdateFormula", field, "Prefix(/name)");
+        Invoke(editor, "UpdateFormulaCondition", field, "LogicalEq(/name, 'ada')");
+
+        var savedMap = ParsedDataMapping.ReadMap(settings["mappingJson"]);
+        Assert.Equal("Prefix(/name)", field.FormulaText);
+        Assert.Equal("LogicalEq(/name, 'ada')", field.FormulaConditionText);
+        Assert.Equal("LogicalEq", Assert.Single(savedMap.Fields).FormulaCondition!.Function);
+        Assert.Contains("logical-transform", ParsedDataMapping.TransformModules(savedMap));
+        Assert.Equal("Prefix", Assert.Single(savedMap.CustomFunctions).Name);
+        using var reopened = Editor(new(settings), new MulseApiClient(http));
+        var restored = (ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!;
+        Assert.Equal("Prefix(/name)", Assert.Single(restored.Fields).FormulaText);
+        Assert.Equal("LogicalEq(/name, 'ada')", Assert.Single(restored.Fields).FormulaConditionText);
+        Assert.Equal("StringConcat('item:', StringUpperCase($value))", Assert.Single(restored.CustomFunctions).BodyText);
+        Assert.Equal("[{\"display\":\"item:ADA\"},{}]", await ParsedDataMapping.MapAsync(settings["mappingJson"], "[{\"name\":\"ada\"},{\"name\":\"bob\"}]",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context));
+    }
+
+    [Fact]
+    public void FormulaTextParserSupportsStructuredXmlAndEscapedJsonPointers()
+    {
+        Assert.True(XmlFormula.TryParse("StringConcat(xml:/{urn}root/text(), /a~1b/~0name)", out var expression, out var error), error);
+        Assert.Equal(["xml:/{urn}root/text()", "/a~1b/~0name"], XmlFormula.SourcePaths(expression).ToArray());
+        Assert.False(XmlFormula.TryParse(new string('x', XmlFormula.MaxFormulaCharacters + 1), out _, out error));
+        Assert.Contains("cannot exceed", error);
+    }
+
+    [Fact]
+    public void SharedFormulaRuntimeAcceptsEveryLegacyCatalogFunction()
+    {
+        foreach (var (name, arity) in XmlFormula.Functions)
+        {
+            var arguments = Enumerable.Range(0, arity.Min).Select(_ => new ParsedDataFormulaExpression { Kind = "Constant", Constant = "1" }).ToList();
+            if (name is "LogicalExistence" or "RecordCount" or "RecordPosition" or "CumulativeSum" or "CumulativeAverage" or "CumulativeMin" or "CumulativeMax" or "CumulativeConcat")
+                arguments[0] = new() { Kind = "Source", SourcePath = "/values" };
+            if (name == "IndexValue")
+                arguments = [new() { Kind = "Source", SourcePath = "/values/name" }, new() { Kind = "Source", SourcePath = "/values" }, new() { Kind = "Constant", Constant = "1" }];
+            var map = new ParsedDataMap
+            {
+                Fields = [new() { Kind = "Formula", TargetPath = "/result", Formula = new() { Kind = "Function", Function = name, Arguments = arguments } }]
+            };
+            var result = Record.Exception(() => ParsedDataMapping.ReadMap(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions)));
+            Assert.Null(result);
+        }
     }
 
     [Fact]

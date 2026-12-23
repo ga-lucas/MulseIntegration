@@ -317,6 +317,7 @@ public sealed partial class XmlMappingEngine
             if (scopes.Contains(counted)) throw new ArgumentException($"RecordCount source '{counted}' is the repeating record the target sits in; count a different path.");
             return $"string(count({SourceExpression(counted, scopes)}))";
         }
+        if (function == XmlMappingFunction.AnyRecord) return CompileAnyRecord(expression, scopes, folds, prelude);
         var arguments = expression.Arguments.Select(Text).ToArray();
         switch (function)
         {
@@ -333,6 +334,25 @@ public sealed partial class XmlMappingEngine
                 return result;
             default: return $"{FunctionPrefix}:{function}({string.Join(", ", arguments)})";
         }
+    }
+
+    private static string CompileAnyRecord(XmlValueExpression expression, IReadOnlyList<string> scopes, FoldContext folds, List<XElement>? prelude)
+    {
+        if (prelude is null || expression.Arguments[0].Kind != XmlValueExpressionKind.Source)
+            throw new ArgumentException("AnyRecord requires a direct source selector and a formula evaluation context.");
+        var selectorPath = expression.Arguments[0].SourcePath!;
+        var matches = $"gate{++folds.Count}";
+        var ranging = new XElement(Xsl + "for-each", new XAttribute("select", SourceExpression(selectorPath, scopes)));
+        var level = scopes.Count + 1;
+        ranging.Add(new XElement(Xsl + "variable", new XAttribute("name", $"r{level}"), new XAttribute("select", ".")));
+        ranging.Add(new XElement(Xsl + "variable", new XAttribute("name", $"p{level}"), new XAttribute("select", "position()")));
+        var conditionPrelude = new List<XElement>();
+        var condition = Compile(expression.Arguments[1], [.. scopes, selectorPath], folds, conditionPrelude);
+        ranging.Add(conditionPrelude);
+        ranging.Add(new XElement(Xsl + "if", new XAttribute("test", $"string({condition}) = 'true'"), new XElement("m")));
+        prelude.Add(new XElement(Xsl + "variable", new XAttribute("name", matches), ranging));
+        folds.UsesNodeSet = true;
+        return $"{FunctionPrefix}:AnyRecord(string(count({NodeSetPrefix}:node-set(${matches})/m)))";
     }
 
     // IndexValue(value, level1, index1, ...) selects the index-th occurrence of each listed ancestor of the value as one XPath: .../level1[position() = i1]/.../value.

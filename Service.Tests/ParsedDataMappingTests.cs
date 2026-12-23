@@ -183,7 +183,7 @@ public sealed class ParsedDataMappingTests
         .AddSingleton<IModuleCatalog>(new FakeExecutableModuleCatalog()
             .AddTransform(new ConcatTransformModule()).AddTransform(new MultiplyTransformModule()).AddTransform(new UpperCaseTransformModule())
             .AddTransform(new StringReplaceTransformModule()).AddTransform(new DateReformatTransformModule()).AddTransform(new DateValidTransformModule())
-            .AddTransform(new LogicalTransformModule()))
+            .AddTransform(new LogicalTransformModule()).AddTransform(new ScalarStringMathTransformModule()).AddTransform(new RuntimeValueTransformModule()))
         .BuildServiceProvider());
 
     [Fact]
@@ -208,6 +208,369 @@ public sealed class ParsedDataMappingTests
         Assert.Equal("kept", runtime.Payloads[0].Metadata["correlationId"]);
         Assert.Same(unrelated, runtime.Payloads[1]);
         Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(mapping, input, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task FormulaTreesAndCustomFunctionsExecuteThroughSharedMappingAndTransformModules()
+    {
+        var map = new ParsedDataMap
+        {
+            Fields =
+            [
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/display",
+                    Formula = new()
+                    {
+                        Kind = "Function", Function = "StringConcat",
+                        Arguments =
+                        [
+                            new() { Kind = "Source", SourcePath = "/first" },
+                            new() { Kind = "Constant", Constant = "-" },
+                            new() { Kind = "Function", Function = "StringUpperCase", Arguments = [new() { Kind = "Source", SourcePath = "/last" }] }
+                        ]
+                    }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/custom",
+                    Formula = new() { Kind = "Custom", Name = "Prefix", Arguments = [new() { Kind = "Source", SourcePath = "/last" }] }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/exists",
+                    Formula = new() { Kind = "Function", Function = "LogicalExistence", Arguments = [new() { Kind = "Source", SourcePath = "/nil" }] }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/missingExists",
+                    Formula = new() { Kind = "Function", Function = "LogicalExistence", Arguments = [new() { Kind = "Source", SourcePath = "/missing" }] }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/count",
+                    Formula = new() { Kind = "Function", Function = "RecordCount", Arguments = [new() { Kind = "Source", SourcePath = "/items" }] }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/flow",
+                    Formula = new() { Kind = "Function", Function = "FlowId" }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/date",
+                    Formula = new() { Kind = "Function", Function = "DateNow", Arguments = [new() { Kind = "Constant", Constant = "'fixed'" }] }
+                },
+                new()
+                {
+                    Kind = "Formula", TargetPath = "/repeated",
+                    Formula = new() { Kind = "Custom", Name = "Repeat", Arguments = [new() { Kind = "Function", Function = "NewGuid" }] }
+                }
+            ],
+            CustomFunctions =
+            [
+                new()
+                {
+                    Name = "Prefix", Parameters = [new() { Name = "value" }],
+                    Body = new()
+                    {
+                        Kind = "Function", Function = "StringConcat",
+                        Arguments = [new() { Kind = "Constant", Constant = "item:" }, new() { Kind = "Function", Function = "StringUpperCase", Arguments = [new() { Kind = "Parameter", Name = "value" }] }]
+                    }
+                },
+                new()
+                {
+                    Name = "Repeat", Parameters = [new() { Name = "value" }],
+                    Body = new()
+                    {
+                        Kind = "Function", Function = "StringConcat",
+                        Arguments = [new() { Kind = "Parameter", Name = "value" }, new() { Kind = "Constant", Constant = "|" }, new() { Kind = "Parameter", Name = "value" }]
+                    }
+                }
+            ]
+        };
+        var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var result = await ParsedDataMapping.MapAsync(json, "{\"first\":\"ab\",\"last\":\"cd\",\"nil\":null,\"items\":[1,2,3]}",
+            moduleInvoker: TransformInvoker(), cancellationToken: TestContext.Current.CancellationToken, context: Context);
+
+        var output = JsonNode.Parse(result)![0]!.AsObject();
+        Assert.Equal("ab-CD", output["display"]!.GetValue<string>());
+        Assert.Equal("item:CD", output["custom"]!.GetValue<string>());
+        Assert.Equal("true", output["exists"]!.GetValue<string>());
+        Assert.Equal("false", output["missingExists"]!.GetValue<string>());
+        Assert.Equal("3", output["count"]!.GetValue<string>());
+        Assert.Equal("mapping", output["flow"]!.GetValue<string>());
+        Assert.Equal("fixed", output["date"]!.GetValue<string>());
+        var repeated = output["repeated"]!.GetValue<string>().Split('|');
+        Assert.Equal(2, repeated.Length);
+        Assert.NotEqual(repeated[0], repeated[1]);
+        Assert.Contains("scalar-string-math-transform", ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(json)));
+        Assert.Contains("runtime-value-transform", ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(json)));
+        Assert.Throws<InvalidOperationException>(() => ParsedDataMapping.Map(json, "{}", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task RecordPositionIndexValueAndCumulativeFunctionsUseNestedRepeatScopes()
+    {
+        var map = new ParsedDataMap
+        {
+            Fields =
+            [
+                new()
+                {
+                    Kind = "Array", SourcePath = "/items", TargetPath = "/rows",
+                    Fields = [new() { Kind = "Formula", TargetPath = "/position", Formula = new() { Kind = "Function", Function = "RecordPosition", Arguments = [new() { Kind = "Source", SourcePath = "/items" }] } }]
+                },
+                new() { Kind = "Formula", TargetPath = "/count", Formula = new() { Kind = "Function", Function = "RecordCount", Arguments = [new() { Kind = "Source", SourcePath = "/items" }] } },
+                new() { Kind = "Formula", TargetPath = "/sum", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments = [new() { Kind = "Source", SourcePath = "/numbers" }] } },
+                new() { Kind = "Formula", TargetPath = "/average", Formula = new() { Kind = "Function", Function = "CumulativeAverage", Arguments = [new() { Kind = "Source", SourcePath = "/numbers" }] } },
+                new() { Kind = "Formula", TargetPath = "/minimum", Formula = new() { Kind = "Function", Function = "CumulativeMin", Arguments = [new() { Kind = "Source", SourcePath = "/numbers" }] } },
+                new() { Kind = "Formula", TargetPath = "/maximum", Formula = new() { Kind = "Function", Function = "CumulativeMax", Arguments = [new() { Kind = "Source", SourcePath = "/numbers" }] } },
+                new() { Kind = "Formula", TargetPath = "/invalidSum", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments = [new() { Kind = "Source", SourcePath = "/invalid" }] } },
+                new() { Kind = "Formula", TargetPath = "/missingSum", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments = [new() { Kind = "Source", SourcePath = "/missing" }] } },
+                new() { Kind = "Formula", TargetPath = "/joined", Formula = new() { Kind = "Function", Function = "CumulativeConcat", Arguments = [new() { Kind = "Source", SourcePath = "/words" }] } },
+                new() { Kind = "Formula", TargetPath = "/fold", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments = [new() { Kind = "Source", SourcePath = "/items" }, new() { Kind = "Source", SourcePath = "/amount" }] } },
+                new() { Kind = "Formula", TargetPath = "/conditionalFold", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments =
+                    [new() { Kind = "Source", SourcePath = "/items" }, new() { Kind = "Function", Function = "LogicalGt", Arguments = [new() { Kind = "Source", SourcePath = "/amount" }, new() { Kind = "Constant", Constant = "1" }] }, new() { Kind = "Source", SourcePath = "/amount" }] } },
+                new() { Kind = "Formula", TargetPath = "/numericConditionFold", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments =
+                    [new() { Kind = "Source", SourcePath = "/items" }, new() { Kind = "Constant", Constant = "1" }, new() { Kind = "Source", SourcePath = "/amount" }] } },
+                new() { Kind = "Formula", TargetPath = "/indexed", Formula = new() { Kind = "Function", Function = "IndexValue", Arguments =
+                    [new() { Kind = "Source", SourcePath = "/items/name" }, new() { Kind = "Source", SourcePath = "/items" }, new() { Kind = "Constant", Constant = "2" }] } }
+            ]
+        };
+        var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var input = "{\"numbers\":[1,2,3],\"invalid\":[2,\"x\"],\"words\":[\"a\",\"b\",\"c\"],\"items\":[{\"name\":\"first\",\"amount\":1},{\"name\":\"second\",\"amount\":2}]}";
+        var result = await ParsedDataMapping.MapAsync(json, input, cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: TransformInvoker(), context: Context);
+        var output = JsonNode.Parse(result)![0]!;
+        Assert.Equal("1", output["rows"]![0]!["position"]!.GetValue<string>());
+        Assert.Equal("2", output["rows"]![1]!["position"]!.GetValue<string>());
+        Assert.Equal("6", output["sum"]!.GetValue<string>());
+        Assert.Equal("2", output["count"]!.GetValue<string>());
+        Assert.Equal("2", output["average"]!.GetValue<string>());
+        Assert.Equal("1", output["minimum"]!.GetValue<string>());
+        Assert.Equal("3", output["maximum"]!.GetValue<string>());
+        Assert.Equal(string.Empty, output["invalidSum"]!.GetValue<string>());
+        Assert.Equal("0", output["missingSum"]!.GetValue<string>());
+        Assert.Equal("abc", output["joined"]!.GetValue<string>());
+        Assert.Equal("3", output["fold"]!.GetValue<string>());
+        Assert.Equal("2", output["conditionalFold"]!.GetValue<string>());
+        Assert.Equal("0", output["numericConditionFold"]!.GetValue<string>());
+        Assert.Equal("second", output["indexed"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task FormulaRepeatFunctionsPreserveNestedStructuredXmlScope()
+    {
+        var rootGroupPath = "xml:/{urn}root/{urn}group";
+        var itemPath = "xml:/{urn}item";
+        var map = new ParsedDataMap
+        {
+            Fields =
+            [
+                new()
+                {
+                    Kind = "Array", SourcePath = rootGroupPath, TargetPath = "/groups",
+                    Fields =
+                    [
+                        new()
+                        {
+                            Kind = "Array", SourcePath = itemPath, TargetPath = "/items",
+                            Fields =
+                            [
+                                new() { Kind = "Formula", TargetPath = "/position", Formula = new() { Kind = "Function", Function = "RecordPosition", Arguments = [new() { Kind = "Source", SourcePath = itemPath }] } },
+                                new() { Kind = "Formula", TargetPath = "/groupPosition", Formula = new() { Kind = "Function", Function = "RecordPosition", Arguments = [new() { Kind = "Source", SourcePath = rootGroupPath }] } },
+                                new() { Kind = "Formula", TargetPath = "/customPosition", Formula = new() { Kind = "Custom", Name = "PositionOf", Arguments = [new() { Kind = "Source", SourcePath = itemPath }] } }
+                            ]
+                        }
+                    ]
+                },
+                new() { Kind = "Formula", TargetPath = "/sum", Formula = new() { Kind = "Function", Function = "CumulativeSum", Arguments = [new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item" }] } },
+                new() { Kind = "Formula", TargetPath = "/joined", Formula = new() { Kind = "Function", Function = "CumulativeConcat", Arguments = [new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item" }] } },
+                new() { Kind = "Formula", TargetPath = "/groupValue", Formula = new() { Kind = "Source", SourcePath = rootGroupPath } },
+                new() { Kind = "Formula", TargetPath = "/selected", Formula = new() { Kind = "Function", Function = "IndexValue", Arguments =
+                    [new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item/text()" }, new() { Kind = "Source", SourcePath = rootGroupPath }, new() { Kind = "Constant", Constant = "2" }, new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item" }, new() { Kind = "Constant", Constant = "1" }] } },
+                new() { Kind = "Formula", TargetPath = "/selectedElement", Formula = new() { Kind = "Function", Function = "IndexValue", Arguments =
+                    [new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item" }, new() { Kind = "Source", SourcePath = rootGroupPath }, new() { Kind = "Constant", Constant = "2" }, new() { Kind = "Source", SourcePath = "xml:/{urn}root/{urn}group/{urn}item" }, new() { Kind = "Constant", Constant = "1" }] } }
+            ],
+            CustomFunctions =
+            [new() { Name = "PositionOf", Parameters = [new() { Name = "record" }], Body = new() { Kind = "Function", Function = "RecordPosition", Arguments = [new() { Kind = "Parameter", Name = "record" }] } }]
+        };
+        const string input = """{"kind":"document","version":1,"children":[{"kind":"element","name":"{urn}root","attributes":[],"children":[{"kind":"element","name":"{urn}group","attributes":[],"children":[{"kind":"element","name":"{urn}item","attributes":[],"children":[{"kind":"text","value":"1"}]},{"kind":"element","name":"{urn}item","attributes":[],"children":[{"kind":"text","value":"2"}]}]},{"kind":"element","name":"{urn}group","attributes":[],"children":[{"kind":"element","name":"{urn}item","attributes":[],"children":[{"kind":"text","value":"3"}]}]}]}]}""";
+        var result = await ParsedDataMapping.MapAsync(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions), input, "Json",
+            TestContext.Current.CancellationToken, TransformInvoker(), Context);
+        var output = JsonNode.Parse(result)![0]!;
+        Assert.Equal("1", output["groups"]![0]!["items"]![0]!["position"]!.GetValue<string>());
+        Assert.Equal("2", output["groups"]![0]!["items"]![1]!["position"]!.GetValue<string>());
+        Assert.Equal("1", output["groups"]![0]!["items"]![1]!["groupPosition"]!.GetValue<string>());
+        Assert.Equal("2", output["groups"]![1]!["items"]![0]!["groupPosition"]!.GetValue<string>());
+        Assert.Equal("2", output["groups"]![0]!["items"]![1]!["customPosition"]!.GetValue<string>());
+        Assert.Equal("6", output["sum"]!.GetValue<string>());
+        Assert.Equal("123", output["joined"]!.GetValue<string>());
+        Assert.Equal("12", output["groupValue"]!.GetValue<string>());
+        Assert.Equal("3", output["selected"]!.GetValue<string>());
+        Assert.Equal("3", output["selectedElement"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task FormulaExpansionIsBoundedAndCancellationIsObserved()
+    {
+        var functions = new List<ParsedDataFormulaFunction>
+        {
+            new() { Name = "F0", Body = new() { Kind = "Constant", Constant = "x" } }
+        };
+        for (var index = 1; index <= 10; index++)
+        {
+            var previous = $"F{index - 1}";
+            functions.Add(new()
+            {
+                Name = $"F{index}",
+                Body = new() { Kind = "Function", Function = "StringConcat", Arguments = [new() { Kind = "Custom", Name = previous }, new() { Kind = "Custom", Name = previous }] }
+            });
+        }
+        var expansionMap = JsonSerializer.Serialize(new ParsedDataMap
+        {
+            CustomFunctions = functions,
+            Fields = [new() { Kind = "Formula", TargetPath = "/value", Formula = new() { Kind = "Custom", Name = "F10" } }]
+        }, ParsedDataMapping.JsonOptions);
+        var expansion = await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(expansionMap, "{}", cancellationToken: TestContext.Current.CancellationToken,
+            moduleInvoker: TransformInvoker(), context: Context));
+        Assert.Contains("Formula expansion exceeds", expansion.Message);
+
+        var malformed = MapJson(new ParsedDataFieldMap { Kind = "Formula", TargetPath = "/value", Formula = new() { Kind = "Function", Function = "MathAdd", Arguments = [new() { Kind = "Constant", Constant = "1" }] } });
+        Assert.Contains("unsupported function", Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(malformed)).Message);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        linked.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await ParsedDataMapping.MapAsync(expansionMap, "{}", cancellationToken: linked.Token,
+            moduleInvoker: TransformInvoker(), context: Context));
+    }
+
+    [Fact]
+    public async Task FormulaTreesReadStructuredXmlSelectorsThroughTheSharedRuntime()
+    {
+        var map = new ParsedDataMap
+        {
+            Fields = [new() { Kind = "Formula", TargetPath = "/text", Formula = new() { Kind = "Source", SourcePath = "xml:/{urn}root/text()" } }]
+        };
+        var data = "{\"kind\":\"document\",\"version\":1,\"children\":[{\"kind\":\"element\",\"name\":\"{urn}root\",\"attributes\":[],\"children\":[{\"kind\":\"text\",\"value\":\"Ada\"}]}]}";
+        var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var result = await ParsedDataMapping.MapAsync(json, data, "Json", TestContext.Current.CancellationToken, TransformInvoker(), Context);
+        Assert.Equal("[{\"text\":\"Ada\"}]", result);
+    }
+
+    [Fact]
+    public async Task FormulaSourcesRespectCurrentParentAndRootScopesInsideRepeatedMappings()
+    {
+        var map = new ParsedDataMap
+        {
+            Fields =
+            [
+                new()
+                {
+                    Kind = "Array", SourcePath = "/groups", TargetPath = "/groups",
+                    Fields =
+                    [
+                        new()
+                        {
+                            Kind = "Array", SourcePath = "/items", TargetPath = "/items",
+                            Fields =
+                            [
+                                new() { Kind = "Formula", Formula = new() { Kind = "Source", SourcePath = "/name" }, TargetPath = "/name" },
+                                new() { Kind = "Formula", SourceScope = "Parent", Formula = new() { Kind = "Source", SourcePath = "/group" }, TargetPath = "/parentGroup" },
+                                new() { Kind = "Formula", SourceScope = "Root", Formula = new() { Kind = "Source", SourcePath = "/department" }, TargetPath = "/rootDepartment" }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        };
+        var json = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        var result = await ParsedDataMapping.MapAsync(json, "[{\"department\":\"D\",\"groups\":[{\"group\":\"G\",\"items\":[{\"name\":\"one\"},{\"name\":\"two\"}]}]}]",
+            moduleInvoker: TransformInvoker(), cancellationToken: TestContext.Current.CancellationToken, context: Context);
+        Assert.Equal("[{\"groups\":[{\"items\":[{\"name\":\"one\",\"parentGroup\":\"G\",\"rootDepartment\":\"D\"},{\"name\":\"two\",\"parentGroup\":\"G\",\"rootDepartment\":\"D\"}]}]}]", result);
+    }
+
+    [Fact]
+    public async Task AnyRecordWorksInTheGenericJsonMappingPath()
+    {
+        var mapping = MapJson(new ParsedDataFieldMap
+        {
+            Kind = "Formula",
+            TargetPath = "/hasExactlyOnePositive",
+            Formula = new()
+            {
+                Kind = "Function",
+                Function = "AnyRecord",
+                Arguments =
+                [
+                    new() { Kind = "Source", SourcePath = "/settings" },
+                    new()
+                    {
+                        Kind = "Function", Function = "LogicalGt",
+                        Arguments = [new() { Kind = "Source", SourcePath = "/qty" }, new() { Kind = "Constant", Constant = "0" }]
+                    }
+                ]
+            }
+        });
+        var token = TestContext.Current.CancellationToken;
+        var invoker = TransformInvoker();
+        Assert.Equal("[{\"hasExactlyOnePositive\":\"false\"}]", await ParsedDataMapping.MapAsync(mapping,
+            "{\"settings\":[{\"qty\":\"0\"}]}", cancellationToken: token, moduleInvoker: invoker, context: Context));
+        Assert.Equal("[{\"hasExactlyOnePositive\":\"true\"}]", await ParsedDataMapping.MapAsync(mapping,
+            "{\"settings\":[{\"qty\":\"0\"},{\"qty\":\"5\"}]}", cancellationToken: token, moduleInvoker: invoker, context: Context));
+        var failure = await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(mapping,
+            "{\"settings\":[{\"qty\":\"1\"},{\"qty\":\"2\"}]}", cancellationToken: token, moduleInvoker: invoker, context: Context));
+        Assert.Contains("more than one", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FormulaMapsRejectStubsCyclesAndRecordPositionOutsideARepeat()
+    {
+        var stub = new ParsedDataMap
+        {
+            Fields = [new() { Kind = "Formula", TargetPath = "/value", Formula = new() { Kind = "Custom", Name = "Pending" } }],
+            CustomFunctions = [new() { Name = "Pending" }]
+        };
+        var stubJson = JsonSerializer.Serialize(stub, ParsedDataMapping.JsonOptions);
+        Assert.Contains("unimplemented stub", Assert.Throws<ArgumentException>(() => ParsedDataMapping.MapAsync(stubJson, "{}", moduleInvoker: TransformInvoker(),
+            cancellationToken: TestContext.Current.CancellationToken, context: Context).GetAwaiter().GetResult()).Message);
+
+        var cycle = new ParsedDataMap
+        {
+            Fields = [new() { Kind = "Formula", TargetPath = "/value", Formula = new() { Kind = "Custom", Name = "A" } }],
+            CustomFunctions =
+            [
+                new() { Name = "A", Body = new() { Kind = "Custom", Name = "B" } },
+                new() { Name = "B", Body = new() { Kind = "Custom", Name = "A" } }
+            ]
+        };
+        Assert.Contains("recursive cycle", Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(JsonSerializer.Serialize(cycle, ParsedDataMapping.JsonOptions))).Message);
+
+        var outsideRepeat = MapJson(new ParsedDataFieldMap
+        {
+            Kind = "Formula", TargetPath = "/value",
+            Formula = new() { Kind = "Function", Function = "RecordPosition", Arguments = [new() { Kind = "Source", SourcePath = "/items" }] }
+        });
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(outsideRepeat, "{}",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: TransformInvoker(), context: Context));
+        Assert.Contains("not an enclosing repeat", error.Message);
+
+        var numericGate = JsonSerializer.Serialize(new ParsedDataMap
+        {
+            Fields = [new() { Kind = "Formula", TargetPath = "/value", Formula = new() { Kind = "Source", SourcePath = "/name" },
+                FormulaCondition = new() { Kind = "Constant", Constant = "1" }, Otherwise = "Null" }]
+        }, ParsedDataMapping.JsonOptions);
+        Assert.Equal("[{}]", await ParsedDataMapping.MapAsync(numericGate, "{\"name\":\"Ada\"}", cancellationToken: TestContext.Current.CancellationToken,
+            moduleInvoker: TransformInvoker(), context: Context));
+
+        var selfCount = JsonSerializer.Serialize(new ParsedDataMap
+        {
+            Fields = [new() { Kind = "Array", SourcePath = "/items", TargetPath = "/items", Fields =
+                [new() { Kind = "Formula", TargetPath = "/count", Formula = new() { Kind = "Function", Function = "RecordCount", Arguments = [new() { Kind = "Source", SourcePath = "/items" }] } }] }]
+        }, ParsedDataMapping.JsonOptions);
+        var countError = await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapAsync(selfCount, "{\"items\":[{}]}",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: TransformInvoker(), context: Context));
+        Assert.Contains("count a different path", countError.Message);
     }
 
     [Fact]

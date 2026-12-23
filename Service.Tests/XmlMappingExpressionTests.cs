@@ -103,6 +103,18 @@ public sealed class XmlMappingExpressionTests
     }
 
     [Fact]
+    public void AnyRecord_ReturnsTrueForOneMatchFalseForNoneAndFailsForSeveral()
+    {
+        var expression = Fn(XmlMappingFunction.AnyRecord, Src("/Input/Setting"),
+            Fn(XmlMappingFunction.LogicalGt, Src("/Input/Setting/Qty"), Const("0")));
+        Assert.Equal("false", Run(expression, "<Input><Setting><Qty>0</Qty></Setting></Input>"));
+        Assert.Equal("true", Run(expression, "<Input><Setting><Qty>0</Qty></Setting><Setting><Qty>5</Qty></Setting></Input>"));
+        var failure = Assert.ThrowsAny<Exception>(() => Run(expression,
+            "<Input><Setting><Qty>1</Qty></Setting><Setting><Qty>2</Qty></Setting></Input>"));
+        Assert.Contains("more than one", failure.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Existence_Size_Gt_And_Ne_ComposeLikeTheBillingGuard()
     {
         var key = Src("/Input/@Key");

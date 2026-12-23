@@ -45,7 +45,7 @@ public sealed class TransformModulesTests
             new[]
             {
                 "add-transform", "coalesce-transform", "concat-transform", "date-reformat-transform", "date-valid-transform", "divide-transform", "format-date-transform",
-                "logical-transform", "lowercase-transform", "multiply-transform", "round-transform", "runtime-value-transform", "stored-value-transform", "string-replace-transform", "substring-transform",
+                "logical-transform", "lowercase-transform", "multiply-transform", "round-transform", "runtime-value-transform", "scalar-string-math-transform", "stored-value-transform", "string-replace-transform", "substring-transform",
                 "subtract-transform", "trim-transform", "uppercase-transform"
             },
             descriptors.Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal).ToArray());
@@ -334,5 +334,41 @@ public sealed class TransformModulesTests
         await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "or")), Enumerable.Repeat(Json("true"), 17).ToArray()));
         await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "eq")), Json("1")));
         await Assert.ThrowsAsync<ArgumentException>(() => InvokeWithSettingsAsync(module, Settings(("operation", "unknown")), Json("1")));
+    }
+
+    [Fact]
+    public async Task XmlFormulaScalarTransform_EnforcesOperationArityAndLegacyNumericRules()
+    {
+        var module = new ScalarStringMathTransformModule();
+        async Task<string> TextResult(string operation, params JsonNode?[] inputs)
+            => Text(await InvokeWithSettingsAsync(module, Settings(("operation", operation)), inputs));
+        async Task<bool> BooleanResult(string operation, params JsonNode?[] inputs)
+            => Assert.IsAssignableFrom<JsonValue>(await InvokeWithSettingsAsync(module, Settings(("operation", operation)), inputs)).GetValue<bool>();
+
+        Assert.Equal("abc", await TextResult("string-left", Json("\"abcdef\""), Json("\"3\"")));
+        Assert.Equal("ef", await TextResult("string-right", Json("\"abcdef\""), Json("\"2\"")));
+        Assert.Equal("6", await TextResult("string-size", Json("\"abcdef\"")));
+        Assert.Equal("ab", await TextResult("string-concat", Json("\"a\""), Json("\"b\"")));
+        Assert.Equal("ABC", await TextResult("string-upper", Json("\"abc\"")));
+        Assert.Equal("abc", await TextResult("string-lower", Json("\"ABC\"")));
+        Assert.Equal("x", await TextResult("string-trim", Json("\"  x  \"")));
+        Assert.Equal("x  ", await TextResult("string-trim-left", Json("\"  x  \"")));
+        Assert.Equal("  x", await TextResult("string-trim-right", Json("\"  x  \"")));
+        Assert.Equal("bc", await TextResult("string-substring", Json("\"abcd\""), Json("\"1\""), Json("\"2\"")));
+        Assert.True(await BooleanResult("string-contains", Json("\"abc\""), Json("\"b\"")));
+        Assert.Equal("xbx", await TextResult("string-replace", Json("\"aba\""), Json("\"a\""), Json("\"x\"")));
+        Assert.Equal("-2", await TextResult("math-int", Json("\"-1.2\"")));
+        Assert.Equal("2.5", await TextResult("math-abs", Json("\"-2.5\"")));
+        Assert.Equal("2.5", await TextResult("math-divide", Json("\"5\""), Json("\"2\"")));
+        Assert.Equal("0.3", await TextResult("math-add", Json("\"0.1\""), Json("\"0.2\"")));
+        Assert.Equal("5", await TextResult("math-subtract", Json("\"10\""), Json("\"3\""), Json("\"2\"")));
+        Assert.Equal("24", await TextResult("math-multiply", Json("\"2\""), Json("\"3\""), Json("\"4\"")));
+        Assert.Equal(string.Empty, await TextResult("math-divide", Json("\"1\""), Json("\"0\"")));
+        Assert.Equal(string.Empty, await TextResult("math-add", Json("\"1\""), Json("\"bad\"")));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => TextResult("string-left", Json("\"a\"")));
+        await Assert.ThrowsAsync<ArgumentException>(() => TextResult("string-concat", Json("\"only-one\"")));
+        await Assert.ThrowsAsync<ArgumentException>(() => TextResult("math-add", Enumerable.Repeat<JsonNode?>(Json("\"1\""), 17).ToArray()));
+        await Assert.ThrowsAsync<ArgumentException>(() => TextResult("unsupported", Json("\"x\"")));
     }
 }

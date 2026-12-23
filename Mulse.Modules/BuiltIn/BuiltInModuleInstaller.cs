@@ -45,6 +45,7 @@ public sealed class BuiltInModuleInstaller : IModuleInstaller
         builder.AddTransform<DateReformatTransformModule>();
         builder.AddTransform<DateValidTransformModule>();
         builder.AddTransform<LogicalTransformModule>();
+        builder.AddTransform<ScalarStringMathTransformModule>();
         builder.AddTransform<SubstringTransformModule>();
         builder.AddTransform<UpperCaseTransformModule>();
         builder.AddTransform<LowerCaseTransformModule>();

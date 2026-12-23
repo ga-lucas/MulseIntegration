@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Mulse.Modules.Mapping;
+
 namespace Mulse.Ui.Models;
 
 public sealed class ParsedDataMapViewModel
@@ -7,6 +10,7 @@ public sealed class ParsedDataMapViewModel
     public List<string> InputFields { get; set; } = [];
     public List<string> OutputFields { get; set; } = [];
     public List<ParsedDataFieldViewModel> Fields { get; set; } = [];
+    public List<ParsedDataFormulaFunctionViewModel> CustomFunctions { get; set; } = [];
 }
 
 public sealed class ParsedDataFieldViewModel
@@ -21,6 +25,12 @@ public sealed class ParsedDataFieldViewModel
     public string TransformModule { get; set; } = string.Empty;
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInputViewModel> TransformInputs { get; set; } = [];
+    public ParsedDataFormulaExpression? Formula { get; set; }
+    public ParsedDataFormulaExpression? FormulaCondition { get; set; }
+    [JsonIgnore]
+    public string FormulaText { get; set; } = string.Empty;
+    [JsonIgnore]
+    public string FormulaConditionText { get; set; } = string.Empty;
     public string SourceScope { get; set; } = "Current";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool EmitObjectOnNull { get; set; }
@@ -32,6 +42,21 @@ public sealed class ParsedDataFieldViewModel
     public string Otherwise { get; set; } = "Omit";
     public string OtherwiseJson { get; set; } = "null";
     public List<ParsedDataTransformStepViewModel> TransformChain { get; set; } = [];
+}
+
+public sealed class ParsedDataFormulaFunctionViewModel
+{
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public List<ParsedDataFormulaParameter> Parameters { get; set; } = [];
+    public ParsedDataFormulaExpression? Body { get; set; }
+    public string? OriginalSource { get; set; }
+    public string? OriginalSourceLanguage { get; set; }
+    public List<string> Usages { get; set; } = [];
+    [JsonIgnore]
+    public string BodyText { get; set; } = string.Empty;
+    [JsonIgnore]
+    public string ParameterNamesText { get; set; } = string.Empty;
 }
 
 public sealed class ParsedDataTransformInputViewModel

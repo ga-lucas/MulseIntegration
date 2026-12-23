@@ -119,6 +119,8 @@ public sealed class StructuredXmlShape
         var found = TryRead(context, shape.Path, shape.Repeat, state.Token, out var selected);
         if (!found || selected is null)
         {
+            if (!found && shape.EmitEmpty)
+                return new JsonArray(BuildOne(shape, new JsonObject(), depth, state));
             var action = found ? shape.Null : shape.Missing;
             if (action == "Error") throw new ArgumentException($"XML element '{shape.Name}' path '{shape.Path}' is {(found ? "null" : "missing")}.");
             return action == "Omit" ? new JsonArray() : new JsonArray(EmptyElement(shape.Name, depth, state));
@@ -236,6 +238,7 @@ public sealed class StructuredXmlElementShape
     public string Name { get; set; } = string.Empty;
     public string Path { get; set; } = string.Empty;
     public bool Repeat { get; set; }
+    public bool EmitEmpty { get; set; }
     public string Missing { get; set; } = "Error";
     public string Null { get; set; } = "Error";
     public List<StructuredXmlAttributeShape> Attributes { get; set; } = [];

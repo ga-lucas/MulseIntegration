@@ -27,6 +27,37 @@ public static class StructuredXml
             && element["name"] is JsonValue name && name.TryGetValue<string>(out _)
             && element["attributes"] is JsonArray && element["children"] is JsonArray;
 
+    public static string ElementStringValue(JsonNode element, CancellationToken cancellationToken = default)
+    {
+        if (!IsStructuredElement(element)) throw new ArgumentException("The value must be a structured XML element.", nameof(element));
+        var text = new System.Text.StringBuilder();
+        var pending = new Stack<JsonNode?>();
+        PushChildren((JsonArray)((JsonObject)element)["children"]!, pending);
+        var operations = 0;
+        while (pending.TryPop(out var node))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (++operations > MaxNodes) throw new ArgumentException($"Structured XML text extraction exceeds {MaxNodes} nodes.");
+            if (node is not JsonObject part) continue;
+            if (HasString(part, "kind", "text") || HasString(part, "kind", "cdata"))
+            {
+                if (part["value"] is JsonValue value && value.TryGetValue<string>(out var content))
+                {
+                    if (text.Length + content.Length > ParsedDataMapping.MaxCharacters)
+                        throw new ArgumentException($"Structured XML text exceeds {ParsedDataMapping.MaxCharacters} characters.");
+                    text.Append(content);
+                }
+            }
+            else if (IsStructuredElement(part)) PushChildren((JsonArray)part["children"]!, pending);
+        }
+        return text.ToString();
+
+        static void PushChildren(JsonArray children, Stack<JsonNode?> pending)
+        {
+            for (var index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
+        }
+    }
+
     public static IReadOnlyList<string> DiscoverPaths(JsonNode context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);

@@ -151,7 +151,9 @@ public enum XmlMappingFunction
     UtcDateTime,
     FlowId,
     ExecutionId,
-    ExecutionStartUtc
+    ExecutionStartUtc,
+    // Mulse-native gate for a nonrepeating target record selected by exactly one matching source record.
+    AnyRecord
 }
 
 /// <summary>

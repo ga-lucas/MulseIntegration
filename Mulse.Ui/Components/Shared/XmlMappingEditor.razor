@@ -69,7 +69,7 @@
             @if (string.IsNullOrWhiteSpace(Value)) { <p>Discover fields here, then open Design and start a new XML map to connect them. Starting a map changes the draft; save the flow to persist it.</p> }
             @if (_fixtureHintNotice is not null) { <p role="status">@_fixtureHintNotice</p> }
         }
-        <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
+        <XmlMappingSourceTools @key="(Owner ?? this)" CurrentMapping="Value" SampleXml="@_sample" Inputs="Inputs" Applied="SetRawAsync" FieldAdded="AddSchemaFieldAsync" SchemasApplied="SetSchemasAsync" SchemaInputsChanged="CancelChange" TreesChanged="trees => { _sourceTree = trees.Source; _targetTree = trees.Target; }" />
     </div>
     <div hidden="@(CurrentView != XmlMapView.Graphical)" aria-label="XML graphical mapping view">
     @if (string.IsNullOrWhiteSpace(Value))

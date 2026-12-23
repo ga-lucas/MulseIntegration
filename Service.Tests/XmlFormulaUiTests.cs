@@ -41,6 +41,7 @@ public sealed class XmlFormulaUiTests
     [InlineData("MathDivide('10', '4')")]
     [InlineData("StringConcat('', '')")]
     [InlineData("StringConcat(RecordPosition(/s:Order/s:Item), '.')")]
+    [InlineData("AnyRecord(/s:Order/s:Item, LogicalGt(/s:Order/s:Item/s:Qty, '0'))")]
     public void FormatAndParse_RoundTrip(string text)
         => Assert.Equal(text, XmlFormula.Format(Parse(text)));
 

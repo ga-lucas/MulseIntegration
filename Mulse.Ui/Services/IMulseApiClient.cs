@@ -178,6 +178,8 @@ public interface IMulseApiClient
 
     Task<NativeMapConversionViewModel> ImportNativeXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken);
 
+    Task<SharedXmlMappingConversionViewModel> ProposeSharedXmlMappingConversionAsync(XmlMappingSharedConversionRequestViewModel request, CancellationToken cancellationToken);
+
     Task<BizTalkSolutionAnalysisViewModel> AnalyzeBizTalkSolutionAsync(AnalyzeBizTalkSolutionRequestViewModel request, CancellationToken cancellationToken);
 
     Task<XmlRulePreviewResultViewModel> PreviewXmlRulesAsync(XmlRulePreviewRequestViewModel request, CancellationToken cancellationToken);

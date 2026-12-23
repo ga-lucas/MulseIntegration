@@ -21,15 +21,16 @@ public sealed record XmlFormulaContext(IReadOnlyDictionary<string, int> CustomFu
 }
 
 /// <summary>
-/// Text form of a mapping formula: <c>StringConcat(/s:Order/s:Id, '-', StringUpperCase(/s:Order/s:Name))</c>.
-/// Sources are absolute named paths, constants are single-quoted (a doubled quote is a quote) or bare numbers.
-/// The function list and limits mirror the engine; a test keeps them in step.
+/// Text form of a mapping formula: <c>StringConcat(/Order/Id, '-', StringUpperCase(/Order/Name))</c>.
+/// Sources are absolute JSON-pointer or structured XML paths; constants are single-quoted (a doubled quote is a quote) or bare numbers.
+/// The function list and limits mirror the shared formula runtime; a test keeps them in step.
 /// </summary>
 public static class XmlFormula
 {
     public const int MaxDepth = 16;
     public const int MaxNodes = 128;
     public const int MaxConstantLength = 4096;
+    public const int MaxFormulaCharacters = 16384;
 
     public static readonly IReadOnlyDictionary<string, (int Min, int Max)> Functions = new Dictionary<string, (int Min, int Max)>(StringComparer.Ordinal)
     {
@@ -44,7 +45,8 @@ public static class XmlFormula
         ["MathAbs"] = (1, 1), ["MathAdd"] = (2, 16), ["MathSubtract"] = (2, 16), ["MathMultiply"] = (2, 16),
         ["LogicalGte"] = (2, 2), ["LogicalLt"] = (2, 2), ["LogicalLte"] = (2, 2), ["StringTrimLeft"] = (1, 1), ["StringTrimRight"] = (1, 1),
         ["RecordPosition"] = (1, 1), ["RecordCount"] = (1, 1), ["CumulativeSum"] = (1, 3), ["CumulativeAverage"] = (1, 3),
-        ["CumulativeMin"] = (1, 3), ["CumulativeMax"] = (1, 3), ["CumulativeConcat"] = (1, 3), ["IndexValue"] = (3, 17)
+        ["CumulativeMin"] = (1, 3), ["CumulativeMax"] = (1, 3), ["CumulativeConcat"] = (1, 3), ["IndexValue"] = (3, 17),
+        ["AnyRecord"] = (2, 2)
     };
 
     /// <summary>One-line semantics per function (mirrors the engine catalog; a test keeps them equal). Given to whoever writes a custom function body.</summary>
@@ -98,7 +100,8 @@ public static class XmlFormula
         ["CumulativeMin"] = "CumulativeMin(source) or CumulativeMin(record, [condition,] value): smallest of the values over every node the source path selects (BizTalk Cumulative Minimum functoid; empty when none). With a record, the value formula is evaluated once per record node, only where the optional condition is true. Non-numeric values give an empty result. Inside a repeating record only that record's nodes are folded; the record must not be the repeat the target sits in.",
         ["CumulativeMax"] = "CumulativeMax(source) or CumulativeMax(record, [condition,] value): largest of the values over every node the source path selects (BizTalk Cumulative Maximum functoid; empty when none). With a record, the value formula is evaluated once per record node, only where the optional condition is true. Non-numeric values give an empty result. Inside a repeating record only that record's nodes are folded; the record must not be the repeat the target sits in.",
         ["CumulativeConcat"] = "CumulativeConcat(source) or CumulativeConcat(record, [condition,] value): the values over every node the source path selects, joined in document order without a separator (BizTalk Cumulative Concatenate functoid; empty when none). With a record, the value formula is evaluated once per record node, only where the optional condition is true. Inside a repeating record only that record's nodes are folded; the record must not be the repeat the target sits in.",
-        ["IndexValue"] = "IndexValue(value, level1, index1, [level2, index2, ...]): the value at a source path, taking the index-th occurrence (1-based) of each listed level (BizTalk Index functoid). Each level is the source path of a repeating record that is an ancestor of the value (or the value itself), listed outermost first; the index is any formula. Empty when no such node exists or an index is not a whole number. Levels must lie below the repeat the target sits in."
+        ["IndexValue"] = "IndexValue(value, level1, index1, [level2, index2, ...]): the value at a source path, taking the index-th occurrence (1-based) of each listed level (BizTalk Index functoid). Each level is the source path of a repeating record that is an ancestor of the value (or the value itself), listed outermost first; the index is any formula. Empty when no such node exists or an index is not a whole number. Levels must lie below the repeat the target sits in.",
+        ["AnyRecord"] = "AnyRecord(records, condition): true when exactly one selected record matches the condition; false when none match and fails when more than one matches. The condition is evaluated once per selected record."
     };
 
     public const int MaxCustomFunctions = 64;
@@ -151,7 +154,17 @@ public static class XmlFormula
         {
             case "Source":
                 if (context.Parameters is not null) return "A custom function body can only use its parameters, not source paths.";
-                return string.IsNullOrWhiteSpace(expression.SourcePath) || expression.SourcePath[0] != '/' ? "A formula source must be an absolute path starting with '/'." : null;
+                if (string.IsNullOrWhiteSpace(expression.SourcePath)) return "A formula source must be an absolute path.";
+                if (expression.SourcePath.Length > 4096) return "A formula source path cannot exceed 4096 characters.";
+                if (Mulse.Modules.Mapping.StructuredXml.IsStructuredPath(expression.SourcePath))
+                {
+                    try { Mulse.Modules.Mapping.StructuredXml.ValidateStructuredPath(expression.SourcePath); }
+                    catch (ArgumentException exception) { return exception.Message; }
+                    return null;
+                }
+                if (expression.SourcePath[0] != '/') return "A formula source must be an absolute path starting with '/' or 'xml:/'.";
+                return expression.SourcePath.Split('/').Any(segment => segment.Contains('~') && System.Text.RegularExpressions.Regex.IsMatch(segment, "~(?![01])"))
+                    ? "A JSON Pointer formula source contains an invalid '~' escape." : null;
             case "Constant":
                 return expression.Constant is null || expression.Constant.Length > MaxConstantLength ? $"A formula constant must be text of at most {MaxConstantLength} characters." : null;
             case "Parameter":
@@ -179,6 +192,8 @@ public static class XmlFormula
     {
         expression = null;
         context ??= XmlFormulaContext.Empty;
+        if ((text?.Length ?? 0) > MaxFormulaCharacters)
+        { error = $"A formula cannot exceed {MaxFormulaCharacters} characters."; return false; }
         var parser = new Parser(text ?? string.Empty, context);
         try
         {
@@ -223,7 +238,7 @@ public static class XmlFormula
             try
             {
                 var current = text[_position];
-                if (current == '/') return ParseSource();
+                if (current == '/' || text.AsSpan(_position).StartsWith("xml:/", StringComparison.Ordinal)) return ParseSource();
                 if (current == '\'') return ParseConstant();
                 if (char.IsAsciiDigit(current) || current == '-') return ParseNumber();
                 if (current == '$') return ParseParameter();
@@ -239,9 +254,17 @@ public static class XmlFormula
         private XmlValueExpressionViewModel ParseSource()
         {
             var start = _position;
-            while (_position < text.Length && (char.IsAsciiLetterOrDigit(text[_position]) || text[_position] is '/' or '@' or ':' or '_' or '-' or '.')) _position++;
+            var structuredXml = text.AsSpan(_position).StartsWith("xml:/", StringComparison.Ordinal);
+            while (_position < text.Length)
+            {
+                if (structuredXml && text.AsSpan(_position).StartsWith("text()", StringComparison.Ordinal)) { _position += "text()".Length; continue; }
+                var current = text[_position];
+                if (char.IsWhiteSpace(current) || current is ',' or ')' or '(') break;
+                _position++;
+            }
             var path = text[start.._position];
-            if (path.EndsWith('/') || path.Contains("//", StringComparison.Ordinal)) { _position = start; throw Error("A source path needs a name after every '/'"); }
+            if (path.Length == 0 || (path != "xml:/" && (path.EndsWith('/') || path.Contains("//", StringComparison.Ordinal))))
+            { _position = start; throw Error("A source path needs a name after every '/'"); }
             return new() { Kind = "Source", SourcePath = path };
         }
 

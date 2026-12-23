@@ -190,6 +190,16 @@ public sealed class StructuredDataTests
                     new() { SourcePath = "xml:/Input/Code/text()" },
                     new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("B-") }
                 ]
+            },
+            new ParsedDataFieldMap
+            {
+                Kind = "Transform", TargetPath = "/sum", TransformModule = Mulse.Modules.BuiltIn.Transform.ScalarStringMathTransformModule.ModuleId,
+                TransformSettings = new() { ["operation"] = "math-add" },
+                TransformInputs =
+                [
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("0.1") },
+                    new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize("0.2") }
+                ]
             });
         var shape = JsonSerializer.Serialize(new StructuredXmlShape
         {
@@ -201,7 +211,8 @@ public sealed class StructuredDataTests
                     new() { Name = "Date", Path = "", Text = new() { Path = "/date" } },
                     new() { Name = "Valid", Path = "", Text = new() { Path = "/valid" } },
                     new() { Name = "Code", Path = "", Text = new() { Path = "/code" } },
-                    new() { Name = "HasMarker", Path = "", Text = new() { Path = "/hasMarker" } }
+                    new() { Name = "HasMarker", Path = "", Text = new() { Path = "/hasMarker" } },
+                    new() { Name = "Sum", Path = "", Text = new() { Path = "/sum" } }
                 ]
             }
         }, ParsedDataMapping.JsonOptions);
@@ -215,7 +226,7 @@ public sealed class StructuredDataTests
                 Settings = new() { ["mappingJson"] = mapping, ["shapeJson"] = shape }
             }, token);
 
-        Assert.Equal("<Output><Date>2024-12-31</Date><Valid>true</Valid><Code>A:B:a</Code><HasMarker>true</HasMarker></Output>", Assert.Single(result.Payloads).GetText());
+        Assert.Equal("<Output><Date>2024-12-31</Date><Valid>true</Valid><Code>A:B:a</Code><HasMarker>true</HasMarker><Sum>0.3</Sum></Output>", Assert.Single(result.Payloads).GetText());
     }
 
     [Fact]
