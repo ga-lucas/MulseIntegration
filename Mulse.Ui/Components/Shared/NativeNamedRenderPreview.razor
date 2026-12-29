@@ -5,7 +5,7 @@
 
 <details>
     <summary>Preview this native named-message renderer with synthetic inputs</summary>
-    <p class="field-hint">Enter exactly one synthetic payload for each distinct named message in first-use order. Repeated renderer arguments reuse the same native message payload. This runs only the configured static renderer, not preceding control flow, deliveries, or persistent state. Config/secret references, dynamic dispatch and unsupported renderer bindings are rejected. Real renderer code runs in-process; this is not sandboxed and has no hard timeout.</p>
+    <p class="field-hint">Enter exactly one synthetic payload for each distinct named message in first-use order. Repeated renderer arguments reuse the same native message payload. This runs only the configured static renderer, not preceding control flow, deliveries, or persistent state. Structured XML maps are supported only without transform modules. Config/secret references, dynamic dispatch and unsupported renderer bindings are rejected. Real renderer code runs in-process; this is not sandboxed and has no hard timeout.</p>
     @for (var index = 0; index < _inputs.Count; index++)
     {
         var input = _inputs[index];

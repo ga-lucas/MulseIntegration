@@ -78,6 +78,40 @@ public sealed class MappingWorkspaceSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task NestedPropagation_PreservesOnlyTheOriginatingBranch(bool sameBranch)
+    {
+        var session = new MappingWorkspaceSession(); session.BeginDraft("flow");
+        var parent = session.GetOwner(session.Root, new object(), "parent", "parent");
+        var branchReference = new object();
+        var branch = session.GetOwner(parent, branchReference, "branch", "branch");
+        var childReference = new object();
+        var child = session.GetOwner(branch, childReference, "child", "child");
+        var sibling = session.GetOwner(branch, new object(), "sibling", "sibling");
+        var otherReference = new object();
+        var other = session.GetOwner(parent, otherReference, "other", "other");
+        foreach (var owner in new[] { branch, child, sibling, other })
+            session.SetCapabilities(owner.Identity, [new("Edit", MappingCapabilityStatus.Editable, "")]);
+        var childTicket = session.BeginOperation(child.Identity, "Edit", "child");
+        var siblingTicket = session.BeginOperation(sibling.Identity, "Edit", "sibling");
+        await session.PropagateMutationAsync(childTicket, async () =>
+        {
+            session.RecordChildMutation(branch.Identity, childReference, "updated branch");
+            var nested = sameBranch
+                ? session.BeginOperation(branch.Identity, "Edit", "updated branch")
+                : session.BeginOperation(other.Identity, "Edit", "other");
+            await session.PropagateMutationAsync(nested, () =>
+            {
+                session.RecordChildMutation(parent.Identity, sameBranch ? branchReference : otherReference, "updated parent");
+                return Task.CompletedTask;
+            });
+        });
+        Assert.Equal(sameBranch, session.IsCurrent(childTicket, "child"));
+        Assert.False(session.IsCurrent(siblingTicket, "sibling"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task ChildPropagation_RejectsWrongBranchAndInterveningParentChanges(bool wrongBranch)
     {
         var session = new MappingWorkspaceSession(); session.BeginDraft("flow");

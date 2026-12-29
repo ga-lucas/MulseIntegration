@@ -22,7 +22,7 @@ public static class NativeNamedRenderPreview
     private const int MaxPayloadCharacters = 1_000_000;
     private const int MaxMetadataCharacters = 65_536;
     private static readonly HashSet<string> InlineModules = new(StringComparer.Ordinal)
-        { "xml-mapping-render", "xslt-render" };
+        { StructuredXmlMapRenderModule.ModuleId, "xslt-render" };
 
     public static async Task<NativeNamedRenderPreviewResponse> EvaluateAsync(
         NativeNamedRenderPreviewRequest request, IRenderModuleInvoker renderers, CancellationToken cancellationToken)
@@ -121,15 +121,15 @@ public static class NativeNamedRenderPreview
             for (var index = 0; index < stages.Count; index++)
             {
                 var stage = stages[index];
-                if (stage.Module != "xml-mapping-render" && stage.Module != "xslt-render"
+                if (stage.Module != StructuredXmlMapRenderModule.ModuleId && stage.Module != "xslt-render"
                     && !(index == 0 && stage.Module == "xml-parts-render"))
-                    throw new ArgumentException("Named-message pipeline preview permits only inline XML parts, XML mapping and XSLT stages; plugin, dispatch and nested stages are rejected.");
+                    throw new ArgumentException("Named-message pipeline preview permits only inline XML parts, structured XML mapping and XSLT stages; plugin, dispatch and nested stages are rejected.");
                 ValidateInlineSettings(stage.Module, stage.Settings);
             }
             return;
         }
         if (!InlineModules.Contains(module))
-            throw new ArgumentException("Named-message preview permits only the built-in XML mapping renderer, inline XSLT renderer or a bounded inline renderer pipeline. No renderer binding is inferred.");
+            throw new ArgumentException("Named-message preview permits only inline structured XML mapping, XSLT or a bounded inline renderer pipeline. No renderer binding is inferred.");
         ValidateInlineSettings(module, settings);
     }
 
@@ -137,11 +137,16 @@ public static class NativeNamedRenderPreview
     {
         if (settings.Values.Any(value => ConfigValueResolver.TokenPattern().IsMatch(value)))
             throw new ArgumentException("Named-message preview never resolves config or secret references; use inline settings.");
-        MappingRuntimePreview.ValidateInlineJsonReferences(settings);
-        if (module == "xml-mapping-render")
+        MappingRuntimePreview.ValidateInlineJsonReferences(settings, module == StructuredXmlMapRenderModule.ModuleId
+            ? ["shapeJson", "sourceSchemasJson", "targetSchemasJson", "sourceSchemaNamesJson", "targetSchemaNamesJson"] : null);
+        if (module == StructuredXmlMapRenderModule.ModuleId)
         {
-            if (settings.Count != 1 || !settings.TryGetValue("mappingJson", out var mappingJson) || string.IsNullOrWhiteSpace(mappingJson))
-                throw new ArgumentException("The XML mapping renderer requires its explicit inline mappingJson setting only.");
+            if (settings.Keys.Any(key => key is not ("mappingJson" or "shapeJson" or "sourceSchemasJson" or "targetSchemasJson" or "sourceSchemaNamesJson" or "targetSchemaNamesJson" or "validateSource" or "validateTarget" or "sourceRoot"))
+                || !settings.TryGetValue("mappingJson", out var mappingJson) || string.IsNullOrWhiteSpace(mappingJson)
+                || !settings.TryGetValue("shapeJson", out var shapeJson) || string.IsNullOrWhiteSpace(shapeJson))
+                throw new ArgumentException("Structured XML mapping requires inline mappingJson and shapeJson and supported contract settings only.");
+            if (ParsedDataMapping.TransformModules(ParsedDataMapping.ReadMap(mappingJson)).Any())
+                throw new ArgumentException("Named-message preview does not run structured mapping transform modules; use a transform-free map.");
             return;
         }
         if (module == "xslt-render")

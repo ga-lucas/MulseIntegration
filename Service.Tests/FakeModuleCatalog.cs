@@ -12,6 +12,8 @@ internal sealed class FakeModuleCatalog(IReadOnlyList<ModuleCatalogEntry> entrie
 
     public IDisposable PinFlowModules(PipelineDefinition flow) => new ModuleUsageLease(static () => { });
 
+    public IDisposable PinFlowModules(PipelineDefinition flow, IReadOnlyDictionary<string, string> configValues) => new ModuleUsageLease(static () => { });
+
     public ValueTask<ModuleLease<IFetchModule>> LeaseFetchAsync(string moduleId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 

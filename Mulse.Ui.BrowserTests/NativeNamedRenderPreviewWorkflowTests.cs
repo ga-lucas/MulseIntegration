@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
-using Mulse.CompatibilityPack.Mapping;
 using Mulse.Modules.Abstractions;
+using Mulse.Modules.Mapping;
 using Mulse.Modules.Pipeline;
 using Mulse.Ui.Models;
 using Service.Flows;
@@ -31,20 +31,19 @@ public sealed class NativeNamedRenderPreviewWorkflowTests
         try
         {
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", TestContext.Current.CancellationToken, database, keyVariable);
-            var mapping = new XmlMappingDefinition
+            var mapping = new ParsedDataMap
             {
-                TargetRoot = "Result",
-                Namespaces = new() { ["p"] = "urn:parts" },
                 Fields =
                 [
-                    new() { SourcePath = "/p:Root/source/first/Id", TargetPath = "Id" },
-                    new() { SourcePath = "/p:Root/index/second/Count", TargetPath = "Count" }
+                    new() { SourcePath = "xml:/{urn:parts}Root/source/first/Id/text()", TargetPath = "/id" },
+                    new() { SourcePath = "xml:/{urn:parts}Root/index/second/Count/text()", TargetPath = "/count" }
                 ]
             };
+            const string shape = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Id\",\"text\":{\"path\":\"/id\"}},{\"name\":\"Count\",\"text\":{\"path\":\"/count\"}}]}}";
             var stages = JsonSerializer.Serialize(new object[]
             {
                 new { module = "xml-parts-render", settings = new Dictionary<string, string> { ["rootName"] = "Root", ["rootNamespace"] = "urn:parts", ["partNames"] = "source,index", ["outputName"] = "parts.xml" } },
-                new { module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(mapping, JsonSerializerOptions.Web) } }
+                new { module = "structured-xml-map-render", settings = new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(mapping, ParsedDataMapping.JsonOptions), ["shapeJson"] = shape } }
             });
             var native = new NativeFlowEditorModel
             {

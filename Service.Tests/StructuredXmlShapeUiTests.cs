@@ -11,6 +11,135 @@ namespace Service.Tests;
 public sealed class StructuredXmlShapeUiTests
 {
     [Fact]
+    public void MapOutputHintsAreTransientScopedAndInvalidatedWhenTheMapChanges()
+    {
+        var map = new ParsedDataMap { Fields =
+        [
+            new() { Kind = "Array", TargetPath = "/rows", Fields =
+            [new() { Kind = "Array", TargetPath = "/a~1b", Fields = [new() { TargetPath = "/value~0name" }] }] },
+            new() { Kind = "Constant", TargetPath = "/literal", ConstantJson = "{\"sensitive\":\"not-a-hint\"}" }
+        ] };
+        var json = System.Text.Json.JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions);
+        using var editor = new StructuredXmlShapeEditor();
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.Owner), new Dictionary<string, string>());
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.Value), "{\"root\":{\"name\":\"Out\"}}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), json);
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.SharedInputs), new PendingMappingInputs());
+        Invoke(editor, "OnParametersSet");
+        Set(editor, "_sample", "{\"saved\":\"example\"}");
+        Invoke(editor, "DiscoverMappingOutputs");
+        Assert.Null(Get(editor, "_error"));
+        Assert.Equal("{\"saved\":\"example\"}", Get(editor, "_sample"));
+        var hints = Assert.IsType<JsonObject>(Get(editor, "_sampleNode"));
+        Assert.Equal("", hints["rows"]![0]!["a/b"]![0]!["value~name"]!.GetValue<string>());
+        Assert.Equal("", hints["literal"]!["sensitive"]!.GetValue<string>());
+        Assert.DoesNotContain("not-a-hint", hints.ToJsonString(), StringComparison.Ordinal);
+        Assert.Empty(editor.SharedInputs!.Entries);
+        Assert.False(Assert.IsType<bool>(Get(editor, "_dirty")));
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), "{}");
+        Invoke(editor, "OnParametersSet");
+        Assert.Null(Get(editor, "_sampleNode"));
+        Assert.False(Assert.IsType<bool>(Get(editor, "_hintsAvailable")));
+        Assert.Equal("{\"saved\":\"example\"}", Get(editor, "_sample"));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("{\"version\":1,\"version\":1}")]
+    [InlineData("{\"version\":2}")]
+    public void InvalidMapOutputHintsReportErrorsWithoutReplacingExistingSampleHints(string map)
+    {
+        using var editor = Editor("{\"root\":{\"name\":\"Out\"}}", "{\"existing\":1}");
+        var original = Get(editor, "_sampleNode");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), map);
+        Invoke(editor, "DiscoverMappingOutputs");
+        Assert.Contains("Cannot discover current map outputs", Assert.IsType<string>(Get(editor, "_error")));
+        Assert.Same(original, Get(editor, "_sampleNode"));
+        Assert.Equal("{\"existing\":1}", Get(editor, "_sample"));
+        Assert.Empty(editor.SharedInputs!.Entries);
+    }
+
+    [Theory]
+    [InlineData(255, true)]
+    [InlineData(256, false)]
+    public void MapOutputHintsEnforceNodeLimitWithoutReplacingSample(int properties, bool accepted)
+    {
+        var constant = new JsonObject();
+        for (var index = 0; index < properties; index++) constant[$"field{index}"] = "secret";
+        var map = new ParsedDataMap { Fields = [new() { Kind = "Constant", TargetPath = "/output", ConstantJson = constant.ToJsonString() }] };
+        using var editor = Editor("{\"root\":{\"name\":\"Out\"}}", "{\"existing\":1}");
+        var original = Get(editor, "_sampleNode");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), System.Text.Json.JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions));
+        Invoke(editor, "DiscoverMappingOutputs");
+        Assert.Equal("{\"existing\":1}", Get(editor, "_sample"));
+        Assert.Empty(editor.SharedInputs!.Entries);
+        if (accepted)
+        {
+            Assert.Null(Get(editor, "_error"));
+            var hints = Assert.IsType<JsonObject>(Get(editor, "_sampleNode"));
+            Assert.Equal(properties, hints["output"]!.AsObject().Count);
+            Assert.DoesNotContain("secret", hints.ToJsonString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Same(original, Get(editor, "_sampleNode"));
+            Assert.Contains("exceed 256 nodes", Assert.IsType<string>(Get(editor, "_error")));
+        }
+    }
+
+    [Fact]
+    public void TargetSchemaSuggestionsRequireExplicitCreationAndRejectStaleSelections()
+    {
+        var fields = new XmlSchemaFieldViewModel[]
+        {
+            new("/n1:Out", "/Out", false, true, false, false, null),
+            new("/n1:Out/n1:Line", "/Out/Line", false, true, true, false, null, SelfRepeating: true),
+            new("/n1:Out/n1:Line/n1:Id", "/Out/Line/Id", true, true, true, false, null)
+        };
+        var schema = new XmlSchemaTreeViewModel(new Dictionary<string, string> { ["n1"] = "urn:target" }, [new("Out", "/n1:Out", fields)]);
+        using var editor = Editor("", "{}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.TargetSchema), schema);
+        var root = Assert.Single(StructuredXmlSchemaHints.TargetCandidates(schema, []));
+        Invoke(editor, "UseSuggestedRoot", schema, (int)Get(editor, "_revision")!, root);
+        Assert.Null(Get(editor, "_draft"));
+        Assert.Equal("{urn:target}Out", Get(editor, "_rootName"));
+        Invoke(editor, "Start");
+        var parent = Draft(editor).Root!;
+        var line = Assert.Single(StructuredXmlSchemaHints.TargetCandidates(schema, [parent.Name]));
+        Invoke(editor, "UseSuggestedOutput", schema, parent, (int)Get(editor, "_revision")!, line);
+        Assert.Empty(parent.Children);
+        Assert.Equal("Repeat", Get(editor, "_newKind"));
+        Invoke(editor, "Add", parent);
+        Assert.True(Assert.Single(parent.Children).Repeat);
+        Invoke(editor, "SelectElement", new ChangeEventArgs { Value = "0/0" });
+        var child = Assert.Single(parent.Children);
+        var id = Assert.Single(StructuredXmlSchemaHints.TargetCandidates(schema, [parent.Name, child.Name]));
+        var revision = (int)Get(editor, "_revision")!;
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.TargetSchema), new XmlSchemaTreeViewModel(schema.Namespaces, schema.Roots));
+        Invoke(editor, "UseSuggestedOutput", schema, child, revision, id);
+        Assert.Equal("", Get(editor, "_newName"));
+        Assert.Empty(child.Children);
+        Assert.Contains("suggestion changed", Assert.IsType<string>(Get(editor, "_error")));
+    }
+
+    [Fact]
+    public void ImportedEmitEmptyShapeIsEditableAndPreservesMissingAndNullSemantics()
+    {
+        const string shape = """{"root":{"name":"r","children":[{"name":"group","path":"/group","emitEmpty":true,"missing":"Omit","null":"Omit","children":[{"name":"label","text":{"path":"/label","missing":"Empty"}}]}]}}""";
+        using var editor = Editor(shape, "{}");
+        var group = Draft(editor).Root!.Children[0];
+        Assert.True(group.EmitEmpty);
+        Assert.Equal("", Assert.Single(Assert.Single(XElement.Parse(Render(editor, "{}")).Elements("group")).Elements("label")).Value);
+        Assert.Empty(XElement.Parse(Render(editor, "{\"group\":null}")).Elements());
+        group.EmitEmpty = false;
+        Invoke(editor, "MarkDirty");
+        Assert.Empty(XElement.Parse(Render(editor, "{}")).Elements());
+        Invoke(editor, "UndoDraft");
+        Assert.True(Draft(editor).Root!.Children[0].EmitEmpty);
+        Assert.Equal("", Assert.Single(Assert.Single(XElement.Parse(Render(editor, "{}")).Elements("group")).Elements("label")).Value);
+    }
+
+    [Fact]
     public void StructuredXmlSampleUsesSharedTreePathsForGraphicalMapping()
     {
         const string xml = "<Input id='42'><Name>Ada</Name></Input>";

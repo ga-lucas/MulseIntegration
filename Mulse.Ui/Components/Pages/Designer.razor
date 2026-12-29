@@ -1439,9 +1439,8 @@
                     <button class="secondary-button" @onclick="AddParsedDataMapping" title="Adds a tree map after parsing. It accepts JSON/XML/text and produces JSON for a downstream renderer.">Add tree map (parsed data)</button>
                     <button class="run-button" @onclick="AddStructuredXmlMappingRender" title="Create new XML-to-XML maps with structured XML selectors, the shared mapping engine, optional XSD contracts and a graphical output shape.">Add XML map</button>
                     <details>
-                        <summary>Advanced formats and compatibility</summary>
-                        <p class="field-hint">Use XSLT when its source language or semantics are required. The legacy mapper remains available for compatibility until parity and per-map migration evidence are complete; existing maps are never converted automatically.</p>
-                        <button class="secondary-button" @onclick="AddXmlMappingRender" title="Compatibility editor for existing XML maps; new maps should use the shared XML map.">Add legacy XML map (compatibility)</button>
+                        <summary>Advanced formats</summary>
+                        <p class="field-hint">Use XSLT when its source language or semantics are required. The XML map button creates a shared structured XML renderer. Compatibility maps remain editable, and the compatibility renderer remains selectable in module settings.</p>
                         <button class="secondary-button" @onclick="AddXsltMappingRender">Add XSLT map</button>
                     </details>
                 </div>

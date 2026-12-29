@@ -178,6 +178,9 @@ public interface IMulseApiClient
 
     Task<NativeMapConversionViewModel> ImportNativeXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken);
 
+    Task<BizTalkSharedMapConversionViewModel> ImportSharedXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This API client does not support shared BizTalk map import.");
+
     Task<SharedXmlMappingConversionViewModel> ProposeSharedXmlMappingConversionAsync(XmlMappingSharedConversionRequestViewModel request, CancellationToken cancellationToken);
 
     Task<BizTalkSolutionAnalysisViewModel> AnalyzeBizTalkSolutionAsync(AnalyzeBizTalkSolutionRequestViewModel request, CancellationToken cancellationToken);

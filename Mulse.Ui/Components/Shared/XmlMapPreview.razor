@@ -65,7 +65,7 @@
     else
     {
         <label class="field-label">Sample XML (not saved)
-            <textarea class="sample-textarea" aria-label="XML map synthetic input" value="@_sample" @oninput="SetSampleInput"></textarea>
+            <textarea class="sample-textarea" aria-label="XML map synthetic input" value="@_sample" @oninput="SetSampleInputAsync"></textarea>
         </label>
         <label class="field-label">Load sample XML file (up to 1,000,000 characters, not saved)
             <InputFile aria-label="Load XML map synthetic input file" accept=".xml,.txt" OnChange="e => ReadTextFileAsync(e, false)" disabled="@_busy" />
@@ -169,6 +169,7 @@
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public object? Owner { get; set; }
     [Parameter] public bool Expanded { get; set; }
+    [Parameter] public EventCallback SampleChanged { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
     private MappingOwnerScope? _workspaceScope;
@@ -373,6 +374,11 @@
     public Task SetProtocolSampleAsync(ChangeEventArgs args) { SetSampleInput(args); return InvokeAsync(StateHasChanged); }
     public Task SetProtocolExpectedAsync(ChangeEventArgs args) { SetExpectedInput(args); return InvokeAsync(StateHasChanged); }
     private void SetInput(ref string field, ChangeEventArgs args) { field = args.Value?.ToString() ?? ""; Invalidate(); }
+    private async Task SetSampleInputAsync(ChangeEventArgs args)
+    {
+        SetSampleInput(args);
+        await SampleChanged.InvokeAsync();
+    }
     private void SetSampleInput(ChangeEventArgs args)
     {
         var value = args.Value?.ToString() ?? "";
@@ -425,6 +431,7 @@
         var ticket = MappingWorkspace is not null && _workspaceScope is not null
             ? MappingWorkspace.BeginOperation(_workspaceScope.Identity, "LoadFixture", snapshot) : null;
         _busy = true;
+        var notifySample = false;
         try
         {
             await using var stream = args.File.OpenReadStream(2_000_000);
@@ -435,7 +442,7 @@
             if (IsCurrent(revision, owner, module, ticket, snapshot))
             {
                 if (expected) { _expected = text; _expectedFileName = args.File.Name; }
-                else { _sample = text; _sampleFileName = args.File.Name; }
+                else { _sample = text; _sampleFileName = args.File.Name; notifySample = true; }
                 _preview = null;
                 _runtimePreview = null;
                 PersistWorkspaceDraft();
@@ -444,6 +451,7 @@
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) { if (IsCurrent(revision, owner, module, ticket, snapshot)) { _error = $"Unable to load synthetic XML file: {exception.Message}"; PersistWorkspaceDraft(recordMutation: false); } }
         finally { if (revision == _revision && ReferenceEquals(owner, CurrentOwner) && module == Module) _busy = false; }
+        if (notifySample) await SampleChanged.InvokeAsync();
     }
     private bool IsCurrent(int revision, object owner, string module, MappingOperationTicket? ticket = null, string? snapshot = null)
         => revision == _revision && ReferenceEquals(owner, CurrentOwner) && module == Module

@@ -23,7 +23,7 @@ public sealed class MappingRuntimePreviewConcurrencyTests
 
         var previewA = MappingRuntimePreview.EvaluateAsync(requestA, services, TestContext.Current.CancellationToken);
         var previewB = MappingRuntimePreview.EvaluateAsync(requestB, services, TestContext.Current.CancellationToken);
-        await invoker.BothEntered.WaitAsync(TestContext.Current.CancellationToken);
+        await invoker.BothEntered.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         requestA.Settings["batchMode"] = "PerSelection";
         requestA.Inputs[0].Metadata!["route"] = "B";
         invoker.Release("A");
@@ -101,7 +101,7 @@ public sealed class MappingRuntimePreviewConcurrencyTests
         var joinPreview = MappingRuntimePreview.EvaluateAsync(JoinRequest("A", 1), services, TestContext.Current.CancellationToken);
         try
         {
-            await Task.WhenAll(renderer.DeadlineObserved, transform.DeadlineObserved).WaitAsync(TestContext.Current.CancellationToken);
+            await Task.WhenAll(renderer.DeadlineObserved, transform.DeadlineObserved).WaitAsync(TimeSpan.FromSeconds(25), TestContext.Current.CancellationToken);
             Assert.False(renderPreview.IsCompleted);
             Assert.False(joinPreview.IsCompleted);
             renderer.Release();
@@ -165,7 +165,7 @@ public sealed class MappingRuntimePreviewConcurrencyTests
     {
         var choices = System.Text.Json.JsonSerializer.Serialize(new[]
         {
-            new { value = marker, module = "xml-mapping-render", settings = new Dictionary<string, string> { ["marker"] = marker } }
+            new { value = marker, module = "xslt-render", settings = new Dictionary<string, string> { ["marker"] = marker, ["xsltText"] = "synthetic" } }
         });
         return new(1, RenderDispatchDefinition.ModuleId, "Synthetic",
             new Dictionary<string, string> { ["metadataKey"] = "route", ["batchMode"] = "PerPayload", ["casesJson"] = choices },

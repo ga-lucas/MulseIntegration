@@ -21,7 +21,7 @@ public sealed class OdxNativeUiTests
                 [nameof(RenderDispatchEditor.Settings)] = settings, [nameof(RenderDispatchEditor.OdxMode)] = true
             }));
             var html = rendered.ToHtmlString();
-            Assert.Contains("ODX transform statements", html); Assert.Contains("Add renderer choice", html);
+            Assert.Contains("ODX static and dynamic transforms", html); Assert.Contains("Add renderer choice", html);
             Assert.DoesNotContain("Selection metadata key", html); Assert.DoesNotContain("Renderer input grouping", html);
             Assert.Equal("[]", settings["casesJson"]);
         });

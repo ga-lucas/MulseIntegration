@@ -44,7 +44,7 @@
             </details>
         </div>
         <div hidden="@(_view != XmlMapView.Test)" aria-label="Test mapping view">
-            <XmlMapPreview @ref="_testPreview" Module="@Module" Settings="Settings" Expanded="true" />
+            <XmlMapPreview @ref="_testPreview" Module="@Module" Settings="Settings" Expanded="true" SampleChanged="StateHasChanged" />
         </div>
     }
     else

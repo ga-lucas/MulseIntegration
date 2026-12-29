@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Mulse.CompatibilityPack;
 using Mulse.Modules;
 using Mulse.Modules.Abstractions;
@@ -16,6 +18,32 @@ public sealed class MappingRuntimeBackendParityTests
 {
     private static readonly JsonSerializerOptions WebOptions = new(JsonSerializerDefaults.Web);
     private static readonly FlowExecutionContext Context = new("mapping-parity", "synthetic", DateTimeOffset.UnixEpoch);
+
+    [Fact]
+    public async Task HostCatalog_RegistersSharedRendererButNotRetiredXmlRenderer()
+    {
+        var services = new ServiceCollection().AddLogging();
+        services.AddMulsePlatform(new ConfigurationBuilder().Build(), AppContext.BaseDirectory);
+        services.AddSingleton<IHostEnvironment>(new FakeHostEnvironment());
+        services.AddSingleton<IRuntimeConfigurationStore>(new FakeRuntimeConfigurationStore(new RuntimeMulseState()));
+        await using var provider = services.BuildServiceProvider();
+        var catalog = provider.GetRequiredService<IModuleCatalog>();
+        var modules = catalog.GetAll();
+        Assert.DoesNotContain(modules, entry => entry.Descriptor.Id == "xml-mapping-render");
+        Assert.Contains(modules, entry => entry.Descriptor.Id == StructuredXmlMapRenderModule.ModuleId);
+        Assert.Contains(modules, entry => entry.Descriptor.Id == "xslt-render");
+        Assert.Contains(modules, entry => entry.Descriptor.Id == "flat-file-render");
+
+        var settings = new Dictionary<string, string>
+        {
+            ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/Input/Value/text()", TargetPath = "/value" }),
+            ["shapeJson"] = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Value\",\"text\":{\"path\":\"/value\"}}]}}"
+        };
+        await using var lease = await catalog.LeaseRenderAsync(StructuredXmlMapRenderModule.ModuleId, TestContext.Current.CancellationToken);
+        var result = await lease.Module.RenderAsync(Context, new IntegrationBatch([Payload("input.xml", "<Input><Value>42</Value></Input>", "application/xml")]),
+            new ModuleStepDefinition { Module = StructuredXmlMapRenderModule.ModuleId, Settings = settings }, TestContext.Current.CancellationToken);
+        Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XElement.Parse("<Result><Value>42</Value></Result>"), System.Xml.Linq.XElement.Parse(Assert.Single(result.Payloads).GetText())));
+    }
 
     [Fact]
     public async Task ParsedDataPreview_EqualsAugmentRuntimeOutputAndRetainsPayloadEnvelope()
@@ -110,18 +138,13 @@ public sealed class MappingRuntimeBackendParityTests
     [Fact]
     public async Task XmlRuntimePreview_UsesSyntheticExecutionContext()
     {
-        var map = XmlMappingTests.Json(new XmlMappingDefinition
-        {
-            Version = 2, TargetRoot = "Result",
-            Fields =
-            [
-                new() { TargetPath = "Flow", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.FlowId } },
-                new() { TargetPath = "Execution", Expression = new() { Kind = XmlValueExpressionKind.Function, Function = XmlMappingFunction.ExecutionId } }
-            ]
-        });
-        var stages = new[] { new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = map }) };
+        var map = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap { Kind = "Formula", TargetPath = "/flow", Formula = new() { Kind = "Function", Function = "FlowId" } },
+            new ParsedDataFieldMap { Kind = "Formula", TargetPath = "/execution", Formula = new() { Kind = "Function", Function = "ExecutionId" } });
+        const string shape = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Flow\",\"text\":{\"path\":\"/flow\"}},{\"name\":\"Execution\",\"text\":{\"path\":\"/execution\"}}]}}";
+        var stages = new[] { new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = map, ["shapeJson"] = shape }) };
         var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
-            new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(stages, WebOptions) }, [PreviewPayload("input.xml", "<Input/>", "application/xml")]);
+            new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(stages, WebOptions) }, [PreviewPayload("input.xml", "<Input/>", "application/xml")], AllowTrustedPlugins: true);
         using var services = RenderServices();
         var preview = await MappingRuntimePreview.EvaluateAsync(request, services, TestContext.Current.CancellationToken);
         var output = System.Xml.Linq.XElement.Parse(Assert.Single(preview.Outputs).Content);
@@ -223,7 +246,11 @@ public sealed class MappingRuntimeBackendParityTests
     public async Task RuntimePipelinePreview_EqualsSelectedPipelineBackendIncludingMetadata()
     {
         const string aggregateNamespace = "http://schemas.microsoft.com/BizTalk/2003/aggschema";
-        const string mapping = "{\"version\":1,\"targetRoot\":\"Result\",\"namespaces\":{\"a\":\"http://schemas.microsoft.com/BizTalk/2003/aggschema\"},\"fields\":[{\"sourcePath\":\"/a:Root/InputMessagePart_0/a:Billing/a:Id\",\"targetPath\":\"BillingId\"},{\"sourcePath\":\"/a:Root/InputMessagePart_1/a:Index/a:Count\",\"targetPath\":\"IndexCount\"}]}";
+        var pathNamespace = aggregateNamespace.Replace("/", "~1", StringComparison.Ordinal);
+        var mapping = ParsedDataMappingTests.MapJson(
+            new ParsedDataFieldMap { SourcePath = $"xml:/{{{pathNamespace}}}Root/InputMessagePart_0/{{{pathNamespace}}}Billing/{{{pathNamespace}}}Id/text()", TargetPath = "/billingId" },
+            new ParsedDataFieldMap { SourcePath = $"xml:/{{{pathNamespace}}}Root/InputMessagePart_1/{{{pathNamespace}}}Index/{{{pathNamespace}}}Count/text()", TargetPath = "/indexCount" });
+        const string shape = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"BillingId\",\"text\":{\"path\":\"/billingId\"}},{\"name\":\"IndexCount\",\"text\":{\"path\":\"/indexCount\"}}]}}";
         var stages = new[]
         {
             new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
@@ -231,7 +258,7 @@ public sealed class MappingRuntimeBackendParityTests
                 ["rootName"] = "Root", ["rootNamespace"] = aggregateNamespace,
                 ["partNames"] = "InputMessagePart_0,InputMessagePart_1", ["outputName"] = "aggregate.xml"
             }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = mapping })
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = mapping, ["shapeJson"] = shape })
         };
         var settings = new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(stages, WebOptions) };
         var inputs = new[]
@@ -249,7 +276,7 @@ public sealed class MappingRuntimeBackendParityTests
         AssertBatchParity(runtime, preview.Outputs);
         var calls = preview.Diagnostics.Calls;
         Assert.NotNull(calls);
-        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, calls.Select(call => call.Module));
+        Assert.Equal(new[] { "xml-parts-render", StructuredXmlMapRenderModule.ModuleId }, calls.Select(call => call.Module));
         Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
         Assert.True(System.Xml.Linq.XNode.DeepEquals(System.Xml.Linq.XElement.Parse("<Result><BillingId>42</BillingId><IndexCount>2</IndexCount></Result>"), System.Xml.Linq.XElement.Parse(Assert.Single(preview.Outputs).Content)));
     }
@@ -257,7 +284,8 @@ public sealed class MappingRuntimeBackendParityTests
     [Fact]
     public async Task RuntimeDispatchPreview_EqualsSelectedDispatchBackendIncludingMetadataAndGrouping()
     {
-        const string map = "{\"version\":1,\"targetRoot\":\"Result\",\"fields\":[{\"sourcePath\":\"/Input/Value\",\"targetPath\":\"Value\"}]}";
+        var map = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/Input/Value/text()", TargetPath = "/value" });
+        const string shape = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Value\",\"text\":{\"path\":\"/value\"}}]}}";
         const string stylesheet = """
             <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
               <xsl:output method="xml" omit-xml-declaration="yes"/>
@@ -266,7 +294,7 @@ public sealed class MappingRuntimeBackendParityTests
             """;
         var cases = new[]
         {
-            new RenderDispatchCase { Value = "map", Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = map } },
+            new RenderDispatchCase { Value = "map", Module = StructuredXmlMapRenderModule.ModuleId, Settings = new() { ["mappingJson"] = map, ["shapeJson"] = shape } },
             new RenderDispatchCase { Value = "xslt", Module = "xslt-render", Settings = new() { ["xsltText"] = stylesheet, ["outputExtension"] = ".xml" } }
         };
         var settings = new Dictionary<string, string>
@@ -339,11 +367,13 @@ public sealed class MappingRuntimeBackendParityTests
 
     private static ServiceProvider RenderServices()
     {
+        var transforms = ParsedDataMappingTests.TransformInvoker();
         var catalog = new FakeExecutableModuleCatalog()
             .AddRender(new XmlMappingRenderModule())
+            .AddRender(new StructuredXmlMapRenderModule(transforms))
             .AddRender(new XsltRenderModule())
             .AddRender(new XmlPartsRenderModule());
-        return new ServiceCollection().AddSingleton<IModuleCatalog>(catalog)
+        return new ServiceCollection().AddSingleton<IModuleInvoker>(transforms).AddSingleton<IModuleCatalog>(catalog)
             .AddSingleton<IRenderModuleInvoker, Service.Modules.RenderModuleInvoker>().BuildServiceProvider();
     }
 

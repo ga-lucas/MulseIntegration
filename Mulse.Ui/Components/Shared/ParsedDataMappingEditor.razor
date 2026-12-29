@@ -9,7 +9,7 @@
 
 <CascadingValue Value="_workspaceScope">
 <CascadingValue Value="Inputs" IsFixed="true">
-@{ var discoveryOwner = Settings; var discoverySnapshot = _currentSnapshot; var discoveryScope = CurrentScopeOwner; var discoverySourceHints = _sourceHints; var discoveryTargetHints = TargetHints; }
+@{ var discoveryOwner = Settings; var discoverySnapshot = _currentSnapshot; var discoveryScope = CurrentScopeOwner; var discoverySourceHints = SourceHints; var discoveryTargetHints = TargetHints; }
 <section class="parsed-map" aria-label="Parsed-data mapping editor">
     <div class="action-row">
         <h3>Map parsed data</h3>
@@ -87,7 +87,7 @@
             <InputFile OnChange="ReadFileAsync" aria-label="Protocol mapping sample file" />
             <label>Sample input <textarea class="mapping-input" aria-label="Protocol parsed sample input" rows="6" value="@_sample" @oninput="SetSampleInput"></textarea></label>
             <button type="button" class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
-            <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
+            <button type="button" class="secondary-button" disabled="@(!SourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
             <label>Expected JSON output (optional) <textarea class="mapping-input" aria-label="Protocol expected output" rows="6" value="@_expected" @oninput="ExpectedChanged"></textarea></label>
             <button type="button" class="secondary-button" disabled="@string.IsNullOrWhiteSpace(_expected)" @onclick="InspectExpectedTargetAsync">Discover output fields from expected output</button>
             <p class="field-hint">Discovery uses a snapshot of the expected output for the root mapping. Discover again after changing it; these fields are hints, not validation.</p>
@@ -157,7 +157,7 @@
         <TreeMappingCanvas InputPaths="VisibleInputFields" OutputPaths="VisibleOutputFields" Fields="CurrentFields"
                            SelectedInput="@_selectedInput" SelectedOutput="@_selectedOutput" SelectedMapping="_selectedMapping" RevealOutput="@_revealNamedOutput" Disabled="@(_busy || _loadFailed)"
                            InputSelected="SelectCanvasInput" OutputSelected="SelectCanvasOutput" MappingSelected="SelectMapping"
-                           DragScope="@CurrentScopeOwner" DragRevision="@_revision" DragSourceIdentity="@_sourceHints" DragTargetIdentity="@TargetHints"
+                           DragScope="@CurrentScopeOwner" DragRevision="@_revision" DragSourceIdentity="@SourceHints" DragTargetIdentity="@TargetHints"
                            PathsDropped="DropCanvasPaths" DropRejected="RejectCanvasDrop"
                            Connect="ConnectCanvas" AddConstant="AddCanvasConstant" AddTemplate="AddCanvasTemplate" EditSelected="OpenCanvasDetails" RemoveSelected="RequestRemoveSelected" OpenChildren="OpenCanvasChildren" />
         @if (_selectedOutput is not null && _selectedMapping is null && TransformModules.Any(module => module.Id == "runtime-value-transform"))
@@ -381,6 +381,11 @@
                                     <label><input type="checkbox" @bind="field.EmitObjectOnNull" @bind:after="Persist" /> Create an object when input is null</label>
                                     <p class="field-hint">When enabled, child mappings still use the null input and their own missing-value policies. A missing input set to Omit remains omitted.</p>
                                 }
+                                else
+                                {
+                                    <label>Per-item formula condition (optional)<textarea class="mapping-input" aria-label="Array item formula condition" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" value="@field.ItemConditionText" @onchange="e => UpdateItemCondition(field, e.Value?.ToString())"></textarea></label>
+                                    <p class="field-hint">Evaluated for each item in the selected source scope; only the exact value true includes that item. Leave blank to include all items.</p>
+                                }
                                 <button class="secondary-button" @onclick="() => OpenChildren(field)">Edit child mappings (@field.Fields.Count)</button>
                             }
                         }
@@ -479,7 +484,7 @@
             <InputFile OnChange="ReadFileAsync" aria-label="Mapping sample file" />
             <textarea class="mapping-input" aria-label="Mapping sample data" rows="7" value="@_sample" @oninput="SetSampleInput" placeholder="Paste sample or parsed data"></textarea>
             <button class="secondary-button" @onclick="InspectAsync">Discover input fields</button>
-            <button type="button" class="secondary-button" disabled="@(!_sourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
+            <button type="button" class="secondary-button" disabled="@(!SourceHints.Except(_map.InputFields, StringComparer.Ordinal).Any())" @onclick="() => AddDiscoveredPaths(true, discoveryOwner, discoverySnapshot, discoveryScope, discoverySourceHints)">Add discovered source paths to root</button>
             <p class="field-hint">Adding paths updates the mapping draft; save the flow to persist them. Discovered paths remain hints, not validation rules.</p>
             @if (_samples.Count > 1)
             {
@@ -536,6 +541,7 @@
     [Parameter] public IReadOnlyList<ParsedDataUpstreamStepViewModel>? UpstreamSteps { get; set; }
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> AdditionalSourceHints { get; set; } = [];
     [Parameter] public string? FixedInputFormat { get; set; }
     [Parameter] public bool HideSourceSelector { get; set; }
     [Parameter] public EventCallback<string> MappingJsonChanged { get; set; }
@@ -683,6 +689,22 @@
         _allowTrustedPlugins = false;
         _targetHints.Clear();
     }
+    private IReadOnlyList<string> _visibleSourceHints = [];
+    private IReadOnlyList<string>? _visibleSampleIdentity, _visibleAdditionalIdentity;
+    private IReadOnlyList<string> SourceHints
+    {
+        get
+        {
+            if (AdditionalSourceHints.Count == 0) return _sourceHints;
+            if (!ReferenceEquals(_visibleSampleIdentity, _sourceHints) || !ReferenceEquals(_visibleAdditionalIdentity, AdditionalSourceHints))
+            {
+                _visibleSampleIdentity = _sourceHints;
+                _visibleAdditionalIdentity = AdditionalSourceHints;
+                _visibleSourceHints = _sourceHints.Concat(AdditionalSourceHints).Distinct(StringComparer.Ordinal).ToArray();
+            }
+            return _visibleSourceHints;
+        }
+    }
     private IReadOnlyList<string> _visibleTargetHints = [];
     private IReadOnlyList<string> TargetHints
     {
@@ -822,8 +844,14 @@
     {
         var mappingJson = _pendingMappingJsonNotification;
         _pendingMappingJsonNotification = null;
-        if (mappingJson is not null && MappingJsonChanged.HasDelegate)
-            await MappingJsonChanged.InvokeAsync(mappingJson);
+        if (mappingJson is null || !MappingJsonChanged.HasDelegate) return;
+        if (!CurrentOwner()) { _error = "The mapping owner or source changed before this edit could be published."; return; }
+        if (MappingWorkspace is not null && _workspaceScope is not null)
+        {
+            var ticket = MappingWorkspace.BeginOperation(_workspaceScope.Identity, "EditMapping", WorkspaceSnapshot);
+            await MappingWorkspace.PropagateMutationAsync(ticket, () => MappingJsonChanged.InvokeAsync(mappingJson));
+        }
+        else await MappingJsonChanged.InvokeAsync(mappingJson);
     }
 
     protected override void OnParametersSet()
@@ -900,6 +928,7 @@
             {
                 if (field.Formula is not null) field.FormulaText = FormatFormula(field.Formula);
                 if (field.FormulaCondition is not null) field.FormulaConditionText = FormatFormula(field.FormulaCondition);
+                if (field.ItemCondition is not null) field.ItemConditionText = FormatFormula(field.ItemCondition);
             }
             foreach (var function in _map.CustomFunctions)
             {
@@ -940,7 +969,7 @@
         {
             if (field is null || ++count > 256 || field.Kind is null || field.SourcePath is null || field.TargetPath is null || field.SourceScope is null
                  || field.ConstantJson is null || field.Missing is null || field.TransformModule is null || field.ConditionMatch is null || field.Otherwise is null || field.OtherwiseJson is null
-                 || field.FormulaText is null || field.FormulaConditionText is null || !ValidSettings(field.TransformSettings) || !ValidInputs(field.TransformInputs) || !ValidPaths(field.InputFields) || !ValidPaths(field.OutputFields)
+                 || field.FormulaText is null || field.FormulaConditionText is null || field.ItemConditionText is null || !ValidSettings(field.TransformSettings) || !ValidInputs(field.TransformInputs) || !ValidPaths(field.InputFields) || !ValidPaths(field.OutputFields)
                 || field.Conditions is null || field.Conditions.Count > 32 || field.Conditions.Any(condition => condition is null || condition.SourcePath is null || condition.SourceScope is null || condition.Operator is null || condition.ValueJson is null)
                 || field.TransformChain is null || field.TransformChain.Count > 16 || field.TransformChain.Any(step => step is null || step.Module is null || !ValidSettings(step.Settings) || !ValidInputs(step.Inputs))
                 || field.Fields is null || (field.Fields.Count > 0 && !ValidFields(field.Fields, depth + 1, ref count))) return false;
@@ -962,7 +991,7 @@
     private IReadOnlyList<string> ScopeInputFields() => ScopeInputPaths()["Current"];
     private IReadOnlyDictionary<string, IReadOnlyList<string>> ScopeInputPaths()
     {
-        IReadOnlyList<string> root = _map.InputFields.Concat(_sourceHints).Concat(_contractInputHintsByScope.GetValueOrDefault("") ?? []).Distinct(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<string> root = _map.InputFields.Concat(SourceHints).Concat(_contractInputHintsByScope.GetValueOrDefault("") ?? []).Distinct(StringComparer.Ordinal).ToArray();
         IReadOnlyList<string> current = root, parent = root;
         for (var index = 0; index < _scopes.Count; index++)
         {
@@ -1037,6 +1066,7 @@
         _restoring = true;
         try { OnParametersSet(); }
         finally { _restoring = false; }
+        if (MappingJsonChanged.HasDelegate) _pendingMappingJsonNotification = snapshot.Value ?? string.Empty;
         if (_loadFailed) return;
         foreach (var scope in scopes)
         {
@@ -1104,7 +1134,7 @@
     {
         if (_busy || _loadFailed || !ReferenceEquals(owner, Settings) || !ReferenceEquals(_loadedOwner, Settings)
             || snapshot != _currentSnapshot || Snapshot() != snapshot || !ReferenceEquals(scope, CurrentScopeOwner)
-            || !ReferenceEquals(hints, source ? _sourceHints : TargetHints))
+            || !ReferenceEquals(hints, source ? SourceHints : TargetHints))
         {
             _error = "The map, scope or discovery results changed; review the discovered paths before adding them.";
             return;
@@ -1371,6 +1401,12 @@
     }
     private void KindChanged(ParsedDataFieldViewModel field)
     {
+        if (field.Kind != "Array" && field.ItemCondition is not null)
+        {
+            field.Kind = "Array";
+            _error = "Clear the per-item formula condition before changing this repeating array to another mapping kind.";
+            return;
+        }
         if (field.Kind == "Transform" && field.TransformInputs.Count == 0)
             field.TransformInputs.Add(new() { SourcePath = field.SourcePath, SourceScope = field.SourceScope });
         if (field.Kind == "Formula")
@@ -1437,6 +1473,21 @@
         field.FormulaConditionText = conditionText;
         try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
         catch (ArgumentException exception) { field.FormulaCondition = previous; _error = $"Invalid formula condition: {exception.Message}"; return; }
+        _error = null; Persist();
+    }
+    private void UpdateItemCondition(ParsedDataFieldViewModel field, string? text)
+    {
+        if (_busy || _loadFailed || !CurrentOwner() || field.Kind != "Array" || !CurrentFields.Contains(field))
+        { _error = "The mapping owner or repeating array changed; reopen the mapping before editing its item condition."; return; }
+        var conditionText = text?.Trim() ?? string.Empty;
+        ParsedDataFormulaExpression? condition = null;
+        if (conditionText.Length > 0 && !TryParseFormula(conditionText, FormulaContext(), out condition, out var error))
+        { _error = $"Invalid item condition: {error}"; return; }
+        var previous = field.ItemCondition;
+        field.ItemCondition = condition;
+        try { ParsedDataMapping.ReadMap(JsonSerializer.Serialize(_map, Options)); }
+        catch (ArgumentException exception) { field.ItemCondition = previous; _error = $"Invalid item condition: {exception.Message}"; return; }
+        field.ItemConditionText = conditionText;
         _error = null; Persist();
     }
     private void AddFormulaFunction()

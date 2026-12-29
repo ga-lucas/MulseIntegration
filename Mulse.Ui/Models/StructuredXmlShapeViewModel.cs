@@ -11,6 +11,7 @@ public sealed class StructuredXmlElementViewModel
     public string Name { get; set; } = string.Empty;
     public string Path { get; set; } = string.Empty;
     public bool Repeat { get; set; }
+    public bool EmitEmpty { get; set; }
     public string Missing { get; set; } = "Error";
     public string Null { get; set; } = "Error";
     public List<StructuredXmlAttributeViewModel> Attributes { get; set; } = [];

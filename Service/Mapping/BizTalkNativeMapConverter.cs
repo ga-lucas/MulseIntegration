@@ -7,7 +7,11 @@ using Mulse.Modules.Mapping;
 
 namespace Service.Mapping;
 
-public sealed record NativeMapConversion(string MappingJson, string Xslt, IReadOnlyList<string> Warnings, IReadOnlyList<string> PendingFunctions);
+public sealed record NativeMapConversion(string MappingJson, string Xslt, IReadOnlyList<string> Warnings, IReadOnlyList<string> PendingFunctions)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<string> UnconvertedRecordTargets { get; init; } = [];
+}
 
 public static class BizTalkNativeMapConverter
 {
@@ -57,6 +61,11 @@ public static class BizTalkNativeMapConverter
     /// <param name="embedSchemas">Persist the XSD documents in the mapping (default). Disable for compact derived choices; the persisted map never validates against them either way, and keeps its source-root assertion.</param>
     public static NativeMapConversion Convert(string mapXml, IReadOnlyList<string> sourceSchemas, IReadOnlyList<string> targetSchemas,
         CancellationToken cancellationToken = default, bool embedSchemas = true)
+        => ConvertWithSourceDocuments(mapXml, sourceSchemas, targetSchemas, cancellationToken, embedSchemas).Conversion;
+
+    internal static (NativeMapConversion Conversion, IReadOnlyList<string> SourceDocuments) ConvertWithSourceDocuments(
+        string mapXml, IReadOnlyList<string> sourceSchemas, IReadOnlyList<string> targetSchemas,
+        CancellationToken cancellationToken, bool embedSchemas)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var document = XmlMappingSchemas.ReadXml(mapXml);
@@ -440,7 +449,7 @@ public static class BizTalkNativeMapConverter
         var engine = new XmlMappingEngine(json, allowStubs: true);
         var warnings = new List<string>
         {
-            "Review proposal only: scalar values, constants and record/repeat links were converted using the supplied schemas. No deployed policy association, BizTalk-equivalent output, or execution approval is established. Preview synthetic inputs and compare trusted expected outputs before using the map."
+            SharedMapImportDiagnostics.ImportReview
         };
         if (recordGates.Count > 0)
             warnings.Add($"{recordGates.Count} target record(s) are written only when a logical functoid linked to the record is true (for example {string.Join("; ", recordGates.Take(3).Select(gate => gate.Record.Path))}); inside a repeating record the condition is evaluated once per repeated record. Compiled BizTalk output of unrelated partner maps wraps the record in such a test; it was not compared with this map's own compiled output.");
@@ -468,7 +477,7 @@ public static class BizTalkNativeMapConverter
         if (omittedRequired.Count > 0)
             warnings.Add($"{omittedRequired.Count} required target element(s) have no link, constant or fixed value and are not written (for example {string.Join("; ", omittedRequired.Take(3))}). Compiled BizTalk output of unrelated partner maps omits such elements too, so the output can violate the target schema. Link them, or add a constant in the mapping editor, if the receiver needs them.");
         if (optionalToRequired.Count > 0)
-            warnings.Add($"{optionalToRequired.Count} link(s) feed a required target from an optional source (for example {string.Join("; ", optionalToRequired.Take(3))}). Like BizTalk, the target element is omitted when the source is absent, so the output can then violate the target schema.");
+            warnings.Add(SharedMapImportDiagnostics.OptionalToRequiredWarning(optionalToRequired));
         if (resolver.Used.Count > 0)
         {
             warnings.Add($"Functoid formulas were converted for {functoidOutputs.Count} target(s) (FID {string.Join(", ", resolver.Used.Order())}). Their behavior ports the helper code BizTalk compiled into other maps; it has not been compared with this map's compiled output. Current-date functions use the Mulse host's local time. Compare trusted expected outputs before use.");
@@ -498,7 +507,7 @@ public static class BizTalkNativeMapConverter
             warnings.Add($"{resolver.PendingFunctions.Count} scripting functoid(s) were imported as unimplemented stubs ({string.Join(", ", resolver.PendingFunctions.Take(8))}{(resolver.PendingFunctions.Count > 8 ? ", ..." : string.Empty)}). The original C# or XSLT is kept as documentation only and is never run. Until each stub has a formula (or is deleted after its record is rebuilt), this map fails closed and cannot run: fill them in from the custom functions editor (an AI prompt is generated there) or replace the calls.");
         if (resolver.RecordStubTargets.Count > 0)
             warnings.Add($"{resolver.RecordStubTargets.Count} target record(s) are built by hand-written XSLT scripting functoids ({string.Join(", ", resolver.RecordStubTargets.Take(6))}{(resolver.RecordStubTargets.Count > 6 ? ", ..." : string.Empty)}) and were NOT converted: the record and everything below it is missing from the native map, so previews are incomplete and the map must not be enabled. The stub documents the XSLT, its inputs and the Looping inputs; rebuild the record from native field mappings and a record link, then delete the stub.");
-        return new(json, engine.Xslt, warnings, resolver.PendingFunctions.ToArray());
+        return (new(json, engine.Xslt, warnings, resolver.PendingFunctions.ToArray()) { UnconvertedRecordTargets = resolver.RecordStubTargets.ToArray() }, sourceDocuments);
 
         bool RequiredWithin(XmlSchemaRoot tree, string scope, XmlSchemaField field)
             => tree.Fields.Where(candidate => candidate.Path.StartsWith(scope + "/", StringComparison.Ordinal)
@@ -529,7 +538,7 @@ public static class BizTalkNativeMapConverter
 
     // A multi-input map embeds BizTalk's aggregate wrapper schema (Root/InputMessagePart_N, each part referencing an imported schema) inline in
     // SrcTree. It is detached from the map and analyzed together with the part schemas the caller supplies; imports bind by namespace.
-    private static List<string> WithInlineSchema(XElement root, IReadOnlyList<string> schemas)
+    internal static List<string> WithInlineSchema(XElement root, IReadOnlyList<string> schemas)
     {
         var result = schemas.ToList();
         XNamespace xsd = "http://www.w3.org/2001/XMLSchema";

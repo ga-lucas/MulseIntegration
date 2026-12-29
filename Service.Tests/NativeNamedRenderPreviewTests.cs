@@ -52,6 +52,118 @@ public sealed class NativeNamedRenderPreviewTests
         Assert.Equal("lower", request.Inputs[0].Metadata["case"]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructuredNamedPreviewMatchesDurableExecution(bool pipeline)
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.InputMessages = ["first"];
+        var settings = StructuredSettings();
+        node.Module = pipeline ? RenderPipelineDefinition.ModuleId : StructuredXmlMapRenderModule.ModuleId;
+        node.Settings = pipeline
+            ? new() { ["stagesJson"] = JsonSerializer.Serialize(new[] { new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, settings) }, Json) }
+            : settings;
+        var flow = JsonSerializer.Serialize(definition, Json);
+        var metadata = new Dictionary<string, string> { ["group"] = "A", ["messageId"] = "1", ["channel"] = "in", ["keep"] = "original" };
+        var renderers = new ProductionRenderers();
+        var preview = await NativeNamedRenderPreview.EvaluateAsync(new(flow, "map", [Payload("first", "first.xml", "<first><Id>42</Id></first>", metadata)]), renderers, TestContext.Current.CancellationToken);
+        var input = new IntegrationPayload("first.xml", BinaryData.FromString("<first><Id>42</Id></first>"), "application/xml", metadata);
+        var actual = await new NativeControlFlowAugmentModule(new NoAugments(), renderers, new InMemoryFlowOrchestrationStateStore())
+            .AugmentAsync(new FlowExecutionContext("parity", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow), new([input]), Step(flow), TestContext.Current.CancellationToken);
+        var output = Assert.Single(actual.Payloads);
+        Assert.Equal(output.Name, preview.Output.Name);
+        Assert.Equal(output.ContentType, preview.Output.ContentType);
+        Assert.Equal(output.GetText(), preview.Output.Content);
+        Assert.Equal(output.Metadata, preview.Output.Metadata);
+        Assert.Equal("42", System.Xml.Linq.XDocument.Parse(preview.Output.Content).Root!.Element("Id")!.Value);
+        Assert.Equal("original", preview.Output.Metadata["keep"]);
+        Assert.Equal(StructuredXmlMapRenderModule.ModuleId, preview.Output.Metadata["renderedBy"]);
+    }
+
+    [Theory]
+    [InlineData(false, "<first>")]
+    [InlineData(true, "<first>")]
+    [InlineData(false, "<wrong/>")]
+    [InlineData(true, "<wrong/>")]
+    public async Task StructuredNamedPreviewPreservesRendererInputFailures(bool pipeline, string content)
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.InputMessages = ["first"];
+        var settings = StructuredSettings();
+        settings["sourceRoot"] = "first";
+        node.Module = pipeline ? RenderPipelineDefinition.ModuleId : StructuredXmlMapRenderModule.ModuleId;
+        node.Settings = pipeline
+            ? new() { ["stagesJson"] = JsonSerializer.Serialize(new[] { new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, settings) }, Json) }
+            : settings;
+        var renderer = new ProductionRenderers();
+        var token = TestContext.Current.CancellationToken;
+        var expected = await Assert.ThrowsAsync<ArgumentException>(() => renderer.RenderAsync(node.Module,
+            new FlowExecutionContext("parity", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow),
+            new IntegrationBatch([new("first.xml", BinaryData.FromString(content), "application/xml", new Dictionary<string, string>())]), node.Settings, token));
+        var actual = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(
+            new(JsonSerializer.Serialize(definition, Json), "map", [Payload("first", "first.xml", content, new())]), renderer, token));
+        Assert.Equal(expected.Message, actual.Message);
+    }
+
+    [Theory]
+    [InlineData(false, "transform")]
+    [InlineData(true, "transform")]
+    [InlineData(false, "encoded-reference")]
+    [InlineData(true, "encoded-reference")]
+    [InlineData(false, "encoded-schema-reference")]
+    [InlineData(true, "encoded-schema-reference")]
+    [InlineData(false, "unsupported-setting")]
+    public async Task StructuredNamedPreviewRejectsUnsafeBindingsBeforeAnyStage(bool pipeline, string variation)
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.InputMessages = ["first"];
+        var settings = StructuredSettings();
+        switch (variation)
+        {
+            case "transform":
+                settings["mappingJson"] = "{\"fields\":[{\"kind\":\"Transform\",\"targetPath\":\"/id\",\"transformModule\":\"test-plugin\",\"transformInputs\":[{\"sourcePath\":\"xml:/first/Id/text()\"}]}]}";
+                break;
+            case "encoded-reference": settings["shapeJson"] = "{\"root\":{\"name\":\"\\u007b\\u007bconfig:secret}}\"}}"; break;
+            case "encoded-schema-reference": settings["sourceSchemasJson"] = "[\"\\u007b\\u007bconfig:secret}}\"]"; break;
+            case "unsupported-setting": settings["unexpected"] = "value"; break;
+        }
+        node.Module = pipeline ? RenderPipelineDefinition.ModuleId : StructuredXmlMapRenderModule.ModuleId;
+        node.Settings = pipeline
+            ? new() { ["stagesJson"] = JsonSerializer.Serialize(new[] { new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = "synthetic" }), new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, settings) }, Json) }
+            : settings;
+        var renderer = new StageRenderer("<ok/>");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(new(JsonSerializer.Serialize(definition, Json), "map", [Payload("first", "first.xml", "<first/>", new())]), renderer, TestContext.Current.CancellationToken));
+        Assert.Contains(variation switch { "transform" => "transform modules", "encoded-reference" or "encoded-schema-reference" => "config/secret references", _ => "supported contract settings" }, error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, renderer.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiredRendererIsRejectedBeforeNamedPreviewInvokesAnyStage(bool pipeline)
+    {
+        var definition = JsonSerializer.Deserialize<NativeFlowDefinition>(Flow(), Json)!;
+        var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
+        node.InputMessages = ["first"];
+        node.Module = pipeline ? RenderPipelineDefinition.ModuleId : "xml-mapping-render";
+        node.Settings = pipeline
+            ? new() { ["stagesJson"] = JsonSerializer.Serialize(new[]
+                {
+                    new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = "synthetic" }),
+                    new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string>())
+                }, Json) }
+            : new();
+        var renderer = new StageRenderer("<ok/>");
+        await Assert.ThrowsAsync<ArgumentException>(() => NativeNamedRenderPreview.EvaluateAsync(
+            new(JsonSerializer.Serialize(definition, Json), "map", [Payload("first", "first.xml", "<first/>", new())]),
+            renderer, TestContext.Current.CancellationToken));
+        Assert.Equal(0, renderer.Calls);
+    }
+
     [Fact]
     public async Task RepeatedNativeMessageArgumentsReuseTheSameExplicitPayload()
     {
@@ -162,7 +274,7 @@ public sealed class NativeNamedRenderPreviewTests
         var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
         node.Settings["stagesJson"] = JsonSerializer.Serialize(new[]
         {
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() }),
+            new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = "synthetic" }),
             new RenderPipelineStage("plugin-render", new Dictionary<string, string>())
         }, Json);
         var renderer = new StageRenderer("<ok/>");
@@ -207,29 +319,34 @@ public sealed class NativeNamedRenderPreviewTests
         var node = definition.AllNodes().Single(candidate => candidate.Id == "map");
         node.InputMessages = ["first"];
         node.Settings["stagesJson"] = JsonSerializer.Serialize(Enumerable.Range(0, count).Select(_ =>
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() })), Json);
+            new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = "synthetic" })), Json);
         return new(JsonSerializer.Serialize(definition, Json), "map", [Payload("first", "first.xml", "<first/>", new())]);
     }
 
     private static NativeNamedRenderPreviewPayload Payload(string message, string name, string content, Dictionary<string, string> metadata)
         => new(message, name, content, "application/xml", metadata);
 
+    private static Dictionary<string, string> StructuredSettings() => new()
+    {
+        ["mappingJson"] = JsonSerializer.Serialize(new ParsedDataMap { Fields = [new ParsedDataFieldMap { SourcePath = "xml:/first/Id/text()", TargetPath = "/id" }] }, ParsedDataMapping.JsonOptions),
+        ["shapeJson"] = JsonSerializer.Serialize(new StructuredXmlShape { Root = new StructuredXmlElementShape { Name = "Result", Children = [new() { Name = "Id", Text = new() { Path = "/id" } }] } }, ParsedDataMapping.JsonOptions)
+    };
+
     private static string Flow()
     {
-        var map = new XmlMappingDefinition
+        var map = new ParsedDataMap
         {
-            TargetRoot = "Result",
-            Namespaces = new() { ["a"] = "urn:parts" },
             Fields =
             [
-                new() { SourcePath = "/a:Root/source/first/Id", TargetPath = "Id" },
-                new() { SourcePath = "/a:Root/index/second/Count", TargetPath = "Count" }
+                new() { SourcePath = "xml:/{urn:parts}Root/source/first/Id/text()", TargetPath = "/id" },
+                new() { SourcePath = "xml:/{urn:parts}Root/index/second/Count/text()", TargetPath = "/count" }
             ]
         };
+        var shape = new StructuredXmlShape { Root = new StructuredXmlElementShape { Name = "Result", Children = [new() { Name = "Id", Text = new() { Path = "/id" } }, new() { Name = "Count", Text = new() { Path = "/count" } }] } };
         var stages = JsonSerializer.Serialize(new object[]
         {
             new { module = "xml-parts-render", settings = new Dictionary<string, string> { ["rootName"] = "Root", ["rootNamespace"] = "urn:parts", ["partNames"] = "source,index", ["outputName"] = "parts.xml" } },
-            new { module = "xml-mapping-render", settings = new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json(map) } }
+            new { module = StructuredXmlMapRenderModule.ModuleId, settings = new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions), ["shapeJson"] = JsonSerializer.Serialize(shape, ParsedDataMapping.JsonOptions) } }
         }, Json);
         var flow = new NativeFlowDefinition
         {
@@ -254,8 +371,8 @@ public sealed class NativeNamedRenderPreviewTests
 
     private sealed class ProductionRenderers : IRenderModuleInvoker
     {
-        private readonly XmlMappingRenderModule _mapping = new();
         private readonly XmlPartsRenderModule _parts = new();
+        private readonly StructuredXmlMapRenderModule _structured = new();
         public IntegrationBatch? LastNamedInput { get; private set; }
         public int PartsCalls { get; private set; }
         public int MappingCalls { get; private set; }
@@ -264,7 +381,7 @@ public sealed class NativeNamedRenderPreviewTests
         {
             if (id == "render-pipeline") LastNamedInput = batch;
             if (id == "xml-parts-render") { PartsCalls++; return _parts.RenderAsync(context, batch, Step(id, settings), token); }
-            if (id == "xml-mapping-render") { MappingCalls++; return _mapping.RenderAsync(context, batch, Step(id, settings), token); }
+            if (id == StructuredXmlMapRenderModule.ModuleId) { MappingCalls++; return _structured.RenderAsync(context, batch, Step(id, settings), token); }
             if (id == "render-pipeline") return new RenderPipelineModule(this).RenderAsync(context, batch, Step(id, settings), token);
             throw new InvalidOperationException($"Unexpected renderer {id}.");
         }

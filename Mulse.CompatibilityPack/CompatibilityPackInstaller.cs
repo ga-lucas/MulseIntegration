@@ -23,7 +23,6 @@ public sealed class CompatibilityPackInstaller : IModuleInstaller
         builder.AddRender<FlatFileSchemaRenderModule>();
         builder.AddRender<XmlChildSelectModule>();
         builder.AddRender<XsltRenderModule>();
-        builder.AddRender<XmlMappingRenderModule>();
         builder.AddRender<SoapEnvelopeRenderModule>();
         builder.AddDeliver<DocumentRepositoryStoreModule>();
         builder.AddDeliver<SmtpEmailDeliverModule>();

@@ -10,7 +10,7 @@ public sealed class StructuredXmlMapRenderModule(IModuleInvoker? moduleInvoker =
 
     public ModuleDescriptor Descriptor { get; } = new(
         ModuleId, "Structured XML map render", ModuleKind.Render,
-        "Maps XML through the shared structured-data engine: explicit XML parsing, graphical parsed-data mappings and an XML output shape. Use for new XML-to-XML maps; the legacy XML map renderer remains available for existing definitions and unsupported semantics.",
+        "Maps XML through the shared structured-data engine: explicit XML parsing, graphical parsed-data mappings and an XML output shape. The legacy XML map renderer is no longer registered; unsupported semantics require explicit reconstruction.",
         [
             new("mappingJson", "Parsed-data mapping", "Versioned field mapping over the structured XML tree. Selectors use xml:/ paths and map exactly one source document per payload.", true, ModuleSettingInputKind.TextArea),
             new("shapeJson", "XML output shape", "Versioned output shape with explicit expanded names, attributes and repeats.", true, ModuleSettingInputKind.TextArea),

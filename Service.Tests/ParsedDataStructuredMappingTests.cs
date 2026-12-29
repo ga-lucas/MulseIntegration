@@ -56,7 +56,7 @@ public sealed class ParsedDataStructuredMappingTests
         var missing = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "/missing", TargetPath = "/value" });
         await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapDataAsync(missing, new JsonObject(), TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapDataAsync(mapping, JsonValue.Create(new string('x', ParsedDataMapping.MaxCharacters)), TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapDataAsync("{}", new JsonObject(), TestContext.Current.CancellationToken));
+        Assert.Equal("[{}]", (await ParsedDataMapping.MapDataAsync("{}", new JsonObject(), TestContext.Current.CancellationToken)).ToJsonString());
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ParsedDataMapping.MapDataAsync(mapping, new JsonObject(), cancelled.Token));

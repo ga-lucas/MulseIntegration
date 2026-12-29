@@ -428,6 +428,7 @@ public sealed class NativeMapFunctoidImportTests
         Assert.Contains("feeds", Assert.Single(function.Usages), StringComparison.Ordinal);
         Assert.DoesNotContain(definition.Fields, field => field.TargetPath?.StartsWith("Row", StringComparison.Ordinal) == true);
         Assert.Empty(definition.Repeats);
+        Assert.Contains("Row", Assert.Single(conversion.UnconvertedRecordTargets), StringComparison.Ordinal);
         Assert.Contains(conversion.Warnings, warning => warning.Contains("were NOT converted", StringComparison.Ordinal));
         Assert.DoesNotContain(conversion.Warnings, warning => warning.Contains("not connected", StringComparison.Ordinal));
         Assert.Contains("unimplemented stub", Assert.Throws<ArgumentException>(() => new XmlMappingEngine(conversion.MappingJson)).Message, StringComparison.Ordinal);

@@ -41,21 +41,7 @@
  sourceRoot: @(sharedProposal.SourceRoot ?? "(not asserted)")
  validateSource: @sharedProposal.ValidateSource.ToString().ToLowerInvariant()
  validateTarget: @sharedProposal.ValidateTarget.ToString().ToLowerInvariant()</pre></details>
-        <p role="status">Candidate only; the active legacy definition and renderer are unchanged. Save/reopen and runtime equivalence are still required per map.</p>
-        @if (!string.IsNullOrWhiteSpace(SampleXml))
-        {
-            <label class="field-label"><input type="checkbox" @bind="_trustSharedPreview" /> I acknowledge this comparison runs the shared renderer and configured transforms in process; they are not sandboxed.</label>
-            <button class="secondary-button" disabled="@(_busy || !_trustSharedPreview)" @onclick="CompareSharedCandidateAsync">Compare candidate with legacy output for this sample</button>
-        }
-        @if (_sharedLegacyOutput is { } legacyOutput)
-        {
-            <details><summary>Legacy runtime output</summary><pre>@legacyOutput</pre></details>
-        }
-        @if (_sharedComparison is { } comparison)
-        {
-            <p role="status">@(comparison.MatchesExpected == true ? "Outputs match for this sample." : comparison.MatchesExpected == false ? "Outputs differ for this sample." : "No comparison result was returned.") This fixture is evidence for this input only, not proof of migration equivalence.</p>
-            <details><summary>Shared runtime output</summary><pre>@comparison.Outputs.FirstOrDefault()?.Content</pre></details>
-        }
+        <p role="status">Candidate only; the old renderer has been retired and cannot be compared through production runtime preview. Create and test shared maps in the structured XML workspace.</p>
     }
     <label class="field-label">BizTalk map XML (.btm)</label>
     <textarea class="sample-textarea" aria-label="BizTalk map XML" value="@_mapXml" @oninput="e => { _mapXml = e.Value?.ToString() ?? string.Empty; Invalidate(); }"></textarea>
@@ -95,7 +81,6 @@
     [Parameter] public EventCallback SchemaInputsChanged { get; set; }
     [Parameter] public EventCallback<XmlMappingTreesViewModel> TreesChanged { get; set; }
     [Parameter] public string CurrentMapping { get; set; } = string.Empty;
-    [Parameter] public string SampleXml { get; set; } = string.Empty;
     [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
     private long _proposalInputRevision;
     private string? _loadedMapping;
@@ -110,12 +95,9 @@
     private XmlSchemaSelectionViewModel? _targetSelection;
     private NativeMapConversionViewModel? _proposal;
     private SharedXmlMappingConversionViewModel? _sharedProposal;
-    private MappingRuntimePreviewResponseViewModel? _sharedComparison;
-    private string? _sharedLegacyOutput;
     private string? _error;
-    private bool _busy, _confirmProposal, _trustSharedPreview;
+    private bool _busy, _confirmProposal;
     private int _revision;
-    private string? _loadedSample;
 
     public void Dispose() => _revision++;
 
@@ -124,14 +106,8 @@
         if (_loadedMapping != CurrentMapping)
         {
             _loadedMapping = CurrentMapping;
-            _loadedSample = SampleXml;
             Invalidate();
-            return;
         }
-        if (_loadedSample == SampleXml) return;
-        _loadedSample = SampleXml;
-        _sharedComparison = null;
-        _sharedLegacyOutput = null;
     }
 
     private void ReviewProposal()
@@ -160,9 +136,6 @@
         _confirmProposal = false;
         _proposal = null;
         _sharedProposal = null;
-        _sharedComparison = null;
-        _sharedLegacyOutput = null;
-        _trustSharedPreview = false;
         _error = null;
     }
 
@@ -273,61 +246,6 @@
             if (revision == _revision) _sharedProposal = result;
         }
         catch (Exception exception) { if (revision == _revision) _error = $"Unable to create shared-engine candidate; active mapping preserved: {exception.Message}"; }
-        finally { _busy = false; }
-    }
-
-    private async Task CompareSharedCandidateAsync()
-    {
-        if (_sharedProposal is not { } proposal || string.IsNullOrWhiteSpace(SampleXml))
-        {
-            _error = "Create a candidate and provide a sample before comparing outputs.";
-            return;
-        }
-        if (!_trustSharedPreview)
-        {
-            _error = "Acknowledge trusted in-process preview before running configured transforms.";
-            return;
-        }
-
-        var revision = _revision;
-        var mapping = CurrentMapping;
-        var sample = SampleXml;
-        bool IsCurrent() => revision == _revision && mapping == CurrentMapping && sample == SampleXml && ReferenceEquals(_sharedProposal, proposal);
-        _busy = true;
-        _error = null;
-        _sharedComparison = null;
-        _sharedLegacyOutput = null;
-        try
-        {
-            var input = new MappingRuntimePreviewPayloadViewModel("sample.xml", sample, "application/xml", new());
-            var legacy = await ApiClient.PreviewMappingRuntimeAsync(new(1, "xml-mapping-render", "Synthetic",
-                new() { ["mappingJson"] = mapping }, [input]), CancellationToken.None);
-            if (!IsCurrent()) return;
-            if (legacy.Outputs.Count != 1) throw new InvalidOperationException("Legacy preview must return exactly one XML output to compare.");
-            var legacyOutput = legacy.Outputs[0];
-            if (IsCurrent()) _sharedLegacyOutput = legacyOutput.Content;
-            var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["mappingJson"] = proposal.MappingJson,
-                ["shapeJson"] = proposal.ShapeJson,
-                ["sourceSchemasJson"] = proposal.SourceSchemasJson,
-                ["targetSchemasJson"] = proposal.TargetSchemasJson,
-                ["sourceRoot"] = proposal.SourceRoot ?? string.Empty,
-                ["validateSource"] = proposal.ValidateSource.ToString().ToLowerInvariant(),
-                ["validateTarget"] = proposal.ValidateTarget.ToString().ToLowerInvariant()
-            };
-            var shared = await ApiClient.PreviewMappingRuntimeAsync(new(1, "structured-xml-map-render", "Synthetic", settings,
-                [input], [legacyOutput.Content], true, [legacyOutput.ContentType]), CancellationToken.None);
-            if (IsCurrent())
-            {
-                _sharedLegacyOutput = legacyOutput.Content;
-                _sharedComparison = shared;
-            }
-        }
-        catch (Exception exception)
-        {
-            if (IsCurrent()) _error = $"Unable to compare shared candidate with the legacy runtime: {exception.Message}";
-        }
         finally { _busy = false; }
     }
 

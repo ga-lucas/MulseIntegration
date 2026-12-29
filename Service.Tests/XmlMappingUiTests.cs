@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -51,6 +52,17 @@ public sealed class XmlMappingUiTests
     [InlineData("{{config:biztalk-map.Order{nested}}}", false)]
     public void ImportedReference_IsRecognizedOnlyAsACompleteConfigToken(string value, bool expected)
         => Assert.Equal(expected, StoredMapReference.IsImportedMap(value));
+
+    [Theory]
+    [InlineData("{{config:arbitrary-map}}", true)]
+    [InlineData("{{secret:shape}}", true)]
+    [InlineData("{{config:}}", false)]
+    [InlineData("{{config:a{b}}}", false)]
+    [InlineData("{{config:a}} trailing", false)]
+    [InlineData("{{CONFIG:a}}", false)]
+    [InlineData("{\"x\":\"{{config:a}}\"}", false)]
+    public void StoredDefinitionReference_RecognizesOnlyCompleteConfigOrSecretTokens(string value, bool expected)
+        => Assert.Equal(expected, StoredMapReference.IsStoredDefinition(value));
 
     [Fact]
     public void ImportedReference_RemainsUnchangedAndSourceOnly()
@@ -414,8 +426,8 @@ public sealed class XmlMappingUiTests
             await designer.SetParametersAsync(ParameterView.Empty);
             var html = rendered.ToHtmlString();
             Assert.Contains("Add XML map", html);
-            Assert.Contains("Advanced formats and compatibility", html);
-            Assert.Contains("Add legacy XML map (compatibility)", html);
+            Assert.Contains("Advanced formats", html);
+            Assert.DoesNotContain("Add legacy XML map", html);
             Assert.Contains("XML mapping editor", html);
             Assert.Contains("XML source path", html);
             Assert.Contains("XML target path", html);
@@ -427,6 +439,7 @@ public sealed class XmlMappingUiTests
             Assert.Contains("Inspect source schema tree", html);
             Assert.Contains("Create native map proposal", html);
             Assert.Contains("Create shared-engine migration candidate", html);
+            Assert.DoesNotContain("Compare candidate with legacy output", html);
             Assert.Contains("Add string operation", html);
             Assert.Contains("ASCII case conversion", html);
             Assert.Contains("id=\"flow-workspace\" class=\"flow-workspace\" role=\"tabpanel\" aria-labelledby=\"flow-workspace-tab\" hidden", html);
@@ -464,44 +477,413 @@ public sealed class XmlMappingUiTests
             var structuredSettings = (Dictionary<string, string>)Property(structured, "Settings").GetValue(structured)!;
             Assert.Contains("\"version\":1", structuredSettings["mappingJson"]);
             Assert.Equal(string.Empty, structuredSettings["shapeJson"]);
-            Invoke(designer, "AddXmlMappingRender");
-            await designer.SetParametersAsync(ParameterView.Empty);
             var nodes = ((IEnumerable)Field(designer, "_nodes").GetValue(designer)!).Cast<object>();
             var maps = nodes.Where(node => (string)Property(node, "ModuleId").GetValue(node)! == "xml-mapping-render").ToArray();
-            Assert.Equal(2, maps.Length);
-            Assert.Equal(Property(maps.Last(), "Id").GetValue(maps.Last()), Property(designer, "ActiveMappingNodeId").GetValue(designer));
+            Assert.Single(maps);
             Assert.Contains("add a deliver node before saving", rendered.ToHtmlString());
-            Invoke(designer, "OpenMappingDesigner", maps.First());
+            Invoke(designer, "OpenMappingDesigner", structured);
+
             await designer.SetParametersAsync(ParameterView.Empty);
-            Assert.Equal(Property(maps.First(), "Id").GetValue(maps.First()), Property(designer, "ActiveMappingNodeId").GetValue(designer));
-            Assert.Equal(2, components.Created.OfType<XmlMappingEditor>().Count());
+            Assert.Equal(Property(structured, "Id").GetValue(structured), Property(designer, "ActiveMappingNodeId").GetValue(designer));
+            Assert.Equal(1, components.Created.OfType<XmlMappingEditor>().Count());
             Assert.Same(preview, Field(editor, "_preview").GetValue(editor));
         });
     }
 
-    [Fact]
-    public async Task SharedCandidateComparisonRunsBothRenderersAndClearsWhenSampleChanges()
+    [Theory]
+    [InlineData("mappingJson", "{{config:biztalk-map.test}}")]
+    [InlineData("shapeJson", "{{config:biztalk-map.test}}")]
+    [InlineData("mappingJson", "{{config:custom-map}}")]
+    [InlineData("shapeJson", "{{secret:custom-shape}}")]
+    public async Task StoredSharedMap_IsNotPresentedAsInlineEditableSource(string storedKey, string reference)
     {
-        var proposal = new SharedXmlMappingConversionViewModel("{\"fields\":[]}", "{\"version\":1}", "[]", "[]", null, false, false, []);
-        var handler = new SharedCandidateComparisonHandler(proposal);
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["shapeJson"] = "{}", [storedKey] = reference };
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<StructuredXmlMapEditor>(
+            ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(StructuredXmlMapEditor.Settings)] = settings }))).ToHtmlString());
+        Assert.Contains("shared stored configuration value", html);
+        Assert.Contains("/config-values", html);
+        Assert.Contains("Structured XML schema contracts", html);
+        Assert.Contains("Import a BizTalk grid map for review", html);
+        Assert.DoesNotContain("Map XML source fields to a record", html);
+        Assert.DoesNotContain("Preview complete XML map", html);
+        Assert.Equal(reference, settings[storedKey]);
+    }
+
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("owner")]
+    [InlineData("dispose")]
+    public async Task SharedBizTalkImport_DiscardsDelayedProposalAfterEditOwnerSwitchOrDisposal(string change)
+    {
+        var first = new Dictionary<string, string> { ["mappingJson"] = "original", ["shapeJson"] = "shape", ["unrelated"] = "keep" };
+        var second = new Dictionary<string, string> { ["mappingJson"] = "other", ["shapeJson"] = "other-shape" };
+        var handler = new DelayedPreviewHandler();
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
-        var tools = new XmlMappingSourceTools();
-        Property(tools, "ApiClient").SetValue(tools, new MulseApiClient(http));
-        Property(tools, "CurrentMapping").SetValue(tools, "legacy-map");
-        Property(tools, "SampleXml").SetValue(tools, "<Input/>");
-        Invoke(tools, "OnParametersSet");
+        var importer = NewSharedImporter(first, new MulseApiClient(http));
+        Invoke(importer, "OnParametersSet");
+        Invoke(importer, "SetText", new ChangeEventArgs { Value = "map" }, 0);
+        var pending = (Task)Invoke(importer, "ProposeAsync")!;
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        if (change == "owner")
+        {
+            importer.Owner = second;
+            Invoke(importer, "OnParametersSet");
+        }
+        else if (change == "dispose") importer.Dispose();
+        else
+        {
+            Invoke(importer, "SetText", new ChangeEventArgs { Value = "changed" }, 0);
+            Invoke(importer, "SetText", new ChangeEventArgs { Value = "map" }, 0);
+        }
+        var shared = new SharedXmlMappingConversionViewModel("map", "shape", "[]", "[]", null, false, false, []);
+        handler.Completion.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(new BizTalkSharedMapConversionViewModel(shared, [], []))
+        });
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Null(Field(importer, "_proposal").GetValue(importer));
+        Assert.Equal("original", first["mappingJson"]);
+        Assert.Equal("shape", first["shapeJson"]);
+        Assert.Equal("keep", first["unrelated"]);
+        Assert.Equal("other", second["mappingJson"]);
+    }
 
-        await (Task)Invoke(tools, "ProposeSharedConversionAsync")!;
-        Field(tools, "_trustSharedPreview").SetValue(tools, true);
-        await (Task)Invoke(tools, "CompareSharedCandidateAsync")!;
+    [Fact]
+    public async Task SharedBizTalkImport_ProducesReviewWithoutChangingOwner()
+    {
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "original", ["shapeJson"] = "shape", ["unrelated"] = "keep" };
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        using var importer = NewSharedImporter(owner, new MulseApiClient(http));
+        Invoke(importer, "OnParametersSet");
+        Invoke(importer, "SetText", new ChangeEventArgs { Value = NativeMapImportTests.Map() }, 0);
+        Invoke(importer, "SetText", new ChangeEventArgs { Value = NativeMapImportTests.SourceXsd }, 1);
+        Invoke(importer, "SetText", new ChangeEventArgs { Value = NativeMapImportTests.TargetXsd }, 2);
+        await ((Task)Invoke(importer, "ProposeAsync")!).WaitAsync(TestContext.Current.CancellationToken);
+        var proposal = Assert.IsType<BizTalkSharedMapConversionViewModel>(Field(importer, "_proposal").GetValue(importer));
+        Assert.Contains("Fields", proposal.Shared.MappingJson);
+        Assert.Contains("Result", proposal.Shared.ShapeJson);
+        Assert.NotEmpty(proposal.Warnings);
+        Assert.Equal("original", owner["mappingJson"]);
+        Assert.Equal("shape", owner["shapeJson"]);
+        Assert.Equal("keep", owner["unrelated"]);
+        Invoke(importer, "SetText", new ChangeEventArgs { Value = "changed" }, 2);
+        Assert.Null(Field(importer, "_proposal").GetValue(importer));
+    }
 
-        Assert.Equal(["xml-mapping-render", "structured-xml-map-render"], handler.PreviewRequests.Select(request => request.Backend));
-        Assert.Equal("<Result/>", Assert.Single(handler.PreviewRequests[1].ExpectedOutputs!));
-        Assert.True(handler.PreviewRequests[1].AllowTrustedPlugins);
-        Assert.True(Assert.IsType<MappingRuntimePreviewResponseViewModel>(Field(tools, "_sharedComparison").GetValue(tools)).MatchesExpected);
-        Property(tools, "SampleXml").SetValue(tools, "<Input><Changed/></Input>");
-        Invoke(tools, "OnParametersSet");
-        Assert.Null(Field(tools, "_sharedComparison").GetValue(tools));
+    [Fact]
+    public async Task SharedImport_ApplyAndUndoRestoreExactSettingsAndNotifyOwner()
+    {
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "old", ["unrelated"] = "keep", ["validateTarget"] = "true" };
+        using var editor = new StructuredXmlMapEditor { Settings = owner };
+        var notifications = 0;
+        editor.Changed = EventCallback.Factory.Create(new object(), () => notifications++);
+        Invoke(editor, "OnParametersSet");
+        var review = SharedReview(editor, owner);
+        Invoke(editor, "ReviewImport", review);
+        Assert.Equal("old", owner["mappingJson"]);
+        await (Task)Invoke(editor, "ApplyImportAsync")!;
+        Assert.Equal("new-map", owner["mappingJson"]);
+        Assert.Equal("new-shape", owner["shapeJson"]);
+        Assert.Equal("{urn:test}Input", owner["sourceRoot"]);
+        Assert.Equal("keep", owner["unrelated"]);
+        Assert.Equal("true", owner["validateTarget"]);
+        Assert.Equal(1, notifications);
+        await (Task)Invoke(editor, "UndoImportAsync")!;
+        Assert.Equal("old", owner["mappingJson"]);
+        Assert.False(owner.ContainsKey("shapeJson"));
+        Assert.False(owner.ContainsKey("sourceRoot"));
+        Assert.Equal("keep", owner["unrelated"]);
+        Assert.Equal(2, notifications);
+    }
+
+    [Theory]
+    [InlineData("inputs")]
+    [InlineData("revision")]
+    [InlineData("source")]
+    [InlineData("proposal")]
+    [InlineData("inactive")]
+    public async Task SharedImport_RejectsStaleConfirmation(string change)
+    {
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "old", ["shapeJson"] = "old-shape", ["unrelated"] = "keep" };
+        using var editor = new StructuredXmlMapEditor { Settings = owner };
+        Invoke(editor, "OnParametersSet");
+        var valid = true;
+        var review = SharedReview(editor, owner, () => valid);
+        Invoke(editor, "ReviewImport", review);
+        if (change == "inputs") { var key = new object(); review.Inputs.Set(key, "draft", "x"); review.Inputs.Remove(key); }
+        if (change == "revision") review.Workspace.RecordMutation(review.Ticket.Owner, review.Ticket.SourceSnapshot);
+        if (change == "source") owner["unrelated"] = "external";
+        if (change == "proposal") valid = false;
+        if (change == "inactive") editor.MappingEditorActive = false;
+        await (Task)Invoke(editor, "ApplyImportAsync")!;
+        Assert.Equal("old", owner["mappingJson"]);
+        Assert.Equal("old-shape", owner["shapeJson"]);
+        Assert.Contains("changed", Assert.IsType<string>(Field(editor, "_ownerError").GetValue(editor)));
+    }
+
+    [Theory]
+    [InlineData("inputs")]
+    [InlineData("revision")]
+    [InlineData("source")]
+    public async Task SharedImport_UndoRejectsInterveningChanges(string change)
+    {
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "old", ["shapeJson"] = "shape", ["unrelated"] = "keep" };
+        using var editor = new StructuredXmlMapEditor { Settings = owner };
+        Invoke(editor, "OnParametersSet");
+        var review = SharedReview(editor, owner);
+        Invoke(editor, "ReviewImport", review);
+        await (Task)Invoke(editor, "ApplyImportAsync")!;
+        if (change == "inputs") { var key = new object(); review.Inputs.Set(key, "draft", "x"); review.Inputs.Remove(key); }
+        if (change == "revision") review.Workspace.RecordMutation(review.Ticket.Owner, JsonSerializer.Serialize(owner));
+        if (change == "source") owner["unrelated"] = "external";
+        await (Task)Invoke(editor, "UndoImportAsync")!;
+        Assert.Equal("new-map", owner["mappingJson"]);
+        Assert.Equal("new-shape", owner["shapeJson"]);
+        Assert.Contains("cannot be undone", Assert.IsType<string>(Field(editor, "_ownerError").GetValue(editor)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedImport_NestedOwnerPersistsAndUndoPreservesSiblings(bool pipeline)
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("nested-import");
+        var modules = new[] { new ModuleViewModel("structured-xml-map-render", "Shared XML", "Render", "XML", [], [], [], []) };
+        var node = pipeline
+            ? "[{\"module\":\"structured-xml-map-render\",\"settings\":{\"mappingJson\":\"old\",\"shapeJson\":\"shape\",\"custom\":\"keep\"}},{\"module\":\"structured-xml-map-render\",\"settings\":{\"mappingJson\":\"sibling\"}}]"
+            : "[{\"value\":\"A\",\"module\":\"structured-xml-map-render\",\"settings\":{\"mappingJson\":\"old\",\"shapeJson\":\"shape\",\"custom\":\"keep\"}},{\"value\":\"B\",\"module\":\"structured-xml-map-render\",\"settings\":{\"mappingJson\":\"sibling\"}}]";
+        var owner = new Dictionary<string, string> { [pipeline ? "stagesJson" : "casesJson"] = node, ["other"] = "untouched" };
+        object container;
+        object item;
+        if (pipeline)
+        {
+            var parent = new RenderPipelineEditor { Owner = owner, Value = node, Workspace = workspace, Modules = modules };
+            parent.ValueChanged = EventCallback.Factory.Create<string>(new object(), value => owner["stagesJson"] = value);
+            Invoke(parent, "OnParametersSet");
+            container = parent;
+            item = ((IList)Field(parent, "_stages").GetValue(parent)!)[0]!;
+        }
+        else
+        {
+            var parent = new RenderDispatchEditor { Settings = owner, Workspace = workspace, Modules = modules };
+            Invoke(parent, "OnParametersSet");
+            container = parent;
+            item = ((IList)Field(parent, "_choices").GetValue(parent)!)[0]!;
+        }
+        var nested = Assert.IsType<Dictionary<string, string>>(Property(item, "Settings").GetValue(item));
+        var scope = Assert.IsType<MappingOwnerScope>(Field(container, "_workspaceScope").GetValue(container));
+        using var editor = new StructuredXmlMapEditor { Settings = nested, MappingWorkspace = workspace, ParentOwnerScope = scope };
+        editor.Changed = EventCallback.Factory.Create(new object(), () => (Task)Invoke(container, pipeline ? "PersistChild" : "PersistChildChoice", item)!);
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "ReviewImport", SharedReview(editor, nested));
+        await (Task)Invoke(editor, "ApplyImportAsync")!;
+        using (var json = JsonDocument.Parse(owner[pipeline ? "stagesJson" : "casesJson"]))
+        {
+            Assert.Equal("new-map", json.RootElement[0].GetProperty("settings").GetProperty("mappingJson").GetString());
+            Assert.Equal("new-shape", json.RootElement[0].GetProperty("settings").GetProperty("shapeJson").GetString());
+            Assert.Equal("keep", json.RootElement[0].GetProperty("settings").GetProperty("custom").GetString());
+            Assert.Equal("sibling", json.RootElement[1].GetProperty("settings").GetProperty("mappingJson").GetString());
+        }
+        await (Task)Invoke(editor, "UndoImportAsync")!;
+        using var restored = JsonDocument.Parse(owner[pipeline ? "stagesJson" : "casesJson"]);
+        Assert.Equal("old", restored.RootElement[0].GetProperty("settings").GetProperty("mappingJson").GetString());
+        Assert.Equal("shape", restored.RootElement[0].GetProperty("settings").GetProperty("shapeJson").GetString());
+        Assert.Equal("sibling", restored.RootElement[1].GetProperty("settings").GetProperty("mappingJson").GetString());
+        Assert.Equal("untouched", owner["other"]);
+    }
+
+    private static SharedBizTalkMapImport NewSharedImporter(Dictionary<string, string> owner, IMulseApiClient api)
+    {
+        var workspace = new MappingWorkspaceSession();
+        workspace.BeginDraft("import-test");
+        var scope = workspace.GetOwner(workspace.Root, owner, "structured-xml-map", JsonSerializer.Serialize(owner));
+        workspace.SetCapabilities(scope.Identity, [new("ImportSharedMap", MappingCapabilityStatus.Editable, "")]);
+        var importer = new SharedBizTalkMapImport { Owner = owner, Workspace = workspace, Scope = scope, Inputs = new() };
+        Property(importer, "ApiClient").SetValue(importer, api);
+        return importer;
+    }
+
+    private static SharedMapImportReview SharedReview(StructuredXmlMapEditor editor, Dictionary<string, string> owner, Func<bool>? current = null)
+    {
+        var workspace = Assert.IsType<MappingWorkspaceSession>(Field(editor, "_workspace").GetValue(editor));
+        var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+        var inputs = Assert.IsType<PendingMappingInputs>(Field(editor, "_localInputs").GetValue(editor));
+        var ticket = workspace.BeginOperation(scope.Identity, "ImportSharedMap", JsonSerializer.Serialize(owner));
+        var conversion = new SharedXmlMappingConversionViewModel("new-map", "new-shape", "[]", "[]", "{urn:test}Input", false, false, []);
+        return new(new(conversion, [], []), owner, workspace, ticket, inputs, inputs.Revision, current ?? (() => true));
+    }
+
+    [Theory]
+    [InlineData("mappingJson", "mapping")]
+    [InlineData("shapeJson", "mapping")]
+    [InlineData("mappingJson", "shape")]
+    [InlineData("shapeJson", "shape")]
+    public async Task SharedEditor_RejectsPendingUpdatesAfterEitherAuthoritativeSourceChanges(string replacedKey, string pending)
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "original-map", ["shapeJson"] = "original-shape" };
+        using var editor = new StructuredXmlMapEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        var mapping = Assert.IsType<Dictionary<string, string>>(Field(editor, "_mappingSettings").GetValue(editor));
+        mapping["mappingJson"] = "pending-map";
+        settings[replacedKey] = "external-value";
+        var expected = new Dictionary<string, string>(settings);
+
+        await (Task)Invoke(editor, pending == "mapping" ? "OnMappingJsonChanged" : "SetShapeAsync", pending == "mapping" ? "pending-map" : "pending-shape")!;
+
+        Assert.Equal(expected, settings);
+        Assert.Contains("changed while this edit was pending", Assert.IsType<string>(Field(editor, "_ownerError").GetValue(editor)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SharedEditor_RejectsOutOfOrderMappingCallbacksButAcceptsCurrentEdits()
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "original-map", ["shapeJson"] = "original-shape" };
+        using var editor = new StructuredXmlMapEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        var mapping = Assert.IsType<Dictionary<string, string>>(Field(editor, "_mappingSettings").GetValue(editor));
+        mapping["mappingJson"] = "newest-map";
+
+        await (Task)Invoke(editor, "OnMappingJsonChanged", "older-map")!;
+        Assert.Equal("original-map", settings["mappingJson"]);
+        await (Task)Invoke(editor, "OnMappingJsonChanged", "newest-map")!;
+        Assert.Equal("newest-map", settings["mappingJson"]);
+        await (Task)Invoke(editor, "SetShapeAsync", "new-shape")!;
+        Assert.Equal("new-shape", settings["shapeJson"]);
+        Assert.Null(Field(editor, "_ownerError").GetValue(editor));
+    }
+
+    [Fact]
+    public void SharedEditor_ChangingOwnerClearsSyntheticFixturesAndPluginTrust()
+    {
+        var first = new Dictionary<string, string> { ["mappingJson"] = "{}", ["shapeJson"] = "{}" };
+        using var editor = new StructuredXmlMapEditor { Settings = first };
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SampleChanged", new ChangeEventArgs { Value = "<input/>" });
+        Invoke(editor, "ExpectedChanged", new ChangeEventArgs { Value = "<output/>" });
+        Invoke(editor, "TrustChanged", new ChangeEventArgs { Value = true });
+        first["mappingJson"] = "{ }";
+        Invoke(editor, "OnParametersSet");
+        Assert.Equal("<input/>", Field(editor, "_sample").GetValue(editor));
+        editor.Settings = new Dictionary<string, string>(first);
+        Invoke(editor, "OnParametersSet");
+
+        Assert.Equal("", Field(editor, "_sample").GetValue(editor));
+        Assert.Equal("", Field(editor, "_expected").GetValue(editor));
+        Assert.False((bool)Field(editor, "_allowTrustedPlugins").GetValue(editor)!);
+    }
+
+    [Fact]
+    public async Task SharedEditor_SourceSchemaInspectionSuppliesTransientPathsAndClearsOnReplacement()
+    {
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var components = new TrackingActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(components)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["shapeJson"] = "{\"root\":{\"name\":\"Result\"}}", ["sourceSchemasJson"] = JsonSerializer.Serialize(new[] { NativeMapImportTests.SourceXsd }) };
+        var original = new Dictionary<string, string>(settings);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await renderer.RenderComponentAsync<StructuredXmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(StructuredXmlMapEditor.Settings)] = settings }));
+            var editor = Assert.Single(components.Created.OfType<StructuredXmlMapEditor>());
+            await new EventCallback(editor, (Func<Task>)(() => (Task)Invoke(editor, "InspectSourceSchemasAsync")!)).InvokeAsync();
+            var child = Assert.Single(components.Created.OfType<ParsedDataMappingEditor>());
+            Assert.Contains("xml:/{urn:source}Order/{urn:source}Id", child.AdditionalSourceHints);
+            Assert.Contains("xml:/{urn:source}Order/{urn:source}Id", (IReadOnlyList<string>)Property(child, "VisibleInputFields").GetValue(child)!);
+            Assert.Equal(original, settings);
+            settings["sourceSchemasJson"] = "[]";
+            await new EventCallback(editor, (Func<Task>)(() => (Task)Invoke(editor, "OnContractsChanged")!)).InvokeAsync();
+            Assert.Empty(child.AdditionalSourceHints);
+            Assert.Equal("{}", settings["mappingJson"]);
+        });
+    }
+
+    [Theory]
+    [InlineData("owner", true)]
+    [InlineData("schema", true)]
+    [InlineData("revision", true)]
+    [InlineData("workspace", true)]
+    [InlineData("owner", false)]
+    [InlineData("schema", false)]
+    [InlineData("revision", false)]
+    [InlineData("workspace", false)]
+    public async Task SharedEditor_SchemaInspectionRejectsStaleResponses(string change, bool source)
+    {
+        var handler = new DelayedPreviewHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var key = source ? "sourceSchemasJson" : "targetSchemasJson";
+        var owner = new Dictionary<string, string> { ["mappingJson"] = "{}", ["shapeJson"] = "{}", [key] = JsonSerializer.Serialize(new[] { NativeMapImportTests.SourceXsd }) };
+        using var editor = new StructuredXmlMapEditor { Settings = owner };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(http));
+        Invoke(editor, "OnParametersSet");
+        var pending = (Task)Invoke(editor, source ? "InspectSourceSchemasAsync" : "InspectTargetSchemasAsync")!;
+        await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        if (change == "owner") { editor.Settings = new Dictionary<string, string>(owner); Invoke(editor, "OnParametersSet"); }
+        if (change == "schema") { owner[key] = "[]"; Invoke(editor, "OnParametersSet"); }
+        if (change == "workspace")
+        {
+            var replacement = new MappingWorkspaceSession();
+            replacement.BeginDraft("replacement");
+            editor.MappingWorkspace = replacement;
+            Invoke(editor, "OnParametersSet");
+        }
+        if (change == "revision")
+        {
+            var workspace = Assert.IsType<MappingWorkspaceSession>(Field(editor, "_workspace").GetValue(editor));
+            var scope = Assert.IsType<MappingOwnerScope>(Field(editor, "_workspaceScope").GetValue(editor));
+            workspace.RecordMutation(scope.Identity, JsonSerializer.Serialize(owner));
+        }
+        var tree = Service.Mapping.XmlSchemaInspector.Analyze([NativeMapImportTests.SourceXsd], TestContext.Current.CancellationToken);
+        handler.Completion.SetResult(new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(tree) });
+        await pending.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<string>>(Field(editor, "_schemaHints").GetValue(editor)));
+        Assert.Null(Field(editor, "_targetSchemaTree").GetValue(editor));
+        Assert.Null(Field(editor, source ? "_schemaNotice" : "_targetSchemaNotice").GetValue(editor));
+    }
+
+    [Fact]
+    public async Task SharedEditor_ChildMappingChangesReachTheAuthoritativeSettings()
+    {
+        using var http = new HttpClient(new SavingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var components = new TrackingActivator();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(components)
+            .AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}", ["shapeJson"] = "{\"root\":{\"name\":\"Result\"}}" };
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await renderer.RenderComponentAsync<StructuredXmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(StructuredXmlMapEditor.Settings)] = settings
+            }));
+            var child = Assert.Single(components.Created.OfType<ParsedDataMappingEditor>());
+            Field(child, "_newFormulaFunctionName").SetValue(child, "Imported");
+            await new EventCallback(child, (Action)(() => Invoke(child, "AddFormulaFunction"))).InvokeAsync();
+            await (Task)Invoke(child, "OnAfterRenderAsync", false)!;
+            var saved = JsonSerializer.Deserialize<ParsedDataMapViewModel>(settings["mappingJson"], Options)!;
+            Assert.Equal("Imported", Assert.Single(saved.CustomFunctions).Name);
+            Assert.Equal("{\"root\":{\"name\":\"Result\"}}", settings["shapeJson"]);
+
+            await new EventCallback(child, (Action)(() => Invoke(child, "Undo"))).InvokeAsync();
+            await (Task)Invoke(child, "OnAfterRenderAsync", false)!;
+            Assert.Equal("{}", settings["mappingJson"]);
+            await new EventCallback(child, (Action)(() => Invoke(child, "Redo"))).InvokeAsync();
+            await (Task)Invoke(child, "OnAfterRenderAsync", false)!;
+            saved = JsonSerializer.Deserialize<ParsedDataMapViewModel>(settings["mappingJson"], Options)!;
+            Assert.Equal("Imported", Assert.Single(saved.CustomFunctions).Name);
+            await new EventCallback(child, (Action)(() => Invoke(child, "Undo"))).InvokeAsync();
+            await (Task)Invoke(child, "OnAfterRenderAsync", false)!;
+            Assert.Equal("{}", settings["mappingJson"]);
+            Assert.Equal("{\"root\":{\"name\":\"Result\"}}", settings["shapeJson"]);
+        });
     }
 
     [Theory]
@@ -1051,27 +1433,6 @@ public sealed class XmlMappingUiTests
             return Completion.Task.WaitAsync(cancellationToken);
         }
     }
-    private sealed class SharedCandidateComparisonHandler(SharedXmlMappingConversionViewModel proposal) : HttpMessageHandler
-    {
-        public List<MappingRuntimePreviewRequestViewModel> PreviewRequests { get; } = [];
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            object payload;
-            if (request.RequestUri!.AbsolutePath == "/api/flow-designer/xml-mapping/shared-conversion") payload = proposal;
-            else if (request.RequestUri.AbsolutePath == "/api/flow-designer/maps/runtime-preview")
-            {
-                var preview = JsonSerializer.Deserialize<MappingRuntimePreviewRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
-                PreviewRequests.Add(preview);
-                var output = new MappingRuntimePreviewOutputViewModel("sample.xml", "<Result/>", "application/xml", new Dictionary<string, string>());
-                payload = new MappingRuntimePreviewResponseViewModel(1, preview.Backend, preview.ExecutionMode, [output],
-                    new(1, 1), preview.Backend == "structured-xml-map-render");
-            }
-            else throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
-            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(payload, payload.GetType(), Options), System.Text.Encoding.UTF8, "application/json") };
-        }
-    }
-
     private sealed class SavingHandler : HttpMessageHandler
     {
         public PipelineDefinition? Saved { get; private set; }
@@ -1083,6 +1444,11 @@ public sealed class XmlMappingUiTests
             {
                 var body = JsonSerializer.Deserialize<XmlSchemaAnalysisRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
                 payload = Service.Mapping.XmlSchemaInspector.Analyze(body.Schemas);
+            }
+            else if (request.RequestUri.AbsolutePath == "/api/flow-designer/xml-mapping/import-shared")
+            {
+                var body = JsonSerializer.Deserialize<XmlMappingImportRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
+                payload = Service.Mapping.BizTalkSharedMapConverter.Convert(body.MapXml, body.SourceSchemas, body.TargetSchemas, cancellationToken);
             }
             else if (request.RequestUri.AbsolutePath == "/api/flow-designer/xml-mapping/import")
             {

@@ -2,6 +2,15 @@ namespace Mulse.Ui.Models;
 
 public static class StoredMapReference
 {
+    public static bool IsStoredDefinition(string? value)
+    {
+        if (value is null || !value.EndsWith("}}", StringComparison.Ordinal)) return false;
+        var prefixLength = value.StartsWith("{{config:", StringComparison.Ordinal) ? "{{config:".Length
+            : value.StartsWith("{{secret:", StringComparison.Ordinal) ? "{{secret:".Length : 0;
+        if (prefixLength == 0 || value.Length <= prefixLength + 2) return false;
+        return value.AsSpan(prefixLength, value.Length - prefixLength - 2).IndexOfAny("{}\r\n") < 0;
+    }
+
     public static bool IsImportedMap(string? value)
     {
         const string prefix = "{{config:";

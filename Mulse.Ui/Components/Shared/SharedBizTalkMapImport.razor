@@ -1,0 +1,165 @@
+@using Microsoft.AspNetCore.Components.Forms
+@using Mulse.Ui.Models
+@using Mulse.Ui.Services
+@inject IMulseApiClient ApiClient
+@implements IDisposable
+
+<details>
+    <summary>Import a BizTalk grid map for review</summary>
+    <p class="field-hint">Create a shared mapping and XML shape proposal from a supported .btm and its XSD bundles. Creating a proposal does not change this flow. Custom XSLT and unsupported constructs are rejected; scripting stubs must be implemented before execution. Inspect and test the result before using it.</p>
+    <fieldset disabled="@_busy">
+        <label>BizTalk map XML <textarea class="mapping-input" aria-label="BizTalk map XML for shared import" value="@_map" @oninput="e => SetText(e, 0)"></textarea></label>
+        <label>Upload .btm <InputFile OnChange="ReadMapAsync" accept=".btm,.xml,application/xml,text/xml" /></label>
+        <label>Source XSD (optional when uploaded) <textarea class="mapping-input" aria-label="Shared import source XSD" value="@_source" @oninput="e => SetText(e, 1)"></textarea></label>
+        <label>Upload source XSD bundle <InputFile OnChange="e => ReadSchemasAsync(e, true)" accept=".xsd,application/xml,text/xml" multiple /></label>
+        <p>@_sourceFiles.Count source XSD file(s) selected.</p>
+        <label>Target XSD (optional when uploaded) <textarea class="mapping-input" aria-label="Shared import target XSD" value="@_target" @oninput="e => SetText(e, 2)"></textarea></label>
+        <label>Upload target XSD bundle <InputFile OnChange="e => ReadSchemasAsync(e, false)" accept=".xsd,application/xml,text/xml" multiple /></label>
+        <p>@_targetFiles.Count target XSD file(s) selected.</p>
+        <button type="button" class="secondary-button" @onclick="ProposeAsync">Create shared map proposal</button>
+    </fieldset>
+    @if (_error is not null) { <p class="status-banner error" role="alert">@_error</p> }
+    @if (_proposal is { } proposal)
+    {
+        <p role="status">Review-only proposal. The existing map and shape have not been changed. Schema bundles were used for conversion, not attached as runtime validation contracts.</p>
+        @foreach (var warning in proposal.Warnings.Concat(proposal.Shared.Warnings)) { <p class="warning-panel">@warning</p> }
+        @if (proposal.PendingFunctions.Count > 0) { <p class="warning-panel">Unimplemented scripting functions: @string.Join(", ", proposal.PendingFunctions). These stubs fail closed until implemented.</p> }
+        <label>Proposed shared mapping JSON <textarea class="mapping-input" aria-label="Proposed shared mapping JSON" readonly rows="10">@proposal.Shared.MappingJson</textarea></label>
+        <label>Proposed XML shape JSON <textarea class="mapping-input" aria-label="Proposed XML shape JSON" readonly rows="10">@proposal.Shared.ShapeJson</textarea></label>
+        <p>Required source root: @(proposal.Shared.SourceRoot ?? "none").</p>
+        <button type="button" class="secondary-button" @onclick="RequestReviewAsync">Review replacing this map and shape</button>
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Owner { get; set; } = [];
+    [Parameter, EditorRequired] public MappingWorkspaceSession Workspace { get; set; } = default!;
+    [Parameter, EditorRequired] public MappingOwnerScope Scope { get; set; } = default!;
+    [Parameter, EditorRequired] public PendingMappingInputs Inputs { get; set; } = default!;
+    [Parameter] public EventCallback<SharedMapImportReview> ReviewRequested { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+
+    private Dictionary<string, string>? _owner;
+    private SharedMapImportReview? _review;
+    private string _map = "", _source = "", _target = "";
+    private IReadOnlyList<string> _sourceFiles = [], _targetFiles = [];
+    private BizTalkSharedMapConversionViewModel? _proposal;
+    private string? _error;
+    private bool _busy;
+    private int _revision;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_owner, Owner)) return;
+        _owner = Owner;
+        _map = _source = _target = "";
+        _sourceFiles = _targetFiles = [];
+        Invalidate();
+    }
+
+    private void Invalidate()
+    {
+        _revision++;
+        _proposal = null;
+        _review = null;
+        _error = null;
+        _busy = false;
+    }
+
+    private void SetText(ChangeEventArgs args, int field)
+    {
+        Invalidate();
+        var text = args.Value?.ToString() ?? "";
+        if (field == 0) _map = text;
+        else if (field == 1) _source = text;
+        else _target = text;
+    }
+
+    private static IReadOnlyList<string> Schemas(string text, IReadOnlyList<string> files)
+        => string.IsNullOrWhiteSpace(text) ? files : [text, .. files];
+
+    private async Task ReadMapAsync(InputFileChangeEventArgs args)
+    {
+        Invalidate();
+        _map = "";
+        _busy = true;
+        var revision = _revision;
+        try
+        {
+            var text = await ReadAsync(args.File);
+            if (revision == _revision) _map = text;
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException)
+        { if (revision == _revision) _error = "Unable to read map file: " + exception.Message; }
+        finally { if (revision == _revision) _busy = false; }
+    }
+
+    private async Task ReadSchemasAsync(InputFileChangeEventArgs args, bool source)
+    {
+        Invalidate();
+        if (source) _sourceFiles = []; else _targetFiles = [];
+        _busy = true;
+        var revision = _revision;
+        try
+        {
+            var files = new List<string>();
+            foreach (var file in args.GetMultipleFiles(16)) files.Add(await ReadAsync(file));
+            if (revision == _revision)
+            {
+                if (source) _sourceFiles = files; else _targetFiles = files;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException)
+        { if (revision == _revision) _error = "Unable to read XSD files: " + exception.Message; }
+        finally { if (revision == _revision) _busy = false; }
+    }
+
+    private static async Task<string> ReadAsync(IBrowserFile file)
+    {
+        await using var stream = file.OpenReadStream(2_000_000);
+        using var reader = new StreamReader(stream);
+        var text = await reader.ReadToEndAsync();
+        if (text.Length > 1_000_000) throw new ArgumentException("Each mapping/schema file must not exceed 1,000,000 characters.");
+        return text;
+    }
+
+    private async Task ProposeAsync()
+    {
+        if (_busy) return;
+        Invalidate();
+        if (!(MappingEditorActive ?? true) || Inputs.HasEntries)
+        {
+            _error = "Activate this map and apply or discard all pending mapping inputs before creating a proposal.";
+            return;
+        }
+        var owner = Owner;
+        var workspace = Workspace;
+        var inputs = Inputs;
+        var inputRevision = inputs.Revision;
+        var snapshot = System.Text.Json.JsonSerializer.Serialize(owner);
+        MappingOperationTicket ticket;
+        try { ticket = workspace.BeginOperation(Scope.Identity, "ImportSharedMap", snapshot); }
+        catch (InvalidOperationException exception) { _error = exception.Message; return; }
+        _busy = true;
+        var revision = _revision;
+        try
+        {
+            var proposal = await ApiClient.ImportSharedXmlMappingAsync(new(_map, Schemas(_source, _sourceFiles), Schemas(_target, _targetFiles)), CancellationToken.None);
+            if (revision == _revision && ReferenceEquals(owner, Owner) && ReferenceEquals(workspace, Workspace)
+                && ReferenceEquals(inputs, Inputs) && inputRevision == inputs.Revision && !inputs.HasEntries
+                && (MappingEditorActive ?? true) && workspace.IsCurrent(ticket, System.Text.Json.JsonSerializer.Serialize(Owner)))
+            {
+                _proposal = proposal;
+                _review = new(proposal, owner, workspace, ticket, inputs, inputRevision, () => revision == _revision);
+            }
+            else if (revision == _revision) _error = "The map or pending inputs changed during import. Create the proposal again.";
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or NotSupportedException or TaskCanceledException)
+        { if (revision == _revision) _error = "Unable to create shared map proposal: " + exception.Message; }
+        finally { if (revision == _revision) _busy = false; }
+    }
+
+    private Task RequestReviewAsync() => _review is { } review ? ReviewRequested.InvokeAsync(review) : Task.CompletedTask;
+
+    public void Dispose() => Invalidate();
+}

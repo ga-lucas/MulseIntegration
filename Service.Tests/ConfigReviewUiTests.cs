@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.Web.HtmlRendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Mulse.Ui.Components.Shared;
 using Mulse.Ui.Models;
 using Mulse.Ui.Services;
 using ConfigPage = Mulse.Ui.Components.Pages.ConfigValues;
@@ -84,14 +85,104 @@ public sealed class ConfigReviewUiTests
         });
     }
 
-    private static Task Invoke(ConfigPage page, string name)
-        => new EventCallback(page, (Func<Task>)(() => typeof(ConfigPage).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null) as Task ?? Task.CompletedTask)).InvokeAsync();
-
-    private static async Task Render(ConfigReviewViewModel? review, Func<ConfigPage, HtmlRootComponent, Handler, Task> test)
+    [Fact]
+    public async Task StoredImportedMap_OffersXsltButNotRetiredXmlEditor()
     {
-        var handler = new Handler { Review = review };
+        const string reference = "biztalk-map.Order";
+        var handler = new Handler();
+        handler.Values[reference] = new(reference, "<xsl:stylesheet />", Guid.NewGuid());
+        await Render(null, (page, rendered, _) =>
+        {
+            var html = rendered.ToHtmlString();
+            Assert.Contains("Edit XSLT visually", html);
+            Assert.DoesNotContain("Edit XML map visually", html);
+            return Task.CompletedTask;
+        }, handler);
+    }
+
+    [Theory]
+    [InlineData("parsed-data-map", "biztalk-map.Order-shared", "mappingJson")]
+    [InlineData("structured-xml-shape", "biztalk-map.Order-shared-shape", "shapeJson")]
+    public async Task StoredSharedEditor_ReviewsSavesAndDetectsConflicts(string module, string reference, string key)
+    {
+        var original = module == "parsed-data-map" ? JsonSerializer.Serialize(new ParsedDataMapViewModel(), Json) : "{\"root\":{\"name\":\"Result\"}}";
+        var handler = new Handler();
+        handler.Values[reference] = new(reference, original, Guid.NewGuid());
+        handler.Values["unrelated"] = new("unrelated", "keep", Guid.NewGuid());
+        await Render(null, async (page, rendered, state) =>
+        {
+            var html = rendered.ToHtmlString();
+            Assert.Contains(module == "parsed-data-map" ? "Edit shared map visually" : "Edit XML shape visually", html);
+            Assert.DoesNotContain("Edit XML map visually", html);
+            await Invoke(page, "OpenMap", state.Values[reference], module);
+            if (module == "parsed-data-map") Assert.Single(state.Components.OfType<ParsedDataMappingEditor>());
+            else Assert.Single(state.Components.OfType<StructuredXmlShapeEditor>());
+
+            var draft = typeof(ConfigPage).GetField("_mapDraft", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page)!;
+            var settings = (Dictionary<string, string>)draft.GetType().GetProperty("Settings")!.GetValue(draft)!;
+            await new EventCallback(page, (Action)(() => settings[key] = original + " ")).InvokeAsync();
+            await Invoke(page, "RequestMapSave");
+            Assert.Contains("Confirm shared map save", rendered.ToHtmlString());
+            await Invoke(page, "SaveMapAsync");
+            Assert.Equal(original + " ", state.Values[reference].Value);
+            Assert.Equal("keep", state.Values["unrelated"].Value);
+            await Invoke(page, "RequestMapClose");
+            await Invoke(page, "OpenMap", state.Values[reference], module);
+            draft = typeof(ConfigPage).GetField("_mapDraft", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page)!;
+            settings = (Dictionary<string, string>)draft.GetType().GetProperty("Settings")!.GetValue(draft)!;
+            Assert.Equal(original + " ", settings[key]);
+
+            await new EventCallback(page, (Action)(() => settings[key] = original + "  ")).InvokeAsync();
+            await Invoke(page, "RequestMapSave");
+            await new EventCallback(page, (Action)(() => settings[key] = original + "   ")).InvokeAsync();
+            await new EventCallback(page, (Action)(() => settings[key] = original + "  ")).InvokeAsync();
+            await Invoke(page, "SaveMapAsync");
+            Assert.Contains("changed after review", rendered.ToHtmlString());
+            Assert.Equal(original + " ", state.Values[reference].Value);
+            await Invoke(page, "RequestMapSave");
+            state.Values[reference] = new(reference, original, Guid.NewGuid());
+            await Invoke(page, "SaveMapAsync");
+            Assert.Contains("changed or was deleted", rendered.ToHtmlString());
+            Assert.Equal(original, state.Values[reference].Value);
+            Assert.Equal(original + "  ", settings[key]);
+        }, handler);
+    }
+
+    [Fact]
+    public async Task StoredSharedMap_CanCompleteAndSaveAnImportedFunctionStub()
+    {
+        const string reference = "biztalk-map.Order-shared";
+        var map = new ParsedDataMapViewModel
+        {
+            CustomFunctions = [new() { Name = "Imported", Parameters = [new() { Name = "value" }] }]
+        };
+        var handler = new Handler();
+        handler.Values[reference] = new(reference, JsonSerializer.Serialize(map, Json), Guid.NewGuid());
+        await Render(null, async (page, rendered, state) =>
+        {
+            await Invoke(page, "OpenMap", state.Values[reference], "parsed-data-map");
+            Assert.Contains("This is an unimplemented stub", rendered.ToHtmlString());
+            var editor = Assert.Single(state.Components.OfType<ParsedDataMappingEditor>());
+            var draft = (ParsedDataMapViewModel)typeof(ParsedDataMappingEditor).GetField("_map", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(editor)!;
+            var update = typeof(ParsedDataMappingEditor).GetMethod("UpdateFormulaFunctionBody", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            await new EventCallback(editor, (Action)(() => update.Invoke(editor, [draft.CustomFunctions[0], "$value"]))).InvokeAsync();
+            await Invoke(page, "RequestMapSave");
+            await Invoke(page, "SaveMapAsync");
+            var saved = JsonSerializer.Deserialize<ParsedDataMapViewModel>(state.Values[reference].Value, Json)!;
+            Assert.Equal("Parameter", saved.CustomFunctions[0].Body!.Kind);
+            Assert.Equal("value", saved.CustomFunctions[0].Body!.Name);
+        }, handler);
+    }
+
+    private static Task Invoke(ConfigPage page, string name, params object?[] args)
+        => new EventCallback(page, (Func<Task>)(() => typeof(ConfigPage).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, args) as Task ?? Task.CompletedTask)).InvokeAsync();
+
+    private static async Task Render(ConfigReviewViewModel? review, Func<ConfigPage, HtmlRootComponent, Handler, Task> test, Handler? handler = null)
+    {
+        handler ??= new Handler { Review = review };
         using var http = new HttpClient(handler) { BaseAddress = new("http://localhost") };
         var activator = new Activator();
+        handler.Components = activator.Components;
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(activator)
             .AddSingleton<NavigationManager>(new TestNavigationManager())
             .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new StaticRenderJsRuntime())
@@ -133,23 +224,39 @@ public sealed class ConfigReviewUiTests
     private sealed class Handler : HttpMessageHandler
     {
         public ConfigReviewViewModel? Review { get; init; }
+        public Dictionary<string, ConfigValueViewModel> Values { get; } = new();
+        public List<IComponent> Components { get; set; } = [];
 
         public int Requests { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/config-values" && request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Values.Values.ToArray(), options: Json) };
+            if (path.StartsWith("/api/config-values/", StringComparison.Ordinal) && path.EndsWith("/if-revision", StringComparison.Ordinal) && request.Method == HttpMethod.Put)
+            {
+                var reference = Uri.UnescapeDataString(path["/api/config-values/".Length..^"/if-revision".Length]);
+                var update = await request.Content!.ReadFromJsonAsync<RevisionUpdate>(Json, cancellationToken);
+                if (update is null || !Values.TryGetValue(reference, out var current) || current.Revision != update.ExpectedRevision)
+                    return new HttpResponseMessage(HttpStatusCode.Conflict);
+                var revision = Guid.NewGuid();
+                Values[reference] = new(reference, update.Value, revision);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { revision }, options: Json) };
+            }
             if (path == "/api/workspace/encryption")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RuntimeEncryptionViewModel(false, true, "MULSE_KEY", null), options: Json) });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RuntimeEncryptionViewModel(false, true, "MULSE_KEY", null), options: Json) };
             if (path == "/api/assist/config-review")
             {
                 Requests++;
-                return Task.FromResult(Review is null
+                return Review is null
                     ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("unavailable") }
-                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Review, options: Json) });
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Review, options: Json) };
             }
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) };
         }
     }
+
+    private sealed record RevisionUpdate(Guid ExpectedRevision, string Value);
 }

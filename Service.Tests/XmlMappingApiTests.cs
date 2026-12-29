@@ -118,6 +118,17 @@ public sealed class XmlMappingApiTests
             Assert.Contains("Fields", sharedProposal.MappingJson);
             Assert.Contains("Result", sharedProposal.ShapeJson);
             Assert.NotEmpty(sharedProposal.Warnings);
+            var sharedRequest = new XmlMappingImportRequestViewModel(NativeMapImportTests.Map(), [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]);
+            using var directResponse = await http.PostAsJsonAsync("/api/flow-designer/xml-mapping/import-shared", sharedRequest, TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, directResponse.StatusCode);
+            Assert.True(directResponse.Headers.CacheControl?.NoStore);
+            var direct = await client.ImportSharedXmlMappingAsync(sharedRequest, TestContext.Current.CancellationToken);
+            Assert.Equal(sharedProposal.MappingJson, direct.Shared.MappingJson);
+            Assert.Equal(sharedProposal.ShapeJson, direct.Shared.ShapeJson);
+            Assert.NotEmpty(direct.Warnings);
+            Assert.Empty(direct.PendingFunctions);
+            var sharedError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ImportSharedXmlMappingAsync(new(NativeMapImportTests.Map("Order/Item"), [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]), TestContext.Current.CancellationToken));
+            Assert.Contains("non-repeating target", sharedError.Message);
             var conversionError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ImportNativeXmlMappingAsync(new(NativeMapImportTests.Map("Order/Item"), [NativeMapImportTests.SourceXsd], [NativeMapImportTests.TargetXsd]), TestContext.Current.CancellationToken));
             Assert.Contains("non-repeating target", conversionError.Message);
             var schemaError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.AnalyzeXmlMappingSchemasAsync(new(["<!DOCTYPE x SYSTEM 'file:///not-read'><x/>"]), TestContext.Current.CancellationToken));

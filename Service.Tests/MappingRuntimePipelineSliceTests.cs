@@ -11,7 +11,8 @@ namespace Service.Tests;
 
 public sealed class MappingRuntimePipelineSliceTests
 {
-    private const string Map = "{\"version\":1,\"targetRoot\":\"Result\",\"fields\":[{\"sourcePath\":\"/Input/Value\",\"targetPath\":\"Value\"}]}";
+    private const string Map = "{\"fields\":[{\"sourcePath\":\"xml:/Input/Value/text()\",\"targetPath\":\"/value\"}]}";
+    private const string Shape = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Value\",\"text\":{\"path\":\"/value\"}}]}}";
     private const string ToInput = """
         <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
           <xsl:output method="xml" omit-xml-declaration="yes"/>
@@ -101,15 +102,15 @@ public sealed class MappingRuntimePipelineSliceTests
             Parts(),
             new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = ToText, ["XSLTPATH"] = "file.xsl" }),
             new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = "{{config:style}}" }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{\"value\":\"\\u007b\\u007bsecret:key\\u007d\\u007d\"}" }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{" }),
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = "{\"value\":\"\\u007b\\u007bsecret:key\\u007d\\u007d\"}", ["shapeJson"] = Shape }),
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = "{", ["shapeJson"] = Shape }),
             new RenderPipelineStage("xslt-render", new Dictionary<string, string>())
         };
         foreach (var late in invalid)
         {
             var invoker = new CountingInvoker();
-            using var services = new ServiceCollection().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
-            await Assert.ThrowsAsync<ArgumentException>(() => MappingRuntimePreview.EvaluateAsync(Request([Mapping(), late]), services, TestContext.Current.CancellationToken));
+            using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoTransforms>().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
+            await Assert.ThrowsAsync<ArgumentException>(() => MappingRuntimePreview.EvaluateAsync(Request([Xslt(ToInput), late]), services, TestContext.Current.CancellationToken));
             Assert.Equal(0, invoker.Calls);
         }
     }
@@ -118,8 +119,8 @@ public sealed class MappingRuntimePipelineSliceTests
     public async Task PipelineBudgetRejectsOversizedIntermediateBeforeNextStage()
     {
         var invoker = new CountingInvoker(1_000_001);
-        using var services = new ServiceCollection().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => MappingRuntimePreview.EvaluateAsync(Request([Mapping(), Mapping()]), services, TestContext.Current.CancellationToken));
+        using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoTransforms>().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => MappingRuntimePreview.EvaluateAsync(Request([Xslt(ToInput), Xslt(ToInput)]), services, TestContext.Current.CancellationToken));
         Assert.Contains("1,000,000", error.Message);
         Assert.Equal(1, invoker.Calls);
     }
@@ -128,8 +129,8 @@ public sealed class MappingRuntimePipelineSliceTests
     public async Task StageCountAndCumulativeWorkAreBounded()
     {
         var invoker = new CountingInvoker();
-        using var services = new ServiceCollection().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
-        var tooMany = Enumerable.Range(0, 33).Select(_ => Mapping()).ToArray();
+        using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoTransforms>().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
+        var tooMany = Enumerable.Range(0, 33).Select(_ => Xslt(ToInput)).ToArray();
         await Assert.ThrowsAsync<ArgumentException>(() => MappingRuntimePreview.EvaluateAsync(Request(tooMany), services, TestContext.Current.CancellationToken));
         Assert.Equal(0, invoker.Calls);
         var maximum = tooMany[..32];
@@ -158,21 +159,27 @@ public sealed class MappingRuntimePipelineSliceTests
     {
         using var source = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var invoker = new CancellingInvoker(source);
-        using var services = new ServiceCollection().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MappingRuntimePreview.EvaluateAsync(Request([Mapping(), Mapping()]), services, source.Token));
+        using var services = new ServiceCollection().AddSingleton<IModuleInvoker, NoTransforms>().AddSingleton<IRenderModuleInvoker>(invoker).BuildServiceProvider();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MappingRuntimePreview.EvaluateAsync(Request([Xslt(ToInput), Xslt(ToInput)]), services, source.Token));
         Assert.Equal(1, invoker.Calls);
     }
 
     private static RenderPipelineStage Parts() => new("xml-parts-render", new Dictionary<string, string> { ["rootName"] = "Root", ["partNames"] = "First,Second", ["outputName"] = "joined.xml" });
-    private static RenderPipelineStage Mapping() => new("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = Map });
+    private static RenderPipelineStage Mapping() => new(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = Map, ["shapeJson"] = Shape });
     private static RenderPipelineStage Xslt(string stylesheet, string key = "xsltText") => new("xslt-render", new Dictionary<string, string> { [key] = stylesheet });
     private static MappingRuntimePreviewRequest Request(RenderPipelineStage[] stages, MappingRuntimePreviewPayload[]? inputs = null, string[]? expected = null)
         => new(1, RenderPipelineDefinition.ModuleId, "Synthetic", new() { ["stagesJson"] = JsonSerializer.Serialize(stages, JsonOptions) }, inputs ?? [new("a.xml", "<Input><Value>1</Value></Input>", "application/xml")], expected);
 
     private static ServiceProvider RenderServices()
     {
-        var catalog = new FakeExecutableModuleCatalog().AddRender(new XmlPartsRenderModule()).AddRender(new XmlMappingRenderModule()).AddRender(new XsltRenderModule());
-        return new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).AddSingleton<IRenderModuleInvoker, Service.Modules.RenderModuleInvoker>().BuildServiceProvider();
+        var catalog = new FakeExecutableModuleCatalog().AddRender(new XmlPartsRenderModule()).AddRender(new StructuredXmlMapRenderModule()).AddRender(new XsltRenderModule());
+        return new ServiceCollection().AddSingleton<IModuleInvoker, NoTransforms>().AddSingleton<IModuleCatalog>(catalog).AddSingleton<IRenderModuleInvoker, Service.Modules.RenderModuleInvoker>().BuildServiceProvider();
+    }
+
+    private sealed class NoTransforms : IModuleInvoker
+    {
+        public Task<System.Text.Json.Nodes.JsonNode?> InvokeTransformAsync(string moduleId, FlowExecutionContext context, IReadOnlyList<System.Text.Json.Nodes.JsonNode?> inputs, IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("No transforms should execute.");
     }
 
     private sealed class CountingInvoker(int size = 0) : IRenderModuleInvoker

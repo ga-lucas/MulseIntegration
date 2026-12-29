@@ -6,16 +6,6 @@ using Mulse.Modules.Mapping;
 
 namespace Service.Mapping;
 
-public sealed record SharedXmlMappingConversion(
-    string MappingJson,
-    string ShapeJson,
-    string SourceSchemasJson,
-    string TargetSchemasJson,
-    string? SourceRoot,
-    bool ValidateSource,
-    bool ValidateTarget,
-    IReadOnlyList<string> Warnings);
-
 public static class XmlMappingSharedConverter
 {
     private sealed record PathSegment(XName Name, bool Attribute);
@@ -37,7 +27,7 @@ public static class XmlMappingSharedConverter
     private sealed record OutputAttribute(XName Name, string ValuePath, string Missing);
 
     public static SharedXmlMappingConversion Convert(string mappingJson, IReadOnlyList<string> sourceSchemas,
-        IReadOnlyList<string> targetSchemas, CancellationToken cancellationToken = default)
+        IReadOnlyList<string> targetSchemas, CancellationToken cancellationToken = default, bool allowStubs = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(mappingJson) || mappingJson.Length > 1_048_576)
@@ -58,7 +48,7 @@ public static class XmlMappingSharedConverter
         if (legacy.Fields.Any(field => field is null || field.Operations is null))
             throw new ArgumentException("Shared conversion currently supports repeated records with direct scalar links/constants and single-scope current/parent/root formulas, explicit empty containers, supported repeating-record conditions and the five legacy string operations. Mixed-scope formulas, selector scopes outside the proven formula guards and unsupported record-condition forms remain in the original map; no partial shared map was produced.");
 
-        _ = new Mulse.CompatibilityPack.XmlMappingEngine(mappingJson);
+        _ = new Mulse.CompatibilityPack.XmlMappingEngine(mappingJson, allowStubs: allowStubs);
         var sources = sourceSchemas.Count > 0 ? sourceSchemas : legacy.SourceSchemas;
         var targets = targetSchemas.Count > 0 ? targetSchemas : legacy.TargetSchemas;
         if (sources.Count == 0 || targets.Count == 0)
@@ -393,7 +383,7 @@ public static class XmlMappingSharedConverter
         var shape = new StructuredXmlShape { Root = BuildShape(output, "", root: true) };
         var warnings = new[]
         {
-            "Review-only shared-engine proposal for schema-backed scalar links, constants, first-occurrence selection, missing-value policies, supported formula trees/custom functions including parameterized RecordCount, RecordPosition, IndexValue and cumulative helpers, explicit empty output containers, supported repeat conditions, static nonrepeating target gates outside repeat scopes (including nested targets), and exact-one AnySourcePath predicates over direct repeating source records for those targets or paired target repeats, using either root-level selectors or records directly below the active target source record, all five legacy string operations, and nested or independent repeated records with scalar fields nested under supported nonrepeating target records. Repeated formulas include enclosing-repeat positions, descendant and non-enclosing-scope record counts, single-scope current/parent/root formula sources, nested and eligible non-enclosing-scope indexed selections, and bounded cumulative folds with optional record predicates. Compare complete output and failure behavior on representative inputs, then explicitly replace the owner; the original legacy definition is not modified."
+            SharedMapImportDiagnostics.SharedReview
         };
         return new(mapJson, JsonSerializer.Serialize(shape, ParsedDataMapping.JsonOptions),
             JsonSerializer.Serialize(sources), JsonSerializer.Serialize(targets), legacy.SourceRoot is null ? null : ExpandedName(sourceRootName),

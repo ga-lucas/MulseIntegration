@@ -173,9 +173,6 @@ public partial class Designer : IAsyncDisposable
         await (target == 2 ? _augmentTab : target == 1 ? _mappingTab : _flowTab).FocusAsync();
     }
 
-    private void AddXmlMappingRender() => AddMappingRender("xml-mapping-render",
-        new() { ["mappingJson"] = JsonSerializer.Serialize(new XmlMappingViewModel(), JsonOptions) });
-
     private void AddStructuredXmlMappingRender() => AddMappingRender("structured-xml-map-render",
         new()
         {

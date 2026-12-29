@@ -156,6 +156,13 @@ public sealed class MappingWorkspaceSession
         ArgumentNullException.ThrowIfNull(callback);
         if (!IsCurrent(ticket, ticket.SourceSnapshot)) throw new InvalidOperationException("The mapping operation is no longer current.");
         var previous = _propagatedOperation.Value;
+        if (previous is { Active: true } && IsCurrent(previous.Ticket, previous.Ticket.SourceSnapshot)
+            && previous.Ticket.Owner.DraftId == ticket.Owner.DraftId
+            && previous.Ticket.Owner.Path.StartsWith(ticket.Owner.Path + "/", StringComparison.Ordinal))
+        {
+            await callback();
+            return;
+        }
         var operation = new PropagatedOperation(ticket);
         _propagatedOperation.Value = operation;
         try { await callback(); }

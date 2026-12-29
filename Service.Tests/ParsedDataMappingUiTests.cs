@@ -131,7 +131,7 @@ public sealed class ParsedDataMappingUiTests
         foreach (var (name, arity) in XmlFormula.Functions)
         {
             var arguments = Enumerable.Range(0, arity.Min).Select(_ => new ParsedDataFormulaExpression { Kind = "Constant", Constant = "1" }).ToList();
-            if (name is "LogicalExistence" or "RecordCount" or "RecordPosition" or "CumulativeSum" or "CumulativeAverage" or "CumulativeMin" or "CumulativeMax" or "CumulativeConcat")
+            if (name is "LogicalExistence" or "RecordCount" or "RecordPosition" or "AnyRecord" or "CumulativeSum" or "CumulativeAverage" or "CumulativeMin" or "CumulativeMax" or "CumulativeConcat")
                 arguments[0] = new() { Kind = "Source", SourcePath = "/values" };
             if (name == "IndexValue")
                 arguments = [new() { Kind = "Source", SourcePath = "/values/name" }, new() { Kind = "Source", SourcePath = "/values" }, new() { Kind = "Constant", Constant = "1" }];
@@ -142,6 +142,41 @@ public sealed class ParsedDataMappingUiTests
             var result = Record.Exception(() => ParsedDataMapping.ReadMap(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions)));
             Assert.Null(result);
         }
+    }
+
+    [Fact]
+    public async Task ImportedArrayCondition_RoundTripsEditsAndFiltersItems()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var map = new ParsedDataMap { Fields = [new()
+        {
+            Kind = "Array", SourcePath = "/items", TargetPath = "/rows",
+            ItemCondition = new() { Kind = "Function", Function = "LogicalEq", Arguments = [new() { Kind = "Source", SourcePath = "/enabled" }, new() { Kind = "Constant", Constant = "yes" }] },
+            Fields = [new() { SourcePath = "/name", TargetPath = "/name" }]
+        }] };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.Equal("LogicalEq(/enabled, 'yes')", field.ItemConditionText);
+        var original = settings["mappingJson"];
+        Invoke(editor, "UpdateItemCondition", field, "AnyRecord('invalid', 'true')");
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.NotNull(field.ItemCondition);
+        Assert.Contains("Invalid item condition", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
+        field.Kind = "Object";
+        Invoke(editor, "KindChanged", field);
+        Assert.Equal("Array", field.Kind);
+        Assert.Equal(original, settings["mappingJson"]);
+        Invoke(editor, "UpdateItemCondition", field, "LogicalEq(/enabled, 'no')");
+        var changed = settings["mappingJson"];
+        Assert.NotEqual(original, changed);
+        var output = await ParsedDataMapping.MapAsync(changed, "{\"items\":[{\"name\":\"A\",\"enabled\":\"yes\"},{\"name\":\"B\",\"enabled\":\"no\"}]}",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context);
+        Assert.Equal("[{\"rows\":[{\"name\":\"B\"}]}]", output);
+        Invoke(editor, "Undo");
+        Assert.Equal(original, settings["mappingJson"]);
+        using var reopened = Editor(new(settings), new MulseApiClient(http));
+        Assert.Equal("LogicalEq(/enabled, 'yes')", Assert.Single(((ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!).Fields).ItemConditionText);
     }
 
     [Fact]
@@ -2000,6 +2035,7 @@ public sealed class ParsedDataMappingUiTests
         Invoke(editor, "AddInputMapping", "/first");
         var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
         field.Kind = "Transform";
+        field.TransformModule = "concat-transform";
         Invoke(editor, "KindChanged", field);
         var input = Assert.Single(field.TransformInputs);
         var before = settings["mappingJson"];

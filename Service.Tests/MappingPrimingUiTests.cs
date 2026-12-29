@@ -699,7 +699,7 @@ public sealed class MappingPrimingUiTests
     private static PropertyInfo Property(object target, string name) => target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
 
-    private sealed class MemoryBrowserFile(string content, string name) : IBrowserFile
+    internal sealed class MemoryBrowserFile(string content, string name) : IBrowserFile
     {
         private readonly byte[] _content = System.Text.Encoding.UTF8.GetBytes(content);
         public string Name { get; } = name;

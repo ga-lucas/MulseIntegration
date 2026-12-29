@@ -170,6 +170,17 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
+        app.MapPost("/api/flow-designer/xml-mapping/import-shared", (XmlMappingImportRequest request, HttpResponse response, CancellationToken cancellationToken) =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(Service.Mapping.BizTalkSharedMapConverter.Convert(request.MapXml, request.SourceSchemas, request.TargetSchemas, cancellationToken));
+            })
+            .WithName("ImportSharedXmlMapping")
+            .WithSummary("Create a shared XML map and shape proposal from a supported BizTalk grid map")
+            .WithDescription("Requires supplied source and target schemas. Unsupported constructs and record-building scripts fail without a partial proposal. Scalar scripting functoids become non-executable stubs. The proposal does not modify a flow or approve execution.")
+            .WithTags("Designer")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         app.MapPost("/api/flow-designer/xml-mapping/shared-conversion", (XmlMappingSharedConversionRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";
@@ -315,12 +326,12 @@ public static class DesignerEndpoints
             || message is "Join mappings with transform plugins require explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview."
                 or "Structured XML mapping with transform plugins requires explicit AllowTrustedPlugins=true. Transform code is trusted and is not sandboxed by preview."
                 or "Mapping runtime preview executionMode must be Synthetic."
-                or "Synthetic dispatch preview allows only xml-mapping-render, structured-xml-map-render and xslt-render choices; other renderer code is not invoked."
+                or "Synthetic dispatch preview allows only structured-xml-map-render and xslt-render choices; other renderer code is not invoked."
                 or "Synthetic dispatch preview never resolves config/secret references; use inline settings."
                 or "Synthetic dispatch preview does not read XSLT files; use an inline stylesheet."
                 or "Synthetic dispatch preview requires inline XML mapping settings."
                 or "Synthetic dispatch preview requires an inline structured XML output shape."
-                or "Synthetic pipeline preview allows only inline xml-mapping-render, structured-xml-map-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked."
+                or "Synthetic pipeline preview allows only inline structured-xml-map-render and xslt-render stages, optionally preceded by xml-parts-render; other stages are not invoked."
                 or "Synthetic pipeline preview never resolves config/secret references; use inline settings."
                 or "Synthetic pipeline preview does not read XSLT files; use an inline stylesheet."
                 or "Synthetic pipeline preview requires an inline XSLT stylesheet."
@@ -335,7 +346,7 @@ public static class DesignerEndpoints
                 or "Synthetic dispatch preview exceeds its aggregate output count, payload or metadata limit; no partial result was returned."
                 or "Synthetic join preview exceeds the 100000-comparison work limit; no partial result was returned."
                 or "Synthetic preview exceeded its 15-second cooperative execution budget. Cancellation is cooperative; this is not a hard timeout and a non-cooperative backend may continue running."
-                or "Synthetic preview renderer xml-mapping-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."
+                or "Synthetic preview renderer structured-xml-map-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."
                 or "Synthetic preview renderer xslt-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned."
                 or "Synthetic preview renderer xml-parts-render output contains a payload larger than 1,000,000 bytes or characters; no partial result was returned.")
             return message;

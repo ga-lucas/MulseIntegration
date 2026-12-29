@@ -33,7 +33,6 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.Equal(MappingRuntimePreview.CurrentVersion, capabilities.Version);
         var dispatch = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderDispatchDefinition.ModuleId);
         Assert.Equal("PreviewableBuiltIn", dispatch.Capability);
-        Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xml-mapping-render").Capability);
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(dispatch.Modules, module => module.Module == "structured-xml-map-render").Capability);
         Assert.Equal("PreviewableBuiltIn", Assert.Single(dispatch.Modules, module => module.Module == "xslt-render").Capability);
         Assert.Equal("SourceOnlyNotPreviewable", Assert.Single(dispatch.Modules, module => module.Module == "other-renderers").Capability);
@@ -43,7 +42,7 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.Equal("PreviewableBuiltIn", structuredXml.Capability);
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(structuredXml.Modules, module => module.Module == "configured-transform").Capability);
         var pipeline = Assert.Single(capabilities.Backends, backend => backend.Backend == RenderPipelineDefinition.ModuleId);
-        Assert.Contains("1-32 ordered inline XML map, structured XML map or XSLT stages", pipeline.Reason, StringComparison.Ordinal);
+        Assert.Contains("1-32 ordered inline structured XML map or XSLT stages", pipeline.Reason, StringComparison.Ordinal);
         Assert.Equal("PreviewableTrustedPlugin", Assert.Single(pipeline.Modules, module => module.Module == "structured-xml-map-render").Capability);
         Assert.Equal("PreviewableBuiltIn", Assert.Single(pipeline.Modules, module => module.Module == "xslt-render").Capability);
         Assert.Contains("16,000,000 bytes", capabilities.LimitsAndWarnings, StringComparison.Ordinal);
@@ -218,17 +217,22 @@ public sealed class MappingRuntimePreviewApiTests
     {
         var invoker = new ActualXmlPipelineInvoker();
         await using var server = await StartAsync(renderInvoker: invoker);
-        const string aggregateNamespace = "http://schemas.microsoft.com/BizTalk/2003/aggschema";
-        var map = new Mulse.CompatibilityPack.Mapping.XmlMappingDefinition
+        const string aggregateNamespace = "urn:parts";
+        var mapping = ParsedDataMappingTests.MapJson(
+            new() { SourcePath = $"xml:/{{{aggregateNamespace}}}Root/InputMessagePart_0/{{urn:billing}}Billing/{{urn:billing}}Id/text()", TargetPath = "/billingId" },
+            new() { SourcePath = $"xml:/{{{aggregateNamespace}}}Root/InputMessagePart_1/{{urn:index}}MessageIndexer/{{urn:index}}Count/text()", TargetPath = "/indexCount" });
+        var shape = System.Text.Json.JsonSerializer.Serialize(new StructuredXmlShape
         {
-            TargetRoot = "Result",
-            Namespaces = new() { ["a"] = aggregateNamespace, ["b"] = "urn:billing", ["i"] = "urn:index" },
-            Fields =
-            [
-                new() { SourcePath = "/a:Root/InputMessagePart_0/b:Billing/b:Id", TargetPath = "BillingId" },
-                new() { SourcePath = "/a:Root/InputMessagePart_1/i:MessageIndexer/i:Count", TargetPath = "IndexCount" }
-            ]
-        };
+            Root = new StructuredXmlElementShape
+            {
+                Name = "Result",
+                Children =
+                [
+                    new() { Name = "BillingId", Text = new() { Path = "/billingId" } },
+                    new() { Name = "IndexCount", Text = new() { Path = "/indexCount" } }
+                ]
+            }
+        }, ParsedDataMapping.JsonOptions);
         var stages = new[]
         {
             new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
@@ -236,7 +240,7 @@ public sealed class MappingRuntimePreviewApiTests
                 ["rootName"] = "Root", ["rootNamespace"] = aggregateNamespace,
                 ["partNames"] = "InputMessagePart_0,InputMessagePart_1", ["outputName"] = "aggregate.xml"
             }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json(map) })
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string> { ["mappingJson"] = mapping, ["shapeJson"] = shape })
         };
         var settings = new Dictionary<string, string>
         {
@@ -249,15 +253,15 @@ public sealed class MappingRuntimePreviewApiTests
         ]);
 
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
-        response.EnsureSuccessStatusCode();
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
 
         Assert.NotNull(preview);
         var calls = preview.Diagnostics.Calls;
         Assert.NotNull(calls);
-        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, calls.Select(call => call.Module));
+        Assert.Equal(new[] { "xml-parts-render", StructuredXmlMapRenderModule.ModuleId }, calls.Select(call => call.Module));
         Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
-        var mapInput = Assert.Single(invoker.MappingInputs!.Payloads);
+        var mapInput = Assert.Single(invoker.PartsOutput!.Payloads);
         Assert.Equal("aggregate.xml", mapInput.Name);
         Assert.Equal("application/xml", mapInput.ContentType);
         Assert.Empty(mapInput.Metadata);
@@ -269,7 +273,7 @@ public sealed class MappingRuntimePreviewApiTests
         var output = Assert.Single(preview.Outputs);
         Assert.Equal("aggregate.xml", output.Name);
         Assert.Equal("application/xml", output.ContentType);
-        Assert.Equal("xml-mapping-render", output.Metadata["renderedBy"]);
+        Assert.Equal(StructuredXmlMapRenderModule.ModuleId, output.Metadata["renderedBy"]);
         Assert.Equal("Xml", output.Metadata["renderedFormat"]);
         Assert.False(output.Metadata.ContainsKey("private"));
         Assert.Equal("42", System.Xml.Linq.XDocument.Parse(output.Content).Root!.Element("BillingId")!.Value);
@@ -286,7 +290,7 @@ public sealed class MappingRuntimePreviewApiTests
         await using var server = await StartAsync(renderInvoker: invoker);
         var stages = new[]
         {
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = XmlMappingTests.Json() }),
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, StructuredXmlMapRequest(false).Settings),
             new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>
             {
                 ["rootName"] = "Root", ["partNames"] = "a", ["outputName"] = "parts.xml"
@@ -337,15 +341,19 @@ public sealed class MappingRuntimePreviewApiTests
             {
                 ["rootName"] = "Root", ["partNames"] = "first,second", ["outputName"] = "parts.xml"
             }),
-            new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{\"version\":3}" })
+            new RenderPipelineStage(StructuredXmlMapRenderModule.ModuleId, new Dictionary<string, string>
+            {
+                ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/Root/first/Missing/text()", TargetPath = "/value" }),
+                ["shapeJson"] = "{\"root\":{\"name\":\"Result\",\"children\":[{\"name\":\"Value\",\"text\":{\"path\":\"/value\"}}]}}"
+            })
         };
         var request = new MappingRuntimePreviewRequest(1, "render-pipeline", "Synthetic",
             new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
             [new("one.xml", "<one>private-first</one>", "application/xml"), new("two.xml", "<two />", "application/xml")]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
-        Assert.False(response.IsSuccessStatusCode);
-        Assert.Equal(new[] { "xml-parts-render", "xml-mapping-render" }, invoker.Modules);
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.False(response.IsSuccessStatusCode, body);
+        Assert.Equal(new[] { "xml-parts-render" }, invoker.Modules);
         Assert.DoesNotContain("private-first", body, StringComparison.Ordinal);
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
     }
@@ -359,7 +367,7 @@ public sealed class MappingRuntimePreviewApiTests
         var settings = DispatchSettings("PerSelection", stylesheet);
         var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
         [Payload("input", "1.xml", "<one/>", "A"), Payload("input", "2.xml", "<two/>", "B"), Payload("input", "3.xml", "<three/>", "A")],
-        ["<output>one/|xml-mapping-render</output>", "<output>three/|xml-mapping-render</output>", "<output>two/|xslt-render</output>"],
+        ["<output>one/|xslt-render</output>", "<output>three/|xslt-render</output>", "<output>two/|xslt-render</output>"],
         ExpectedOutputContentTypes: ["application/xml", "application/xml", "application/xml"]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         response.EnsureSuccessStatusCode();
@@ -370,7 +378,7 @@ public sealed class MappingRuntimePreviewApiTests
         var calls = preview.Diagnostics.Calls;
         Assert.NotNull(calls);
         Assert.Equal(new[] { "A", "B" }, calls.SelectMany(call => call.SelectionValues));
-        Assert.Equal(new[] { "xml-mapping-render", "xslt-render" }, renderInvoker.Modules);
+        Assert.Equal(new[] { "xslt-render", "xslt-render" }, renderInvoker.Modules);
         Assert.Equal(new[] { 2, 1 }, calls.Select(call => call.InputCount));
     }
 
@@ -402,7 +410,7 @@ public sealed class MappingRuntimePreviewApiTests
         const string expectedXml = "<?xml version=\"1.0\"?><q:Result b=\"2\" xmlns:q=\"urn:result\" a=\"1\">\n  <q:Value>42</q:Value>\n</q:Result>";
         var invoker = new FixedOutputRenderInvoker(actualXml, "application/xml");
         await using var server = await StartAsync(renderInvoker: invoker);
-        var stages = new[] { new RenderPipelineStage("xml-parts-render", new Dictionary<string, string>()), new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{}" }) };
+        var stages = new[] { new RenderPipelineStage("xslt-render", new Dictionary<string, string> { ["xsltText"] = XmlMapWorkspaceTests.Stylesheet }) };
         var settings = new Dictionary<string, string>
         {
             ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
@@ -429,12 +437,12 @@ public sealed class MappingRuntimePreviewApiTests
         await using var server = await StartAsync(new FixedOutputRenderInvoker(actual, "application/xml"));
         var settings = new Dictionary<string, string>
         {
-            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{\"xsltText\":\"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><Output/></xsl:template></xsl:stylesheet>\"}}]"
         };
         var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
             [new("input.xml", "<input/>", "application/xml", new() { ["map"] = "A" })], [expected]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
-        response.EnsureSuccessStatusCode();
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
         Assert.NotNull(preview);
         Assert.False(preview.MatchesExpected);
@@ -501,9 +509,9 @@ public sealed class MappingRuntimePreviewApiTests
         response.EnsureSuccessStatusCode();
         var preview = await response.Content.ReadFromJsonAsync<MappingRuntimePreviewResponse>(TestContext.Current.CancellationToken);
         Assert.NotNull(preview);
-        Assert.Equal(new[] { "xml-mapping-render", "xslt-render", "xml-mapping-render" }, renderInvoker.Modules);
+        Assert.Equal(new[] { "xslt-render", "xslt-render", "xslt-render" }, renderInvoker.Modules);
         Assert.Equal(new[] { 1, 1, 1 }, preview.Diagnostics.Calls!.Select(call => call.InputCount));
-        Assert.Equal(new[] { "one/|xml-mapping-render", "two/|xslt-render", "three/|xml-mapping-render" },
+        Assert.Equal(new[] { "one/|xslt-render", "two/|xslt-render", "three/|xslt-render" },
             preview.Outputs.Select(output => System.Xml.Linq.XElement.Parse(output.Content).Value));
     }
 
@@ -516,7 +524,7 @@ public sealed class MappingRuntimePreviewApiTests
         await using var server = await StartAsync(invoker);
         var settings = new Dictionary<string, string>
         {
-            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{}}]"
         };
         var payload = Payload("input", "1.xml", "one", missing ? "A" : "unknown");
         if (missing) payload.Metadata!.Remove("map");
@@ -531,12 +539,14 @@ public sealed class MappingRuntimePreviewApiTests
     [Theory]
     [InlineData("xslt-render", "XsltPath", "C:\\\\not-read.xslt")]
     [InlineData("xslt-render", "xsltText", "{{config:stylesheet}}")]
-    [InlineData("xml-mapping-render", "mappingJson", "{{secret:mapping}}")]
+    [InlineData("structured-xml-map-render", "mappingJson", "{{secret:mapping}}")]
     public async Task DispatchScenario_RejectsFileAndConfigReferencesBeforeAnyInvocation(string module, string key, string value)
     {
         var invoker = new RecordingRenderInvoker();
         await using var server = await StartAsync(invoker);
-        var cases = new[] { new { value = "A", module, settings = new Dictionary<string, string> { [key] = value } } };
+        var choiceSettings = new Dictionary<string, string> { [key] = value };
+        if (module == StructuredXmlMapRenderModule.ModuleId) choiceSettings["shapeJson"] = "{\"root\":{\"name\":\"Output\"}}";
+        var cases = new[] { new { value = "A", module, settings = choiceSettings } };
         var settings = new Dictionary<string, string>
         {
             ["metadataKey"] = "map", ["casesJson"] = System.Text.Json.JsonSerializer.Serialize(cases)
@@ -606,7 +616,7 @@ public sealed class MappingRuntimePreviewApiTests
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.Contains("renderer xml-mapping-render output", body, StringComparison.Ordinal);
+        Assert.Contains("renderer xslt-render output", body, StringComparison.Ordinal);
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -648,10 +658,10 @@ public sealed class MappingRuntimePreviewApiTests
         var settings = DispatchSettings("PerSelection", "");
         settings["casesJson"] = System.Text.Json.JsonSerializer.Serialize(new[]
         {
-            new RenderDispatchCase { Value = "A", Module = "xml-mapping-render", Settings = new() },
-            new RenderDispatchCase { Value = "B", Module = "xml-mapping-render", Settings = new() },
-            new RenderDispatchCase { Value = "C", Module = "xml-mapping-render", Settings = new() },
-            new RenderDispatchCase { Value = "D", Module = "xml-mapping-render", Settings = new() }
+            new RenderDispatchCase { Value = "A", Module = "xslt-render", Settings = new() },
+            new RenderDispatchCase { Value = "B", Module = "xslt-render", Settings = new() },
+            new RenderDispatchCase { Value = "C", Module = "xslt-render", Settings = new() },
+            new RenderDispatchCase { Value = "D", Module = "xslt-render", Settings = new() }
         });
         MappingRuntimePreviewRequest Request(params string[] selections) => new(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
             selections.Select((selection, index) => Payload("input", $"{index}.xml", "sample", selection)).ToArray());
@@ -733,7 +743,7 @@ public sealed class MappingRuntimePreviewApiTests
         await using var server = await StartAsync(invoker);
         var settings = new Dictionary<string, string>
         {
-            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{}}]"
         };
         var scenario = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
             [Payload("input", "input.xml", "<input />", "A")]);
@@ -754,7 +764,7 @@ public sealed class MappingRuntimePreviewApiTests
             Assert.Contains("16,000,000", body, StringComparison.Ordinal);
             Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
         }
-        else Assert.Equal("xml-mapping-render", Assert.Single(invoker.Modules));
+        else Assert.Equal("xslt-render", Assert.Single(invoker.Modules));
     }
 
     [Theory]
@@ -766,7 +776,7 @@ public sealed class MappingRuntimePreviewApiTests
         await using var server = await StartAsync(invoker);
         var settings = new Dictionary<string, string>
         {
-            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{}}]"
         };
         var scenario = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
             [Payload("input", "input.xml", "<input>\u00e9</input>", "A")]);
@@ -788,7 +798,7 @@ public sealed class MappingRuntimePreviewApiTests
         using var response = await server.Client.SendAsync(request, TestContext.Current.CancellationToken);
         Assert.Equal(tooLarge ? HttpStatusCode.RequestEntityTooLarge : HttpStatusCode.OK, response.StatusCode);
         if (tooLarge) Assert.Empty(invoker.Modules);
-        else Assert.Equal("xml-mapping-render", Assert.Single(invoker.Modules));
+        else Assert.Equal("xslt-render", Assert.Single(invoker.Modules));
     }
 
     [Theory]
@@ -818,7 +828,43 @@ public sealed class MappingRuntimePreviewApiTests
             [Payload("input", "1.xml", "one", "A")]);
         using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("allows only xml-mapping-render, structured-xml-map-render and xslt-render", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Contains("allows only structured-xml-map-render and xslt-render", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Fact]
+    public async Task DispatchScenario_RejectsRetiredXmlMappingRendererBeforeInvocation()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var settings = new Dictionary<string, string>
+        {
+            ["metadataKey"] = "map", ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+        };
+        var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
+            [Payload("input", "1.xml", "one", "A")]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("other renderer code is not invoked", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.Empty(invoker.Modules);
+    }
+
+    [Fact]
+    public async Task Pipeline_RejectsRetiredXmlMappingRendererBeforeInvocation()
+    {
+        var invoker = new RecordingRenderInvoker();
+        await using var server = await StartAsync(invoker);
+        var stages = new[] { new RenderPipelineStage("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = "{}" }) };
+        var request = new MappingRuntimePreviewRequest(1, RenderPipelineDefinition.ModuleId, "Synthetic",
+            new() { ["stagesJson"] = System.Text.Json.JsonSerializer.Serialize(stages, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) },
+            [new("input.xml", "<Input />", "application/xml")]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/maps/runtime-preview", request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("other stages are not invoked", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
         Assert.Empty(invoker.Modules);
     }
 
@@ -830,7 +876,7 @@ public sealed class MappingRuntimePreviewApiTests
         var settings = new Dictionary<string, string>
         {
             ["metadataKey"] = "map", ["batchMode"] = "PerPayload",
-            ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xml-mapping-render\",\"settings\":{}}]"
+            ["casesJson"] = "[{\"value\":\"A\",\"module\":\"xslt-render\",\"settings\":{}}]"
         };
         var request = new MappingRuntimePreviewRequest(1, RenderDispatchDefinition.ModuleId, "Synthetic", settings,
             [Payload("input", "1.xml", "one", "A"), Payload("input", "2.xml", "two", "A")]);
@@ -838,7 +884,7 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal(2, invoker.Modules.Count);
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.DoesNotContain("one|xml-mapping-render", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("one|xslt-render", body, StringComparison.Ordinal);
         Assert.DoesNotContain("outputs", body, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -865,6 +911,41 @@ public sealed class MappingRuntimePreviewApiTests
         Assert.True(body.Length < 2_000);
         Assert.Contains(logs.Messages, message => message.Contains("Synthetic mapping preview failed", StringComparison.Ordinal));
         Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeNamedStructuredPreview_UsesProductionRendererOverHttp(bool transform)
+    {
+        var invoker = new StructuredNamedRenderInvoker();
+        await using var server = await StartAsync(renderInvoker: invoker);
+        var settings = StructuredXmlMapRequest(false).Settings;
+        if (!transform)
+            settings["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap { SourcePath = "xml:/Input/@id", TargetPath = "/id" });
+        var flow = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            version = 1, durable = true,
+            nodes = new[] { new { id = "map", kind = "Render", module = StructuredXmlMapRenderModule.ModuleId, settings, inputMessages = new[] { "in" }, messageName = "out" } }
+        });
+        var request = new NativeNamedRenderPreviewRequest(flow, "map", [new("in", "sample.xml", "<Input id='42'/>", "application/xml", new() { ["keep"] = "original" })]);
+
+        using var response = await server.Client.PostAsJsonAsync("/api/flow-designer/native/named-render-preview", request, TestContext.Current.CancellationToken);
+        if (transform)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(0, invoker.Calls);
+        }
+        else
+        {
+            response.EnsureSuccessStatusCode();
+            var preview = await response.Content.ReadFromJsonAsync<NativeNamedRenderPreviewResponse>(TestContext.Current.CancellationToken);
+            Assert.NotNull(preview);
+            Assert.Equal("42", System.Xml.Linq.XDocument.Parse(preview.Output.Content).Root!.Attribute("id")!.Value);
+            Assert.Equal("original", preview.Output.Metadata["keep"]);
+            Assert.Equal(StructuredXmlMapRenderModule.ModuleId, preview.Output.Metadata["renderedBy"]);
+            Assert.Equal(1, invoker.Calls);
+        }
     }
 
     [Theory]
@@ -954,10 +1035,12 @@ public sealed class MappingRuntimePreviewApiTests
 
     private static Dictionary<string, string> DispatchSettings(string batchMode, string xsltText)
     {
+        const string defaultStylesheet = "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><Output/></xsl:template></xsl:stylesheet>";
+        var stylesheet = string.IsNullOrEmpty(xsltText) ? defaultStylesheet : xsltText;
         var choices = new[]
         {
-            new RenderDispatchCase { Value = "A", Module = "xml-mapping-render", Settings = new() },
-            new RenderDispatchCase { Value = "B", Module = "xslt-render", Settings = new() { ["xsltText"] = xsltText } }
+            new RenderDispatchCase { Value = "A", Module = "xslt-render", Settings = new() { ["xsltText"] = stylesheet } },
+            new RenderDispatchCase { Value = "B", Module = "xslt-render", Settings = new() { ["xsltText"] = stylesheet } }
         };
         return new Dictionary<string, string>
         {
@@ -1092,6 +1175,19 @@ public sealed class MappingRuntimePreviewApiTests
             };
     }
 
+    private sealed class StructuredNamedRenderInvoker : IRenderModuleInvoker
+    {
+        public int Calls { get; private set; }
+        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+            IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
+        {
+            Assert.Equal(StructuredXmlMapRenderModule.ModuleId, moduleId);
+            Calls++;
+            return new StructuredXmlMapRenderModule().RenderAsync(context, batch,
+                new ModuleStepDefinition { Module = moduleId, Settings = new Dictionary<string, string>(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
+        }
+    }
+
     private sealed class RecordingRenderInvoker : IRenderModuleInvoker
     {
         public List<string> Modules { get; } = [];
@@ -1140,22 +1236,17 @@ public sealed class MappingRuntimePreviewApiTests
     private sealed class ActualXmlPipelineInvoker : IRenderModuleInvoker
     {
         private readonly XmlPartsRenderModule _parts = new();
-        private readonly XmlMappingRenderModule _mapping = new();
         public List<string> Modules { get; } = [];
-        public IntegrationBatch? MappingInputs { get; private set; }
+        public IntegrationBatch? PartsOutput { get; private set; }
 
-        public Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
+        public async Task<IntegrationBatch> RenderAsync(string moduleId, FlowExecutionContext context, IntegrationBatch batch,
             IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken)
         {
             Modules.Add(moduleId);
-            if (moduleId == "xml-parts-render")
-                return _parts.RenderAsync(context, batch, new() { Module = moduleId, Settings = new(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
-            if (moduleId == "xml-mapping-render")
-            {
-                MappingInputs = batch;
-                return _mapping.RenderAsync(context, batch, new() { Module = moduleId, Settings = new(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
-            }
-            throw new InvalidOperationException("Unexpected renderer invocation: " + moduleId);
+            if (moduleId != "xml-parts-render") throw new InvalidOperationException("Unexpected renderer invocation: " + moduleId);
+            PartsOutput = await _parts.RenderAsync(context, batch,
+                new() { Module = moduleId, Settings = new(settings, StringComparer.OrdinalIgnoreCase) }, cancellationToken);
+            return PartsOutput;
         }
     }
 

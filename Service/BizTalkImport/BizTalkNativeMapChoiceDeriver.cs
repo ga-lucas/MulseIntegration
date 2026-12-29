@@ -82,12 +82,13 @@ internal static class BizTalkNativeMapChoiceDeriver
             RenderDispatchCase entry;
             string status, detail;
             var storedName = StoredName(group.Key);
-            string? pendingStore = null;
-            string Stored(string content)
+            var pendingStore = new Dictionary<string, string>(StringComparer.Ordinal);
+            string Stored(string content, string suffix = "")
             {
                 if (storedValues is null) return content;
-                pendingStore = content;
-                return "{{config:" + storedName + "}}";
+                var name = storedName + suffix;
+                pendingStore.Add(name, content);
+                return "{{config:" + name + "}}";
             }
             IReadOnlyList<string> warnings;
             BizTalkCustomXsltMap? custom;
@@ -115,7 +116,8 @@ internal static class BizTalkNativeMapChoiceDeriver
             }
             else
             {
-                NativeMapConversion conversion;
+                BizTalkSharedMapConversion conversion;
+                SharedXmlMappingConversion shared;
                 try
                 {
                     var document = XmlMappingSchemas.ReadXmlFile(map.MapPath);
@@ -126,7 +128,8 @@ internal static class BizTalkNativeMapChoiceDeriver
                         report.Add(Result("SchemaUnresolved", map.MapPath, sourceProblem ?? targetProblem!));
                         continue;
                     }
-                    conversion = BizTalkNativeMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, cancellationToken, embedSchemas: false);
+                    conversion = BizTalkSharedMapConverter.Convert(document.ToString(SaveOptions.DisableFormatting), source, target, cancellationToken);
+                    shared = conversion.Shared;
                     if (BizTalkHl7SchemaEvidence.IsMessageSchema(target)) hl7Target = target;
                     if (FlatFileSchema.IsFlatFile(target[0]))
                     {
@@ -148,14 +151,19 @@ internal static class BizTalkNativeMapChoiceDeriver
                 }
                 entry = new RenderDispatchCase
                 {
-                    Value = group.Key, Module = "xml-mapping-render", Settings = new() { ["mappingJson"] = Stored(conversion.MappingJson) }
+                    Value = group.Key, Module = "structured-xml-map-render", Settings = new()
+                    {
+                        ["mappingJson"] = Stored(shared.MappingJson, "-shared"), ["shapeJson"] = Stored(shared.ShapeJson, "-shared-shape"),
+                        ["validateSource"] = shared.ValidateSource.ToString(), ["validateTarget"] = shared.ValidateTarget.ToString()
+                    }
                 };
+                if (shared.SourceRoot is not null) entry.Settings["sourceRoot"] = shared.SourceRoot;
                 warnings = conversion.Warnings;
                 if (flatNote is not null) warnings = [.. warnings, flatNote];
                 status = conversion.PendingFunctions.Count == 0 ? "Converted" : "ConvertedWithStubs";
                 detail = conversion.PendingFunctions.Count == 0
-                    ? Limitation
-                    : $"{Limitation} {conversion.PendingFunctions.Count} scripting functoid(s) are unimplemented stubs ({Truncate(string.Join(", ", conversion.PendingFunctions))}); this choice fails closed until each has a formula.";
+                    ? "Shared structured XML renderer choice. " + Limitation
+                    : $"Shared structured XML renderer choice has {conversion.PendingFunctions.Count} unimplemented scripting functoid(s) ({Truncate(string.Join(", ", conversion.PendingFunctions))}); it fails closed until each has a formula. {Limitation}";
             }
             if (cases.Count >= MaximumCases || JsonSerializer.Serialize(cases.Append(entry), Json).Length > MaximumCasesJsonLength)
             {
@@ -166,10 +174,10 @@ internal static class BizTalkNativeMapChoiceDeriver
             if (hl7Target is not null) hl7Documents.AddRange(hl7Target);
             if (flatType is not null && flatDocuments is not null && !flatSchemas.TryAdd(flatType, flatDocuments)
                 && !flatSchemas[flatType].SequenceEqual(flatDocuments, StringComparer.Ordinal)) conflictingFlat.Add(flatType);
-            if (pendingStore is not null)
+            if (pendingStore.Count > 0)
             {
-                storedValues![storedName] = pendingStore;
-                detail += $" Stored as config value '{storedName}' (edit it on the Config Values page).";
+                foreach (var (name, value) in pendingStore) storedValues![name] = value;
+                detail += $" Stored as config value(s) {string.Join(", ", pendingStore.Keys.Select(name => $"'{name}'"))} (edit on the Config Values page).";
             }
             report.Add(Result(status, map.MapPath, detail, warnings));
         }

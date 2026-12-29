@@ -180,8 +180,18 @@
                                     <button class="secondary-button" @onclick="() => DeleteAsync(value.Reference)" disabled="@_isSaving">Delete</button>
                                     @if (value.Reference.StartsWith("biztalk-map.", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "xml-mapping-render")'>Edit XML map visually</button>
-                                        <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "xslt-render")'>Edit XSLT visually</button>
+                                        @if (value.Reference.EndsWith("-shared-shape", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "structured-xml-shape")'>Edit XML shape visually</button>
+                                        }
+                                        else if (value.Reference.EndsWith("-shared", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "parsed-data-map")'>Edit shared map visually</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="secondary-button" disabled="@(_isSaving || _mapDraft is not null)" @onclick='() => OpenMap(value, "xslt-render")'>Edit XSLT visually</button>
+                                        }
                                     }
                                 </td>
                             </tr>
@@ -198,7 +208,18 @@
                     <p>The editor changes a temporary draft only. Apply or discard unapplied input before saving; the map editor's "save flow" messages do not save this shared value.</p>
                     <CascadingValue Value="draft.Workspace" IsFixed="true">
                         <CascadingValue Value="draft.Inputs" IsFixed="true">
-                            <XmlMapEditor @key="draft" Module="@draft.Module" Settings="draft.Settings" />
+                            @if (draft.Module == "parsed-data-map")
+                            {
+                                <ParsedDataMappingEditor @key="draft" Settings="draft.Settings" Sources="_sharedMapSampleParsers" FixedInputFormat="Json" HideSourceSelector="true" />
+                            }
+                            else if (draft.Module == "structured-xml-shape")
+                            {
+                                <StructuredXmlShapeEditor @key="draft" Owner="draft.Settings" Value='@draft.Settings.GetValueOrDefault("shapeJson", "")' ValueChanged="value => SetStoredShape(draft, value)" />
+                            }
+                            else
+                            {
+                                <XmlMapEditor @key="draft" Module="@draft.Module" Settings="draft.Settings" />
+                            }
                         </CascadingValue>
                     </CascadingValue>
                     <div class="action-row">
@@ -316,6 +337,8 @@
     private bool _reviewFailed;
     private ConfigReviewViewModel? _review;
     private StoredMapDraft? _mapDraft;
+    private static readonly IReadOnlyList<ParsedMappingSourceViewModel> _sharedMapSampleParsers =
+        [new("structured-xml-map-sample", "structured-xml-parse", new Dictionary<string, string>())];
 
     private sealed class StoredMapDraft
     {
@@ -326,7 +349,7 @@
         public required Dictionary<string, string> Settings { get; init; }
         public MappingWorkspaceSession Workspace { get; } = new();
         public PendingMappingInputs Inputs { get; } = new();
-        public string Key => Module == "xslt-render" ? "xsltText" : "mappingJson";
+        public string Key => Module == "xslt-render" ? "xsltText" : Module == "structured-xml-shape" ? "shapeJson" : "mappingJson";
         public string? ReviewValue { get; set; }
         public long ReviewInputRevision { get; set; }
         public long ReviewMapRevision { get; set; }
@@ -337,14 +360,22 @@
         public string? ConflictDraft { get; set; }
         public long ConflictInputRevision { get; set; }
         public long ConflictMapRevision { get; set; }
-        public long MapRevision => Workspace.GetOwner(Workspace.Root, Settings, Module == "xslt-render" ? "inline-xslt-map" : "native-xml-map").Revision;
+        public long MapRevision => Workspace.GetOwner(Workspace.Root, Settings, Module switch
+        {
+            "xslt-render" => "inline-xslt-map",
+            "parsed-data-map" => "parsed-data-map",
+            "structured-xml-shape" => "structured-xml-shape",
+            _ => "native-xml-map"
+        }).Revision;
     }
+
+    private static void SetStoredShape(StoredMapDraft draft, string value) => draft.Settings["shapeJson"] = value;
 
     private void OpenMap(ConfigValueViewModel value, string module)
     {
         if (_mapDraft is not null) return;
         if (value.Revision == Guid.Empty) { _errorMessage = "The stored map has no revision. Refresh the configuration page before editing."; return; }
-        var key = module == "xslt-render" ? "xsltText" : "mappingJson";
+        var key = module == "xslt-render" ? "xsltText" : module == "structured-xml-shape" ? "shapeJson" : "mappingJson";
         _mapDraft = new() { Reference = value.Reference, Module = module, Expected = value.Value, ExpectedRevision = value.Revision, Settings = new() { [key] = value.Value } };
         _mapDraft.Workspace.BeginDraft("stored-map");
         _errorMessage = _statusMessage = null;

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Mulse.Modules;
 using Mulse.Modules.Abstractions;
+using Mulse.Modules.BuiltIn.Render;
 using Mulse.Modules.Mapping;
 using Service.BizTalkImport;
 using Service.ConfigValues;
@@ -29,6 +30,21 @@ public sealed class StoredMapChoiceTests
         Assert.Equal(["biztalk-map.b"], missing);
         Assert.Contains("{{config:biztalk-map.a}}", kept, StringComparison.Ordinal);
         Assert.DoesNotContain("BIG-A", kept, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resolver_DefersSharedMapAndShapeAndReportsEachMissingValue()
+    {
+        var cases = JsonSerializer.Serialize(new[]
+        {
+            new RenderDispatchCase { Value = "a", Module = StructuredXmlMapRenderModule.ModuleId, Settings = new() { ["mappingJson"] = "{{config:biztalk-map.a}}", ["shapeJson"] = "{{config:biztalk-map.a-shape}}" } }
+        }, Web);
+        var missing = new List<string>();
+        var kept = ConfigValueResolver.SubstituteJson(cases, new Dictionary<string, string> { ["biztalk-map.a"] = "map" }, missing.Add, deferStored: true);
+        Assert.Equal(["biztalk-map.a-shape"], missing);
+        var choice = Assert.Single(RenderDispatchDefinition.Read(kept));
+        Assert.Equal("{{config:biztalk-map.a}}", choice.Settings["mappingJson"]);
+        Assert.Equal("{{config:biztalk-map.a-shape}}", choice.Settings["shapeJson"]);
     }
 
     [Fact]
@@ -70,6 +86,43 @@ public sealed class StoredMapChoiceTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => invoker.RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.missing}}" }, TestContext.Current.CancellationToken));
         using var withoutStore = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog).BuildServiceProvider();
         await Assert.ThrowsAsync<InvalidOperationException>(() => new Service.Modules.RenderModuleInvoker(withoutStore).RenderAsync("xml-mapping-render", Context, batch, new Dictionary<string, string> { ["mappingJson"] = "{{config:biztalk-map.a}}" }, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task StructuredXmlStoredMapAndShapeResolveOnlyForSelectedChoice()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var mapping = JsonSerializer.Serialize(new ParsedDataMap { Fields = [new ParsedDataFieldMap { SourcePath = "xml:/Input/@id", TargetPath = "/id" }] }, ParsedDataMapping.JsonOptions);
+        var shape = JsonSerializer.Serialize(new StructuredXmlShape { Root = new StructuredXmlElementShape { Name = "Output", Attributes = [new() { Name = "id", Path = "/id" }] } }, ParsedDataMapping.JsonOptions);
+        var state = new RuntimeMulseState();
+        state.ConfigValues["biztalk-map.selected"] = mapping;
+        state.ConfigValues["biztalk-map.selected-shape"] = shape;
+        var renderer = new StructuredXmlMapRenderModule();
+        var calls = 0;
+        var catalog = new FakeExecutableModuleCatalog().AddRender(new DelegateRenderModule(StructuredXmlMapRenderModule.ModuleId, (context, batch, step, cancellation) =>
+        {
+            calls++;
+            return renderer.RenderAsync(context, batch, step, cancellation);
+        }));
+        using var services = new ServiceCollection().AddSingleton<IModuleCatalog>(catalog)
+            .AddSingleton<IRuntimeConfigurationStore>(new FakeRuntimeConfigurationStore(state)).BuildServiceProvider();
+        var invoker = new Service.Modules.RenderModuleInvoker(services);
+        var choices = JsonSerializer.Serialize(new[]
+        {
+            new RenderDispatchCase { Value = "selected", Module = StructuredXmlMapRenderModule.ModuleId, Settings = new() { ["mappingJson"] = "{{config:biztalk-map.selected}}", ["shapeJson"] = "{{config:biztalk-map.selected-shape}}" } },
+            new RenderDispatchCase { Value = "unused", Module = StructuredXmlMapRenderModule.ModuleId, Settings = new() { ["mappingJson"] = "{{config:biztalk-map.missing}}", ["shapeJson"] = "{{config:biztalk-map.missing-shape}}" } }
+        }, Web);
+        var dispatch = new RenderDispatchModule(invoker);
+        var input = new IntegrationBatch([new IntegrationPayload("sample.xml", BinaryData.FromString("<Input id='42'/>"), "application/xml", new Dictionary<string, string> { ["choice"] = "selected", ["keep"] = "original" })]);
+        var step = new ModuleStepDefinition { Settings = new() { ["metadataKey"] = "choice", ["casesJson"] = choices } };
+        var output = Assert.Single((await dispatch.RenderAsync(Context, input, step, token)).Payloads);
+        Assert.Equal("42", System.Xml.Linq.XDocument.Parse(output.GetText()).Root!.Attribute("id")!.Value);
+        Assert.Equal("original", output.Metadata["keep"]);
+        Assert.Equal(1, calls);
+        Assert.Contains("{{config:biztalk-map.selected-shape}}", choices, StringComparison.Ordinal);
+        state.ConfigValues.Remove("biztalk-map.selected-shape");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dispatch.RenderAsync(Context, input, step, token));
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -117,6 +170,36 @@ public sealed class StoredMapChoiceTests
         Assert.Same(candidate, BizTalkImportService.AttachStoredConfigValues(candidate, new Dictionary<string, string>()));
         Assert.Same(candidate, BizTalkImportService.AttachStoredConfigValues(candidate, new Dictionary<string, string> { ["biztalk-map.other"] = "x" }));
         Assert.DoesNotContain("StoredConfigValues", JsonSerializer.Serialize(attached, Web), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Candidate_AttachesBothSharedMapAndShapeButNotUnreferencedValues()
+    {
+        var choices = JsonSerializer.Serialize(new[]
+        {
+            new RenderDispatchCase { Value = "a", Module = StructuredXmlMapRenderModule.ModuleId, Settings = new()
+            {
+                ["mappingJson"] = "{{config:biztalk-map.a-0123456789-shared}}",
+                ["shapeJson"] = "{{config:biztalk-map.a-0123456789-shared-shape}}"
+            } }
+        }, Web);
+        var flow = JsonSerializer.Serialize(new { nodes = new[] { new { settings = new { casesJson = choices } } } }, Web);
+        var draft = new BizTalkDraftFlowResponse("f", false, new(PipelineTriggerMode.OnDemand, null, false), [], [],
+            [new("native-control-flow-augment", new Dictionary<string, string> { ["flowJson"] = flow })], [], [], []);
+        var candidate = new BizTalkFlowCandidateResponse("f", "p", "s", "", "", [], [], [], [], [], draft);
+        var stored = new Dictionary<string, string>
+        {
+            ["biztalk-map.a-0123456789-shared"] = "map",
+            ["biztalk-map.a-0123456789-shared-shape"] = "shape",
+            ["biztalk-map.unused-shared"] = "unused"
+        };
+
+        var attached = BizTalkImportService.AttachStoredConfigValues(candidate, stored);
+
+        Assert.Equal(2, attached.StoredConfigValues.Count);
+        Assert.Equal("map", attached.StoredConfigValues["biztalk-map.a-0123456789-shared"]);
+        Assert.Equal("shape", attached.StoredConfigValues["biztalk-map.a-0123456789-shared-shape"]);
+        Assert.DoesNotContain("biztalk-map.unused-shared", attached.StoredConfigValues.Keys);
     }
 
     [Fact]

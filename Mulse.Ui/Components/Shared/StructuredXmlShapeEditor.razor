@@ -35,6 +35,11 @@
         <label>Sample format <select aria-label="XML shape sample format" value="@_sampleFormat" @onchange="SampleFormatChanged" disabled="@_busy"><option value="Json">JSON</option><option value="Xml">XML</option></select></label>
         <label>Sample input <textarea class="sample-textarea" aria-label="@SampleInputLabel" maxlength="1000000" value="@_sample" @oninput="SampleChanged" disabled="@_busy"></textarea></label>
         <button type="button" class="secondary-button" disabled="@(_busy || _stale)" @onclick="DiscoverSample">Discover source choices</button>
+        @if (MappingJson is not null)
+        {
+            <button type="button" class="secondary-button" disabled="@(_busy || _stale || string.IsNullOrWhiteSpace(MappingJson))" @onclick="DiscoverMappingOutputs">Discover source choices from current map</button>
+            <p class="field-hint">Map output paths and explicit object/repeat templates are hints only. Other value types and runtime presence are not inferred. This does not change the sample, shape or validation.</p>
+        }
         @if (_hintsAvailable) { <p role="status">Source choices are available for the selected element.</p> }
         @if (_sampleFormat == "Xml")
         {
@@ -49,6 +54,17 @@
     @if (_draft is null && string.IsNullOrWhiteSpace(_baseValue))
     {
         <label>Root element name <input class="mapping-input" aria-label="XML shape root name" maxlength="4096" value="@_rootName" @oninput="RootNameChanged" /></label>
+        @if (TargetSchema is { } schema)
+        {
+            var revision = _revision;
+            var roots = StructuredXmlSchemaHints.TargetCandidates(schema, []);
+            <p class="field-hint">Target XSD root suggestions (choose a name, then start the shape):</p>
+            @foreach (var root in roots.Take(100))
+            {
+                <button type="button" class="secondary-button" disabled="@(_busy || _stale || _rootName.Length > 0)" aria-label="@($"Use XSD root {root.Name}")" @onclick="() => UseSuggestedRoot(schema, revision, root)">@root.Name</button>
+            }
+            @if (roots.Count > 100) { <p role="status">Only the first 100 root suggestions are shown.</p> }
+        }
         <button type="button" class="secondary-button" disabled="@(_busy || _stale)" @onclick="Start">Start output shape</button>
     }
     else if (_draft is not null)
@@ -96,7 +112,9 @@
             {
                 <label><input type="checkbox" aria-label="Repeat XML element" @bind="element.Repeat" @bind:after="MarkDirty" /> Repeat for each matching XML element or JSON array item</label>
             }
-            <label>If element source is missing <select aria-label="XML element missing policy" @bind="element.Missing" @bind:after="MarkDirty"><option>Error</option>@if (selected.Ancestors.Count > 0) { <option>Omit</option> }<option>Empty</option></select></label>
+            <label><input type="checkbox" aria-label="Build XML element from empty object when source is missing" @bind="element.EmitEmpty" @bind:after="MarkDirty" /> Build this element from an empty object when its source is missing</label>
+            <p class="field-hint">When enabled, the element and its children are built once using an empty object instead of the missing policy. Child missing policies still apply. Null sources use the null policy.</p>
+            <label>If element source is missing <select aria-label="XML element missing policy" @bind="element.Missing" @bind:after="MarkDirty" disabled="@element.EmitEmpty"><option>Error</option>@if (selected.Ancestors.Count > 0) { <option>Omit</option> }<option>Empty</option></select></label>
             <label>If element source is null <select aria-label="XML element null policy" @bind="element.Null" @bind:after="MarkDirty"><option>Error</option>@if (selected.Ancestors.Count > 0) { <option>Omit</option> }<option>Empty</option></select></label>
             @if (element.Text is not null)
             {
@@ -140,6 +158,18 @@
             <details open><summary>Add output under @element.Name</summary>
                 <label>Output name <input class="mapping-input" aria-label="New XML shape output name" maxlength="4096" value="@_newName" @oninput="NewNameChanged" /></label>
                 <label>Output type <select aria-label="New XML shape output type" @bind="_newKind"><option value="Empty">Empty element</option><option value="Text">Text element</option><option value="Object">Nested object</option><option value="Repeat">Repeating element</option><option value="Attribute">Attribute</option></select></label>
+                @if (TargetSchema is { } schema)
+                {
+                    var revision = _revision;
+                    var names = selected.Ancestors.Append(element).Select(item => item.Name).ToArray();
+                    var candidates = StructuredXmlSchemaHints.TargetCandidates(schema, names);
+                    <p class="field-hint">Target XSD suggestions for this output scope. Ambiguous names are omitted. Selecting a name does not create a connection.</p>
+                    @foreach (var candidate in candidates.Take(100))
+                    {
+                        <button type="button" class="secondary-button" disabled="@(_busy || _stale || _newName.Length > 0)" aria-label="@($"Use XSD output {candidate.Name} ({candidate.Kind})")" @onclick="() => UseSuggestedOutput(schema, element, revision, candidate)">@candidate.Name (@candidate.Kind)</button>
+                    }
+                    @if (candidates.Count > 100) { <p role="status">Only the first 100 output suggestions are shown.</p> }
+                }
                 <button type="button" class="secondary-button" @onclick="() => Add(element)">Add output</button>
                 @if (element.Text is not null) { <p class="field-hint">Elements with text cannot also have child elements; attributes remain available.</p> }
             </details>
@@ -180,6 +210,8 @@
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
     [Parameter] public object? Owner { get; set; }
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public XmlSchemaTreeViewModel? TargetSchema { get; set; }
+    [Parameter] public string? MappingJson { get; set; }
     [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
     [CascadingParameter] public MappingWorkspaceSession? Workspace { get; set; }
     [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
@@ -203,6 +235,7 @@
     private StructuredXmlShapeViewModel? _draft;
     private JsonNode? _sampleNode;
     private object? _owner;
+    private string? _mappingHintsSource;
     private string _baseValue = "", _selectedKey = "0", _sample = "", _sampleFormat = "Json", _rootName = "", _newName = "", _newKind = "Text";
     private string SampleInputLabel => _sampleFormat == "Xml" ? "XML shape sample XML" : "XML shape sample JSON";
     private string? _error, _notice, _preview;
@@ -226,12 +259,17 @@
             || Workspace is not null && _parentIdentity != (ParentOwnerScope ?? Workspace.Root).Identity;
         if (ownerChanged)
         {
-            _initialized = true; _owner = Owner; _sample = ""; _sampleFormat = "Json"; _sampleNode = null; _hintsAvailable = false;
+            _initialized = true; _owner = Owner; _sample = ""; _sampleFormat = "Json"; _sampleNode = null; _hintsAvailable = false; _mappingHintsSource = null;
             _canvasInput = _canvasOutput = null; _preview = null; _error = _notice = null;
             _rootName = _newName = ""; _draftKey = new(); _rootKey = new(); _nameKey = new();
             RefreshScope(); Load();
         }
-        else if (!_publishing && (_baseValue != Value || !ScopeCurrent()))
+        else if (_mappingHintsSource is not null && _mappingHintsSource != MappingJson)
+        {
+            _sampleNode = null; _hintsAvailable = false; _mappingHintsSource = null;
+            _canvasInput = _canvasOutput = null; _revision++;
+        }
+        if (!ownerChanged && !_publishing && (_baseValue != Value || !ScopeCurrent()))
         {
             if (_dirty || _rootName.Length > 0 || _newName.Length > 0) { _stale = true; _preview = null; }
             else { RefreshScope(); Load(); }
@@ -325,21 +363,42 @@
     { _selectedKey = key; _canvasInput = _canvasOutput = null; _connectionKind = "Value"; _confirmRemove = _confirmRemoveText = false; _removeAttribute = null; _revision++; }
     private void RootNameChanged(ChangeEventArgs args) => UpdateName(ref _rootName, _rootKey, "New XML root name", args.Value?.ToString() ?? "");
     private void NewNameChanged(ChangeEventArgs args) => UpdateName(ref _newName, _nameKey, "New XML output name", args.Value?.ToString() ?? "");
+    private void UseSuggestedRoot(XmlSchemaTreeViewModel schema, int revision, StructuredXmlTargetCandidate candidate)
+    {
+        if (_busy || _stale || !(MappingEditorActive ?? true) || !ScopeCurrent() || _draft is not null || _baseValue.Length > 0
+            || _rootName.Length > 0 || revision != _revision || !ReferenceEquals(schema, TargetSchema)
+            || !StructuredXmlSchemaHints.TargetCandidates(schema, []).Contains(candidate))
+        { _error = "The shape or XSD suggestion changed; review the current root and schema before selecting again."; return; }
+        _error = null;
+        UpdateName(ref _rootName, _rootKey, "New XML root name", candidate.Name);
+    }
+    private void UseSuggestedOutput(XmlSchemaTreeViewModel schema, StructuredXmlElementViewModel element, int revision, StructuredXmlTargetCandidate candidate)
+    {
+        if (_busy || _stale || !(MappingEditorActive ?? true) || !ScopeCurrent() || _newName.Length > 0 || revision != _revision
+            || !ReferenceEquals(schema, TargetSchema) || SelectedEntry is not { } entry || !ReferenceEquals(entry.Element, element))
+        { _error = "The shape or XSD suggestion changed; review the current output scope and schema before selecting again."; return; }
+        var names = entry.Ancestors.Append(element).Select(item => item.Name).ToArray();
+        if (!StructuredXmlSchemaHints.TargetCandidates(schema, names).Contains(candidate))
+        { _error = "The selected XSD output is no longer available in this scope."; return; }
+        _error = null;
+        _newKind = candidate.Kind;
+        UpdateName(ref _newName, _nameKey, "New XML output name", candidate.Name);
+    }
     private void UpdateName(ref string field, object key, string description, string value)
     {
         field = value; _revision++; _preview = null;
         if (value.Length == 0) Inputs.Remove(key); else Inputs.Set(key, description, value);
     }
-    private void SampleChanged(ChangeEventArgs args) { _sample = args.Value?.ToString() ?? ""; _sampleNode = null; _hintsAvailable = false; _canvasInput = _canvasOutput = null; _preview = null; _revision++; }
+    private void SampleChanged(ChangeEventArgs args) { _sample = args.Value?.ToString() ?? ""; _sampleNode = null; _hintsAvailable = false; _mappingHintsSource = null; _canvasInput = _canvasOutput = null; _preview = null; _revision++; }
     private void SampleFormatChanged(ChangeEventArgs args)
     {
         var format = args.Value?.ToString();
         if (format is not ("Json" or "Xml") || format == _sampleFormat) return;
-        _sampleFormat = format; _sampleNode = null; _hintsAvailable = false; _canvasInput = _canvasOutput = null; _preview = null; _error = _notice = null; _revision++;
+        _sampleFormat = format; _sampleNode = null; _hintsAvailable = false; _mappingHintsSource = null; _canvasInput = _canvasOutput = null; _preview = null; _error = _notice = null; _revision++;
     }
     private void DiscoverSample()
     {
-        _canvasInput = _canvasOutput = null; _revision++;
+        _mappingHintsSource = null; _canvasInput = _canvasOutput = null; _revision++;
         try
         {
             var sample = StructuredXmlShapeDraft.ReadSample(_sample, _sampleFormat, _lifetime.Token);
@@ -348,9 +407,27 @@
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { _sampleNode = null; _hintsAvailable = false; _error = "Cannot discover source choices: " + ex.Message; }
     }
+    private void DiscoverMappingOutputs()
+    {
+        if (_busy || _stale || !(MappingEditorActive ?? true) || !ScopeCurrent()) return;
+        if (_sampleFormat != "Json") { _error = "Choose JSON sample format to inspect outputs from the current map."; return; }
+        try
+        {
+            var source = MappingJson ?? throw new ArgumentException("No current map is available.");
+            var hints = SharedMappingOutputHints.Create(source);
+            _sampleNode = hints; _hintsAvailable = true; _mappingHintsSource = source;
+            _canvasInput = _canvasOutput = null; _preview = null; _error = null; _revision++;
+            _notice = "Source choices were derived from the current map; runtime values and presence are not guaranteed. The sample and shape were not changed.";
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            _error = "Cannot discover current map outputs: " + ex.Message;
+        }
+    }
     private TreeMappingNodeDetails SampleDetails(JsonNode? sample, string path)
-        => new(StructuredXmlShapeDraft.SampleKind(sample, path), _sampleFormat == "Xml"
-            ? "Expanded-name XML selector path; sample data is a hint and does not validate an XSD."
+        => new(StructuredXmlShapeDraft.SampleKind(sample, path), _mappingHintsSource is not null
+            ? "Map output hint; scalar types and runtime presence are not guaranteed."
+            : _sampleFormat == "Xml" ? "Expanded-name XML selector path; sample data is a hint and does not validate an XSD."
             : "Type observed in the sample only; runtime values are checked separately.");
     private void SelectElement(ChangeEventArgs args) => ResetCanvasSelection(args.Value?.ToString() ?? "0");
     private StructuredXmlShapeDraft.Entry? SelectedEntry => _draft is null ? null : StructuredXmlShapeDraft.Entries(_draft).FirstOrDefault(entry => entry.Key == _selectedKey);

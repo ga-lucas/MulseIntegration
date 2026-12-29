@@ -28,7 +28,7 @@ public sealed class ImportedMapWorkflowTests
     public async Task BizTalkImport_SharedMapCanBeEditedAndReopenedWithoutChangingNativeFlow()
     {
         var token = TestContext.Current.CancellationToken;
-        var directory = Path.Combine(Path.GetTempPath(), "mulse-import-browser-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(Directory.GetCurrentDirectory(), "mulse-import-browser-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var database = Path.Combine(directory, "workspace.db");
         var keyVariable = "MULSE_BROWSER_TEST_KEY_" + Guid.NewGuid().ToString("N");
@@ -60,12 +60,17 @@ public sealed class ImportedMapWorkflowTests
             Assert.Equal(new[] { "request" }, statement.InputMessages);
             Assert.Equal("result", statement.MessageName);
             var choice = Assert.Single(RenderDispatchDefinition.Read(definition.RenderChoicesJson!), item => item.Value == "Acme.Partner.Maps.OrderToResult");
-            Assert.Equal("xml-mapping-render", choice.Module);
+            Assert.Equal("structured-xml-map-render", choice.Module);
             var referenceToken = choice.Settings["mappingJson"];
             Assert.StartsWith("{{config:biztalk-map.", referenceToken);
             var reference = referenceToken[9..^2];
+            var shapeToken = choice.Settings["shapeJson"];
+            Assert.StartsWith("{{config:biztalk-map.", shapeToken);
+            var shapeReference = shapeToken[9..^2];
+            Assert.NotEqual(reference, shapeReference);
             var store = app.Services.GetRequiredService<IRuntimeConfigurationStore>();
-            var original = Assert.IsType<string>(store.TryGetConfigValue(reference));
+            var originalMap = Assert.IsType<string>(store.TryGetConfigValue(reference));
+            var original = Assert.IsType<string>(store.TryGetConfigValue(shapeReference));
             await store.DeleteConfigValueAsync(reference, token);
             using var duplicate = await client.PostAsJsonAsync("/api/biztalk-import/flows", new CreateImportedBizTalkFlowRequest
             {
@@ -74,7 +79,7 @@ public sealed class ImportedMapWorkflowTests
             }, token);
             Assert.False(duplicate.IsSuccessStatusCode);
             Assert.Null(store.TryGetConfigValue(reference));
-            await store.SetConfigValueAsync(reference, original, token);
+            await store.SetConfigValueAsync(reference, originalMap, token);
 
             playwright = await Playwright.CreateAsync();
             browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
@@ -82,15 +87,15 @@ public sealed class ImportedMapWorkflowTests
             {
                 var page = await context.NewPageAsync();
                 await page.GotoAsync("/config-values");
-                await page.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
+                await page.GetByRole(AriaRole.Row).Filter(new() { HasText = shapeReference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML shape visually" }).ClickAsync();
                 var editor = page.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
-                await editor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
-                await editor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
-                var root = editor.GetByLabel("XML target root");
-                await Expect(root).ToHaveValueAsync("tn1:Result");
-                await root.FillAsync("tn1:Invoice");
-                await root.BlurAsync();
-                Assert.Equal(original, store.TryGetConfigValue(reference));
+                await editor.GetByText("Output settings", new() { Exact = true }).ClickAsync();
+                var root = editor.GetByLabel("XML shape element name");
+                await Expect(root).ToHaveValueAsync("{urn:target}Result");
+                await root.FillAsync("{urn:target}Invoice");
+                Assert.Equal(original, store.TryGetConfigValue(shapeReference));
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Validate and apply shape" }).ClickAsync();
+                Assert.Equal(original, store.TryGetConfigValue(shapeReference));
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Review shared map save" }).ClickAsync();
                 await editor.GetByRole(AriaRole.Button, new() { Name = "Confirm shared map save" }).ClickAsync();
                 await Expect(page.GetByText("Saved shared map", new() { Exact = false })).ToBeVisibleAsync();
@@ -98,10 +103,12 @@ public sealed class ImportedMapWorkflowTests
             await BrowserHarnessHost.StopAsync(app, token);
             app = null;
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
-            var saved = Assert.IsType<string>(app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(reference));
+            var reopenedStore = app.Services.GetRequiredService<IRuntimeConfigurationStore>();
+            var saved = Assert.IsType<string>(reopenedStore.TryGetConfigValue(shapeReference));
             Assert.NotEqual(original, saved);
+            Assert.Equal(originalMap, reopenedStore.TryGetConfigValue(reference));
             Assert.Equal(flowJson, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Augments.Single().Settings["flowJson"]);
-            var output = XDocument.Parse(new XmlMappingEngine(saved).Transform("<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", cancellationToken: token));
+            var output = await RenderAsync(app, choice.Module, choice.Settings, "<Order xmlns='urn:source' code='A'><Id>42</Id></Order>", token);
             Assert.Equal(XName.Get("Invoice", "urn:target"), output.Root!.Name);
             Assert.Equal("42", output.Root.Element("Number")!.Value);
 
@@ -127,7 +134,8 @@ public sealed class ImportedMapWorkflowTests
             Assert.Equal("browser-map-group", nativePayload.Metadata["group"]);
             Assert.Equal("browser-map-message", nativePayload.Metadata["messageId"]);
             Assert.Equal("input", nativePayload.Metadata["channel"]);
-            Assert.Equal("xml-mapping-render", nativePayload.Metadata["renderedBy"]);
+            Assert.Equal("structured-xml-map-render", nativePayload.Metadata["renderedBy"]);
+            Assert.Equal("structured-xml-map-render", nativePayload.Metadata["mappedBy"]);
             Assert.Equal("Xml", nativePayload.Metadata["renderedFormat"]);
             await orchestrationStore.DeleteAsync(flow.Id, correlationKey, token);
 
@@ -138,23 +146,30 @@ public sealed class ImportedMapWorkflowTests
                 SuggestedFlowId = candidate.SuggestedFlowId, NewFlowId = "imported-map-copy"
             }, token);
             Assert.Equal(HttpStatusCode.Created, reimport.StatusCode);
-            Assert.Equal(saved, app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(reference));
+            Assert.Equal(saved, app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(shapeReference));
             var copy = app.Services.GetRequiredService<IFlowDefinitionService>().GetById("imported-map-copy");
             Assert.False(copy.Enabled);
             var copyDefinition = NativeFlowDefinition.Read(copy.Augments.Single().Settings["flowJson"], allowBlocked: true);
-            Assert.Equal(referenceToken, Assert.Single(RenderDispatchDefinition.Read(copyDefinition.RenderChoicesJson!), item => item.Value == choice.Value).Settings["mappingJson"]);
+            var copyChoice = Assert.Single(RenderDispatchDefinition.Read(copyDefinition.RenderChoicesJson!), item => item.Value == choice.Value);
+            Assert.Equal(referenceToken, copyChoice.Settings["mappingJson"]);
+            Assert.Equal(shapeToken, copyChoice.Settings["shapeJson"]);
             await using var reopened = await browser.NewContextAsync(new() { BaseURL = Address(app).ToString() });
             var reopenedPage = await reopened.NewPageAsync();
             await reopenedPage.GotoAsync("/config-values");
-            await reopenedPage.GetByRole(AriaRole.Row).Filter(new() { HasText = reference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML map visually" }).ClickAsync();
+            await reopenedPage.GetByRole(AriaRole.Row).Filter(new() { HasText = shapeReference }).GetByRole(AriaRole.Button, new() { Name = "Edit XML shape visually" }).ClickAsync();
             var reopenedEditor = reopenedPage.GetByRole(AriaRole.Region, new() { Name = "Stored map editor" });
-            await reopenedEditor.GetByRole(AriaRole.Button, new() { Name = "Protocol", Exact = true }).ClickAsync();
-            await reopenedEditor.GetByText("Map settings - roots, namespaces and validation").ClickAsync();
-            await Expect(reopenedEditor.GetByLabel("XML target root")).ToHaveValueAsync("tn1:Invoice");
+            await reopenedEditor.GetByText("Output settings", new() { Exact = true }).ClickAsync();
+            await Expect(reopenedEditor.GetByLabel("XML shape element name")).ToHaveValueAsync("{urn:target}Invoice");
             var sourcePath = Path.Combine(directory, "Order.xsd");
             var mapPath = Path.Combine(directory, "OrderToResult.btm");
             await File.WriteAllTextAsync(sourcePath, (await File.ReadAllTextAsync(sourcePath, token)).Replace("name='Id'", "name='Alternate'", StringComparison.Ordinal), token);
-            await File.WriteAllTextAsync(mapPath, (await File.ReadAllTextAsync(mapPath, token)).Replace("local-name()='Id'", "local-name()='Alternate'", StringComparison.Ordinal), token);
+            var targetPath = Path.Combine(directory, "Result.xsd");
+            await File.WriteAllTextAsync(targetPath, (await File.ReadAllTextAsync(targetPath, token)).Replace("name='Result'", "name='Receipt'", StringComparison.Ordinal), token);
+            var changedMap = (await File.ReadAllTextAsync(mapPath, token))
+                .Replace("local-name()='Id'", "local-name()='Alternate'", StringComparison.Ordinal)
+                .Replace("local-name()='Result'", "local-name()='Receipt'", StringComparison.Ordinal)
+                .Replace("RootNode_Name=\"Result\"", "RootNode_Name=\"Receipt\"", StringComparison.Ordinal);
+            await File.WriteAllTextAsync(mapPath, changedMap, token);
             var import = new CreateImportedBizTalkFlowRequest
             {
                 SourcePath = project, GenerateNativeFlow = true, DeriveNativeMapChoices = true, SuggestedFlowId = candidate.SuggestedFlowId
@@ -163,23 +178,25 @@ public sealed class ImportedMapWorkflowTests
             planResponse.EnsureSuccessStatusCode();
             var plan = await planResponse.Content.ReadFromJsonAsync<BizTalkUpdatePlan>(token);
             Assert.NotNull(plan);
-            var piece = Assert.Single(plan.Pieces, item => item.Key == "config:" + reference);
+            var piece = Assert.Single(plan.Pieces, item => item.Key == "config:" + shapeReference);
             Assert.Equal(BizTalkUpdatePieceState.Conflict, piece.State);
+            var mapPiece = Assert.Single(plan.Pieces, item => item.Key == "config:" + reference);
+            Assert.Equal(BizTalkUpdatePieceState.UpdateInPlace, mapPiece.State);
             Assert.False(string.IsNullOrWhiteSpace(plan.ReviewToken));
-            var update = new UpdateImportedBizTalkFlowRequest { Import = import, ReplacePieces = [piece.Key], ReviewToken = plan.ReviewToken };
+            var update = new UpdateImportedBizTalkFlowRequest { Import = import, ReplacePieces = [piece.Key, mapPiece.Key], ReviewToken = plan.ReviewToken };
             var currentStore = app.Services.GetRequiredService<IRuntimeConfigurationStore>();
             using var invalidResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update with { ReviewToken = "invalid" }, token);
             Assert.False(invalidResponse.IsSuccessStatusCode);
-            Assert.Equal(saved, currentStore.TryGetConfigValue(reference));
-            await currentStore.SetConfigValueAsync(reference, "changed since review", token);
+            Assert.Equal(saved, currentStore.TryGetConfigValue(shapeReference));
+            await currentStore.SetConfigValueAsync(shapeReference, "changed since review", token);
             using var staleResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update, token);
             Assert.False(staleResponse.IsSuccessStatusCode);
-            Assert.Equal("changed since review", currentStore.TryGetConfigValue(reference));
+            Assert.Equal("changed since review", currentStore.TryGetConfigValue(shapeReference));
             Assert.Equal(flowJson, app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Augments.Single().Settings["flowJson"]);
-            await currentStore.SetConfigValueAsync(reference, saved, token);
+            await currentStore.SetConfigValueAsync(shapeReference, saved, token);
             using var revertedResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update, token);
             Assert.False(revertedResponse.IsSuccessStatusCode);
-            Assert.Equal(saved, currentStore.TryGetConfigValue(reference));
+            Assert.Equal(saved, currentStore.TryGetConfigValue(shapeReference));
             using var refreshedPlanResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update-plan", import, token);
             refreshedPlanResponse.EnsureSuccessStatusCode();
             var refreshedPlan = await refreshedPlanResponse.Content.ReadFromJsonAsync<BizTalkUpdatePlan>(token);
@@ -187,14 +204,19 @@ public sealed class ImportedMapWorkflowTests
             using var updateResponse = await reimportClient.PostAsJsonAsync($"/api/biztalk-import/flows/{flow.Id}/update", update with { ReviewToken = refreshedPlan.ReviewToken }, token);
             updateResponse.EnsureSuccessStatusCode();
             var updatedMap = Assert.IsType<string>(app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(reference));
-            Assert.NotEqual(saved, updatedMap);
-            var updatedOutput = XDocument.Parse(new XmlMappingEngine(updatedMap).Transform("<Order xmlns='urn:source' code='A'><Alternate>99</Alternate></Order>", cancellationToken: token));
-            Assert.Equal("99", updatedOutput.Root!.Element("Number")!.Value);
+            Assert.NotEqual(originalMap, updatedMap);
+            var updatedShape = Assert.IsType<string>(app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(shapeReference));
+            Assert.NotEqual(saved, updatedShape);
+            var updatedOutput = await RenderAsync(app, choice.Module, choice.Settings, "<Order xmlns='urn:source' code='A'><Alternate>99</Alternate></Order>", token);
+            Assert.Equal(XName.Get("Receipt", "urn:target"), updatedOutput.Root!.Name);
+            Assert.Equal("A", updatedOutput.Root.Attribute("code")!.Value);
+            Assert.Equal("99", updatedOutput.Root.Element("Number")!.Value);
             Assert.False(app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id).Enabled);
             await BrowserHarnessHost.StopAsync(app, token);
             app = null;
             app = await BrowserHarnessHost.StartAsync(["--urls", "http://127.0.0.1:0"], "Development", token, database, keyVariable);
             Assert.Equal(updatedMap, app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(reference));
+            Assert.Equal(updatedShape, app.Services.GetRequiredService<IRuntimeConfigurationStore>().TryGetConfigValue(shapeReference));
             var updatedFlow = app.Services.GetRequiredService<IFlowDefinitionService>().GetById(flow.Id);
             Assert.False(updatedFlow.Enabled);
             Assert.NotEqual(flow.Migration!.Origin!.ImportedUtc, updatedFlow.Migration!.Origin!.ImportedUtc);
@@ -276,6 +298,14 @@ public sealed class ImportedMapWorkflowTests
             }
             if (Directory.Exists(directory)) Directory.Delete(directory);
         }
+    }
+
+    private static async Task<XDocument> RenderAsync(WebApplication app, string module, IReadOnlyDictionary<string, string> settings, string xml, CancellationToken token)
+    {
+        var input = new IntegrationBatch([new IntegrationPayload("Order.xml", BinaryData.FromString(xml), "application/xml", new Dictionary<string, string>())]);
+        var result = await app.Services.GetRequiredService<IRenderModuleInvoker>().RenderAsync(module,
+            new FlowExecutionContext("browser-map", Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow), input, settings, token);
+        return XDocument.Parse(Assert.Single(result.Payloads).GetText());
     }
 
     private sealed class RejectingAugmentInvoker : IAugmentModuleInvoker

@@ -4,16 +4,48 @@
 @inject IMulseApiClient ApiClient
 @implements IDisposable
 
+<CascadingValue @key="Inputs" Value="Inputs" IsFixed="true">
+<CascadingValue @key="_workspace" Value="_workspace" IsFixed="true">
+<CascadingValue @key="_workspaceScope?.Identity" Value="_workspaceScope" IsFixed="true">
 <section class="structured-xml-map-editor" aria-label="Structured XML mapping workspace">
     <p class="field-hint">This map uses the shared structured-data engine, not the legacy XML map/XSLT compiler. It parses XML into an explicit tree, maps fields with xml:/ selectors, then builds the output from a separate XML shape. Existing maps are not converted or changed.</p>
+    @if (_ownerError is not null) { <p class="status-banner error" role="alert">@_ownerError</p> }
+    <SharedBizTalkMapImport Owner="Settings" Workspace="_workspace" Scope="_workspaceScope!" Inputs="Inputs" ReviewRequested="ReviewImport" />
+    @if (_importReview is not null)
+    {
+        <div role="alert">
+            <p>Replace this owner's mapping, shape and required source root with the reviewed proposal? Existing runtime XSD contracts and other settings remain unchanged. Stored references, if present, will be replaced in this flow; their stored values will not be changed. Save the flow to persist the replacement.</p>
+            <button type="button" class="secondary-button" @onclick="ApplyImportAsync">Confirm shared map replacement</button>
+            <button type="button" class="secondary-button" @onclick="CancelImport">Cancel replacement</button>
+        </div>
+    }
+    @if (_importUndo is not null)
+    {
+        <button type="button" class="secondary-button" @onclick="UndoImportAsync">Undo shared map import</button>
+    }
+    @if (StoredMapReference.IsStoredDefinition(Settings.GetValueOrDefault("mappingJson")) || StoredMapReference.IsStoredDefinition(Settings.GetValueOrDefault("shapeJson")))
+    {
+        <p role="status">This map uses a shared stored configuration value rather than inline source. <a href="/config-values" target="_blank" rel="noopener">Open configuration in a new tab</a> to inspect or edit the referenced values. Changes affect every flow using them; this flow draft is unchanged. Preview does not resolve stored values.</p>
+        <StructuredXmlSchemaContractsEditor Settings="Settings" Changed="OnContractsChanged" />
+    }
+    else
+    {
     <details open>
         <summary>1. Map XML source fields to a record</summary>
         <p class="field-hint">Discover paths from a raw XML sample in Protocol. The sample parser is used for inspection only; this render step parses each production input itself.</p>
-        <ParsedDataMappingEditor Settings="_mappingSettings" Sources="_sampleParsers" TransformModules="TransformModules" References="References" FixedInputFormat="Json" HideSourceSelector="true" MappingJsonChanged="OnMappingJsonChanged" />
+        <button type="button" class="secondary-button" disabled="@(_schemaBusy || !Settings.ContainsKey("sourceSchemasJson"))" @onclick="InspectSourceSchemasAsync">Discover source paths from attached XSDs</button>
+        <p class="field-hint">Attach a source XSD bundle below first. Inspection supplies transient paths for Design; validation remains controlled by the contract settings. Unsupported schema constructs are not projected.</p>
+        @if (_schemaError is not null) { <p class="status-banner error" role="alert">@_schemaError</p> }
+        @if (_schemaNotice is not null) { <p role="status">@_schemaNotice</p> }
+        <ParsedDataMappingEditor Settings="_mappingSettings" Sources="_sampleParsers" TransformModules="TransformModules" References="References" AdditionalSourceHints="_schemaHints" FixedInputFormat="Json" HideSourceSelector="true" MappingJsonChanged="OnMappingJsonChanged" />
     </details>
     <details open>
         <summary>2. Build XML from the mapped record</summary>
-        <StructuredXmlShapeEditor Owner="Settings" Value='@Settings.GetValueOrDefault("shapeJson", "")' ValueChanged="SetShapeAsync" References="References" />
+        <button type="button" class="secondary-button" disabled="@(_schemaBusy || !Settings.ContainsKey("targetSchemasJson"))" @onclick="InspectTargetSchemasAsync">Discover output names from attached XSDs</button>
+        <p class="field-hint">Attach a target XSD bundle below first. Inspection offers scoped names, not generated connections or validation changes.</p>
+        @if (_targetSchemaError is not null) { <p class="status-banner error" role="alert">@_targetSchemaError</p> }
+        @if (_targetSchemaNotice is not null) { <p role="status">@_targetSchemaNotice</p> }
+        <StructuredXmlShapeEditor Owner="Settings" Value='@Settings.GetValueOrDefault("shapeJson", "")' ValueChanged="SetShapeAsync" References="References" TargetSchema="_targetSchemaTree" MappingJson="@_mappingJson" />
     </details>
     <StructuredXmlSchemaContractsEditor Settings="Settings" Changed="OnContractsChanged" />
     <details>
@@ -30,13 +62,33 @@
             @foreach (var output in preview.Outputs) { <pre aria-label="Structured XML map output">@output.Content</pre> }
         }
     </details>
+    }
 </section>
+</CascadingValue>
+</CascadingValue>
+</CascadingValue>
 
 @code {
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
     [Parameter] public IReadOnlyList<ModuleViewModel> TransformModules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
+    [CascadingParameter] public PendingMappingInputs? SharedInputs { get; set; }
+    [CascadingParameter] public MappingWorkspaceSession? MappingWorkspace { get; set; }
+    [CascadingParameter] public MappingOwnerScope? ParentOwnerScope { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+
+    private readonly PendingMappingInputs _localInputs = new();
+    private PendingMappingInputs Inputs => SharedInputs ?? _localInputs;
+    private readonly MappingWorkspaceSession _localWorkspace = new();
+    private MappingWorkspaceSession _workspace = default!;
+    private MappingOwnerScope? _workspaceScope;
+    private MappingOwnerIdentity? _parentIdentity;
+    private string? _settingsSnapshot;
+    private SharedMapImportReview? _importReview;
+    private ImportUndo? _importUndo;
+    private sealed record SettingValue(bool Exists, string? Value);
+    private sealed record ImportUndo(SettingValue Mapping, SettingValue Shape, SettingValue Root, MappingOperationTicket Ticket, long InputRevision);
 
     private static readonly IReadOnlyList<ParsedMappingSourceViewModel> _sampleParsers =
         [new("structured-xml-map-sample", "structured-xml-parse", new Dictionary<string, string>())];
@@ -46,15 +98,50 @@
     private string _sample = "", _expected = "";
     private int _previewRevision;
     private bool _allowTrustedPlugins, _busy, _disposed;
-    private string? _error;
+    private string? _error, _ownerError;
     private MappingRuntimePreviewResponseViewModel? _preview;
     private CancellationTokenSource? _previewCancellation;
+    private readonly CancellationTokenSource _lifetime = new();
+    private Dictionary<string, string>? _schemaOwner;
+    private MappingWorkspaceSession? _schemaWorkspace;
+    private MappingOwnerIdentity? _schemaScope;
+    private string? _schemaSource, _schemaError, _schemaNotice, _targetSchemaError, _targetSchemaNotice;
+    private IReadOnlyList<string> _schemaHints = [];
+    private XmlSchemaTreeViewModel? _targetSchemaTree;
+    private int _schemaRevision;
+    private bool _schemaBusy;
 
     protected override void OnParametersSet()
     {
+        if (_disposed) return;
+        if (_localWorkspace.DraftId == Guid.Empty) _localWorkspace.BeginDraft("structured-xml-map");
+        var workspace = MappingWorkspace ?? _localWorkspace;
+        var parent = MappingWorkspace is null ? workspace.Root : ParentOwnerScope ?? workspace.Root;
+        var snapshot = JsonSerializer.Serialize(Settings);
+        var previousScope = _workspaceScope;
+        var scope = workspace.GetOwner(parent, Settings, "structured-xml-map", snapshot);
+        var changed = !ReferenceEquals(_workspace, workspace) || _parentIdentity != parent.Identity
+            || previousScope?.Identity != scope.Identity || previousScope?.Revision != scope.Revision || _settingsSnapshot != snapshot;
+        _workspace = workspace;
+        _parentIdentity = parent.Identity;
+        _workspaceScope = scope;
+        _settingsSnapshot = snapshot;
+        RefreshSchemaOwner();
+        _workspace.SetCapabilities(scope.Identity,
+        [
+            new("ImportSharedMap", MappingCapabilityStatus.Editable, ""),
+            new("InspectSharedSourceSchema", MappingCapabilityStatus.Editable, "")
+        ]);
+        if (changed) { _importReview = null; _importUndo = null; }
         var mappingJson = Settings.GetValueOrDefault("mappingJson", "");
         var shapeJson = Settings.GetValueOrDefault("shapeJson", "");
-        if (_disposed || ReferenceEquals(_owner, Settings) && _mappingJson == mappingJson && _shapeJson == shapeJson) return;
+        if (!changed && ReferenceEquals(_owner, Settings) && _mappingJson == mappingJson && _shapeJson == shapeJson) return;
+        if (!ReferenceEquals(_owner, Settings))
+        {
+            _sample = _expected = "";
+            _allowTrustedPlugins = false;
+            _ownerError = null;
+        }
         _owner = Settings;
         _mappingJson = mappingJson;
         _shapeJson = shapeJson;
@@ -65,27 +152,191 @@
         InvalidatePreview();
     }
 
+    private bool SourceCurrent() => ReferenceEquals(_owner, Settings)
+        && _workspaceScope is not null && _workspaceScope.Identity.DraftId == _workspace.DraftId
+        && _workspace.Get(_workspaceScope.Identity).Revision == _workspaceScope.Revision
+        && _settingsSnapshot == JsonSerializer.Serialize(Settings)
+        && Settings.GetValueOrDefault("mappingJson", "") == _mappingJson
+        && Settings.GetValueOrDefault("shapeJson", "") == _shapeJson;
+
     private async Task OnMappingJsonChanged(string value)
     {
         if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        if (!SourceCurrent() || _mappingSettings.GetValueOrDefault("mappingJson", "") != value)
+        {
+            InvalidatePreview();
+            _ownerError = "The XML map or shape changed while this edit was pending. Reopen the current source before editing again.";
+            return;
+        }
+        _ownerError = null;
         Settings["mappingJson"] = _mappingSettings["mappingJson"] = _mappingJson = value;
-        InvalidatePreview();
-        await Changed.InvokeAsync();
+        await PublishMutationAsync(_mappingSettings);
     }
 
     private async Task SetShapeAsync(string value)
     {
         if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        if (!SourceCurrent())
+        {
+            InvalidatePreview();
+            _ownerError = "The XML map or shape changed while this edit was pending. Reopen the current source before editing again.";
+            return;
+        }
+        _ownerError = null;
         Settings["shapeJson"] = _shapeJson = value;
-        InvalidatePreview();
-        await Changed.InvokeAsync();
+        await PublishMutationAsync(Settings);
     }
 
     private async Task OnContractsChanged()
     {
         if (_disposed || !ReferenceEquals(_owner, Settings)) return;
+        RefreshSchemaOwner();
+        await PublishMutationAsync();
+    }
+
+    private void RefreshSchemaOwner()
+    {
+        var source = JsonSerializer.Serialize(new[] { Settings.GetValueOrDefault("sourceSchemasJson"), Settings.GetValueOrDefault("targetSchemasJson") });
+        if (ReferenceEquals(_schemaOwner, Settings) && ReferenceEquals(_schemaWorkspace, _workspace)
+            && _schemaScope == _workspaceScope?.Identity && _schemaSource == source) return;
+        _schemaOwner = Settings;
+        _schemaWorkspace = _workspace;
+        _schemaScope = _workspaceScope?.Identity;
+        _schemaSource = source;
+        _schemaRevision++;
+        _schemaHints = [];
+        _targetSchemaTree = null;
+        _schemaError = _schemaNotice = _targetSchemaError = _targetSchemaNotice = null;
+        _schemaBusy = false;
+    }
+
+    private Task InspectSourceSchemasAsync() => InspectSchemasAsync(true);
+    private Task InspectTargetSchemasAsync() => InspectSchemasAsync(false);
+
+    private async Task InspectSchemasAsync(bool source)
+    {
+        if (_disposed || _schemaBusy || !SourceCurrent()) return;
+        var owner = Settings;
+        var workspace = _workspace;
+        var snapshot = JsonSerializer.Serialize(Settings);
+        var revision = ++_schemaRevision;
+        var ticket = workspace.BeginOperation(_workspaceScope!.Identity, "InspectSharedSourceSchema", snapshot);
+        _schemaBusy = true;
+        if (source) _schemaError = _schemaNotice = null; else _targetSchemaError = _targetSchemaNotice = null;
+        bool Current() => !_disposed && revision == _schemaRevision && ReferenceEquals(owner, Settings)
+            && ReferenceEquals(workspace, _workspace) && SourceCurrent() && workspace.IsCurrent(ticket, JsonSerializer.Serialize(Settings));
+        try
+        {
+            var side = source ? "source" : "target";
+            var key = source ? "sourceSchemasJson" : "targetSchemasJson";
+            var schemas = JsonSerializer.Deserialize<List<string>>(Settings.GetValueOrDefault(key, ""));
+            if (schemas is null || schemas.Count == 0) throw new ArgumentException($"Attach at least one {side} XSD before inspection.");
+            var tree = await ApiClient.AnalyzeXmlMappingSchemasAsync(new(schemas), _lifetime.Token);
+            var hints = source ? StructuredXmlSchemaHints.SourcePaths(tree) : null;
+            if (!Current()) return;
+            var unsupported = tree.Roots.SelectMany(root => root.Fields).Count(field => field.UnsupportedReason is not null);
+            var omission = unsupported == 0 ? "" : $"{unsupported} unsupported schema field(s) were omitted. ";
+            if (source)
+            {
+                _schemaHints = hints!;
+                _schemaNotice = $"Discovered {hints!.Count} source path(s) from the attached XSDs. " + omission
+                    + "These paths are transient; schema validation settings are unchanged.";
+            }
+            else
+            {
+                _targetSchemaTree = tree;
+                _targetSchemaNotice = "Target schema names are available in the shape editor. " + omission
+                    + "These names are transient; schema validation settings are unchanged.";
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or HttpRequestException or InvalidOperationException or NotSupportedException or TaskCanceledException)
+        {
+            if (Current())
+            {
+                if (source) { _schemaHints = []; _schemaError = "Unable to inspect source XSDs: " + exception.Message; }
+                else { _targetSchemaTree = null; _targetSchemaError = "Unable to inspect target XSDs: " + exception.Message; }
+            }
+        }
+        finally { if (revision == _schemaRevision) _schemaBusy = false; }
+    }
+
+    private async Task<MappingOperationTicket> PublishMutationAsync(object? child = null)
+    {
+        _importReview = null;
+        _importUndo = null;
         InvalidatePreview();
-        await Changed.InvokeAsync();
+        _settingsSnapshot = JsonSerializer.Serialize(Settings);
+        _workspaceScope = child is null ? _workspace.RecordMutation(_workspaceScope!.Identity, _settingsSnapshot)
+            : _workspace.RecordChildMutation(_workspaceScope!.Identity, child, _settingsSnapshot);
+        var ticket = _workspace.BeginOperation(_workspaceScope.Identity, "ImportSharedMap", _settingsSnapshot);
+        await _workspace.PropagateMutationAsync(ticket, () => Changed.InvokeAsync());
+        return ticket;
+    }
+
+    private bool CurrentImport(SharedMapImportReview review) => !_disposed && (MappingEditorActive ?? true) && review.IsProposalCurrent()
+        && ReferenceEquals(review.Owner, Settings) && ReferenceEquals(review.Workspace, _workspace)
+        && ReferenceEquals(review.Inputs, Inputs) && !Inputs.HasEntries && Inputs.Revision == review.InputRevision
+        && _workspaceScope?.Identity == review.Ticket.Owner
+        && _workspace.IsCurrent(review.Ticket, JsonSerializer.Serialize(Settings));
+
+    private void ReviewImport(SharedMapImportReview review)
+    {
+        if (!CurrentImport(review)) { _ownerError = "The owner or pending inputs changed. Create the proposal again."; return; }
+        _ownerError = null;
+        _importReview = review;
+    }
+
+    private void CancelImport() => _importReview = null;
+    private SettingValue CaptureSetting(string key) => Settings.TryGetValue(key, out var value) ? new(true, value) : new(false, null);
+    private void RestoreSetting(string key, SettingValue value)
+    {
+        if (value.Exists) Settings[key] = value.Value!; else Settings.Remove(key);
+    }
+
+    private async Task ApplyImportAsync()
+    {
+        var review = _importReview;
+        _importReview = null;
+        if (review is null) return;
+        if (!CurrentImport(review)) { _ownerError = "The owner or pending inputs changed. Create the proposal again."; return; }
+        var mapping = CaptureSetting("mappingJson");
+        var shape = CaptureSetting("shapeJson");
+        var root = CaptureSetting("sourceRoot");
+        Settings["mappingJson"] = _mappingSettings["mappingJson"] = _mappingJson = review.Proposal.Shared.MappingJson;
+        Settings["shapeJson"] = _shapeJson = review.Proposal.Shared.ShapeJson;
+        if (review.Proposal.Shared.SourceRoot is { } sourceRoot) Settings["sourceRoot"] = sourceRoot;
+        else Settings.Remove("sourceRoot");
+        var owner = Settings;
+        var workspace = _workspace;
+        var inputs = Inputs;
+        var inputRevision = inputs.Revision;
+        var ticket = await PublishMutationAsync();
+        if (!_disposed && ReferenceEquals(owner, Settings) && ReferenceEquals(workspace, _workspace)
+            && ReferenceEquals(inputs, Inputs) && inputRevision == Inputs.Revision
+            && workspace.IsCurrent(ticket, JsonSerializer.Serialize(Settings)))
+            _importUndo = new(mapping, shape, root, ticket, inputRevision);
+        _ownerError = null;
+    }
+
+    private async Task UndoImportAsync()
+    {
+        var undo = _importUndo;
+        if (undo is null) return;
+        if (_disposed || !(MappingEditorActive ?? true) || !ReferenceEquals(_owner, Settings) || Inputs.HasEntries
+            || Inputs.Revision != undo.InputRevision || !_workspace.IsCurrent(undo.Ticket, JsonSerializer.Serialize(Settings)))
+        {
+            _importUndo = null;
+            _ownerError = "The owner or pending inputs changed; the import cannot be undone here.";
+            return;
+        }
+        RestoreSetting("mappingJson", undo.Mapping);
+        RestoreSetting("shapeJson", undo.Shape);
+        RestoreSetting("sourceRoot", undo.Root);
+        _mappingJson = _mappingSettings["mappingJson"] = Settings.GetValueOrDefault("mappingJson", "");
+        _shapeJson = Settings.GetValueOrDefault("shapeJson", "");
+        await PublishMutationAsync();
+        _ownerError = null;
     }
 
     private void SampleChanged(ChangeEventArgs args) { _sample = args.Value?.ToString() ?? ""; InvalidatePreview(); }
@@ -138,6 +389,8 @@
     {
         if (_disposed) return;
         _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = null;

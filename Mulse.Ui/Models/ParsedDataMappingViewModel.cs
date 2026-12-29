@@ -27,10 +27,13 @@ public sealed class ParsedDataFieldViewModel
     public List<ParsedDataTransformInputViewModel> TransformInputs { get; set; } = [];
     public ParsedDataFormulaExpression? Formula { get; set; }
     public ParsedDataFormulaExpression? FormulaCondition { get; set; }
+    public ParsedDataFormulaExpression? ItemCondition { get; set; }
     [JsonIgnore]
     public string FormulaText { get; set; } = string.Empty;
     [JsonIgnore]
     public string FormulaConditionText { get; set; } = string.Empty;
+    [JsonIgnore]
+    public string ItemConditionText { get; set; } = string.Empty;
     public string SourceScope { get; set; } = "Current";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool EmitObjectOnNull { get; set; }

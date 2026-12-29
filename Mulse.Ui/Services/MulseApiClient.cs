@@ -335,6 +335,12 @@ public sealed class MulseApiClient(HttpClient httpClient, IHttpClientFactory? cl
         return await ReadRequiredAsync<NativeMapConversionViewModel>(response, cancellationToken, "native XML map proposal").ConfigureAwait(false);
     }
 
+    public async Task<BizTalkSharedMapConversionViewModel> ImportSharedXmlMappingAsync(XmlMappingImportRequestViewModel request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/import-shared", request, cancellationToken).ConfigureAwait(false);
+        return await ReadRequiredAsync<BizTalkSharedMapConversionViewModel>(response, cancellationToken, "shared XML map proposal").ConfigureAwait(false);
+    }
+
     public async Task<SharedXmlMappingConversionViewModel> ProposeSharedXmlMappingConversionAsync(XmlMappingSharedConversionRequestViewModel request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/flow-designer/xml-mapping/shared-conversion", request, cancellationToken).ConfigureAwait(false);

@@ -503,7 +503,7 @@ public sealed class TreeMappingCanvasTests
             await renderer.ClickButtonAsync(root, "Review removing selected connection");
             await renderer.ClickButtonAsync(root, "Confirm change");
             Assert.Empty(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields);
-            Assert.Contains("at least one field", Assert.Throws<ArgumentException>(() => ParsedDataMapping.Map(settings["mappingJson"], "{\"order\":{\"id\":\"42\"}}", "Json", TestContext.Current.CancellationToken)).Message);
+            Assert.Equal("[{}]", ParsedDataMapping.Map(settings["mappingJson"], "{\"order\":{\"id\":\"42\"}}", "Json", TestContext.Current.CancellationToken));
             await renderer.ClickButtonAsync(root, "Undo map edit");
             Assert.Equal(original, settings["mappingJson"]);
             Assert.Equal("[{\"result\":{\"id\":\"42\"}}]", ParsedDataMapping.Map(settings["mappingJson"], "{\"order\":{\"id\":\"42\"}}", "Json", TestContext.Current.CancellationToken));
@@ -574,7 +574,7 @@ public sealed class TreeMappingCanvasTests
     [Fact]
     public void CanvasHistory_AmbiguousTemplateScopeReturnsToSafeParent()
     {
-        var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"},{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}" };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}" };
         var editor = new ParsedDataMappingEditor { Settings = settings };
         Invoke(editor, "OnParametersSet");
         var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
@@ -582,6 +582,7 @@ public sealed class TreeMappingCanvasTests
         Invoke(editor, "SelectCanvasInput", "/id");
         Invoke(editor, "SelectCanvasOutput", "/id");
         Invoke(editor, "Connect");
+        map.Fields.Add(new() { Kind = "Object", SourcePath = "/in", TargetPath = "/out" });
         Invoke(editor, "Undo");
         Assert.Empty((List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!);
         Assert.Contains("ambiguous", (string)Field(editor, "_notice").GetValue(editor)!);
@@ -625,10 +626,12 @@ public sealed class TreeMappingCanvasTests
         var editor = new ParsedDataMappingEditor { Settings = settings };
         Invoke(editor, "OnParametersSet");
         var snapshot = Field(editor, "_currentSnapshot").GetValue(editor)!;
-        settings["mappingJson"] = "{\"fields\":[{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"},{\"kind\":\"Object\",\"sourcePath\":\"/in\",\"targetPath\":\"/out\"}]}";
-        Invoke(editor, "OnParametersSet");
         var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
-        Invoke(editor, "OpenChildren", map.Fields[1]);
+        Invoke(editor, "OpenChildren", map.Fields[0]);
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/id");
+        Invoke(editor, "Connect");
+        map.Fields.Add(new() { Kind = "Object", SourcePath = "/in", TargetPath = "/out" });
         Invoke(editor, "Restore", snapshot);
         Assert.Empty((List<ParsedDataFieldViewModel>)Field(editor, "_scopes").GetValue(editor)!);
         Assert.Contains("ambiguous", (string)Field(editor, "_notice").GetValue(editor)!);
