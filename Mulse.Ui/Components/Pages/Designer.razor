@@ -1501,6 +1501,10 @@
                         {
                             <StructuredXmlShapeEditor Owner="mapNode.Settings" Value='@mapNode.Settings.GetValueOrDefault("shapeJson", "")' ValueChanged='value => mapNode.Settings["shapeJson"] = value' References="_configReferences" />
                         }
+                        else if (mapNode.ModuleId == "xslt-render")
+                        {
+                            <XsltMapEditor Settings="mapNode.Settings" References="_configReferences" />
+                        }
                         else
                         {
                             <XmlMapEditor Module="@mapNode.ModuleId" Settings="mapNode.Settings" References="_configReferences" />

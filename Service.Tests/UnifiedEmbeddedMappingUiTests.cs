@@ -59,9 +59,10 @@ public sealed class UnifiedEmbeddedMappingUiTests
             Assert.DoesNotContain("Native augment graph", html);
             Assert.DoesNotContain("Run native", html);
             Assert.Equal(original, saved);
-            var map = Assert.Single(activator.Maps);
+            var map = Assert.Single(activator.XsltEditors);
+            Assert.Empty(activator.Maps);
             var modified = XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal);
-            await (Task)Invoke(map, "Set", "xsltText", modified)!;
+            await (Task)Invoke(map, "SetSettingAsync", "xsltText", modified)!;
             var reopened = JsonSerializer.Deserialize<NativeFlowEditorModel>(saved, JsonSerializerOptions.Web)!;
             Assert.True(reopened.Durable);
             Assert.Equal("[]", reopened.RenderChoicesJson);
@@ -419,7 +420,8 @@ public sealed class UnifiedEmbeddedMappingUiTests
             Assert.DoesNotContain("Add send adapter", html);
             Assert.DoesNotContain("Remove send adapter", html);
             Assert.DoesNotContain("never-deliver", html);
-            await (Task)Invoke(Assert.Single(activator.Maps), "Set", "xsltText", XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal))!;
+            Assert.Empty(activator.Maps);
+            await (Task)Invoke(Assert.Single(activator.XsltEditors), "SetSettingAsync", "xsltText", XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal))!;
             using var saved = JsonDocument.Parse(settings["sendsJson"]);
             var adapter = saved.RootElement[0];
             Assert.Equal(sendId, adapter.GetProperty("nodeId").GetInt32());
@@ -510,7 +512,8 @@ public sealed class UnifiedEmbeddedMappingUiTests
             var sendScope = Assert.IsType<MappingOwnerScope>(Invoke(sendEditor, "GetSendScope", send));
             Assert.StartsWith(sendScope.Identity.Path + "/", scope.Identity.Path, StringComparison.Ordinal);
             var ticket = session.BeginOperation(scope.Identity, "Preview", pipeline.Value);
-            await (Task)Invoke(Assert.Single(activator.Maps), "Set", "xsltText", XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal))!;
+            Assert.Empty(activator.Maps);
+            await (Task)Invoke(Assert.Single(activator.XsltEditors), "SetSettingAsync", "xsltText", XsltVisualProposalTests.Billing.Replace("A &amp; B", "Reviewed", StringComparison.Ordinal))!;
             Assert.False(session.IsCurrent(ticket, ticket.SourceSnapshot));
             Assert.Equal(source, settings["programJson"]);
             Assert.Contains("keep", settings["sendsJson"]);
@@ -661,6 +664,7 @@ public sealed class UnifiedEmbeddedMappingUiTests
     private sealed class Capture : IComponentActivator
     {
         public List<XmlMapEditor> Maps { get; } = [];
+        public List<XsltVisualProposalEditor> XsltEditors { get; } = [];
         public List<OdxSendEditor> SendEditors { get; } = [];
         public List<RenderPipelineEditor> Pipelines { get; } = [];
         public OdxMappingWorkspace? Workspace { get; private set; }
@@ -668,6 +672,7 @@ public sealed class UnifiedEmbeddedMappingUiTests
         {
             var component = (IComponent)Activator.CreateInstance(type)!;
             if (component is XmlMapEditor map) Maps.Add(map);
+            if (component is XsltVisualProposalEditor xslt) XsltEditors.Add(xslt);
             if (component is OdxSendEditor send) SendEditors.Add(send);
             if (component is RenderPipelineEditor pipeline) Pipelines.Add(pipeline);
             if (component is OdxMappingWorkspace workspace) Workspace = workspace;

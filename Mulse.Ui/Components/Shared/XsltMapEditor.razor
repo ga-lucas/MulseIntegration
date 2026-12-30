@@ -1,0 +1,17 @@
+<section aria-label="Unified XML map editor">
+    @if (StoredMapReference.IsImportedMap(Settings.GetValueOrDefault("xsltText")))
+    {
+        <p role="status">This imported map is a shared stored configuration value, not inline map source. <a href="/config-values" target="_blank" rel="noopener">Open configuration in a new tab</a> and choose the matching stored map to edit it visually. Saving that value affects every flow using the reference; this flow draft is unchanged. Save any pending flow edits separately.</p>
+    }
+    <XsltVisualProposalEditor Settings="Settings" References="References" Changed="OnVisualProposalChangedAsync" Tabbed="true" AutoAnalyze="true" Active="@(MappingEditorActive ?? true)" />
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> References { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+    [CascadingParameter(Name = "MappingEditorActive")] public bool? MappingEditorActive { get; set; }
+
+    private Task OnVisualProposalChangedAsync() => Changed.InvokeAsync();
+    public static bool OwnsSetting(string key) => key is "xsltPath" or "xsltText" or "parametersJson" or "outputExtension";
+}

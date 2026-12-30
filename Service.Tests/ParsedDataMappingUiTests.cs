@@ -85,6 +85,27 @@ public sealed class ParsedDataMappingUiTests
     }
 
     [Fact]
+    public async Task GraphicalEditorRetainsAndCanDisableFirstElementStringValue()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = ParsedDataMappingTests.MapJson(new ParsedDataFieldMap
+        {
+            SourcePath = "xml:/Input/Item", TargetPath = "/value", FirstOccurrence = true, FirstElementStringValue = true
+        }) };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        Assert.True(field.FirstElementStringValue);
+        Invoke(editor, "Persist");
+        Assert.True(Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields).FirstElementStringValue);
+        Assert.Equal("abc", (await ParsedDataMapping.MapSingleDataAsync(settings["mappingJson"], StructuredXml.Parse("<Input><Item>a<![CDATA[b]]>c</Item></Input>", token), token))["value"]!.GetValue<string>());
+        field.FirstOccurrence = false;
+        Invoke(editor, "FirstOccurrenceChanged", field);
+        Assert.False(field.FirstElementStringValue);
+        Assert.False(Assert.Single(ParsedDataMapping.ReadMap(settings["mappingJson"]).Fields).FirstElementStringValue);
+    }
+
+    [Fact]
     public async Task GraphicalEditorAuthorsAndExecutesParameterizedCustomFormulas()
     {
         using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
@@ -116,6 +137,76 @@ public sealed class ParsedDataMappingUiTests
             cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context));
     }
 
+    [Theory]
+    [InlineData("formula")]
+    [InlineData("condition")]
+    [InlineData("item")]
+    [InlineData("function")]
+    public async Task RemovingFunctionUsedByNestedFormulaOrGatePreservesExecutableMap(string use)
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_newFormulaFunctionName").SetValue(editor, "Gate");
+        Field(editor, "_newFormulaFunctionParameters").SetValue(editor, "value");
+        Invoke(editor, "AddFormulaFunction");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var gate = Assert.Single(map.CustomFunctions);
+        Invoke(editor, "UpdateFormulaFunctionBody", gate, "LogicalEq($value, 'yes')");
+        var field = new ParsedDataFieldViewModel { Kind = "Formula", TargetPath = "/value" };
+        var array = new ParsedDataFieldViewModel { Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [field] };
+        map.Fields.Add(array);
+        Invoke(editor, "UpdateFormula", field, use == "formula" ? "Gate(/enabled)" : "'value'");
+        if (use == "condition") Invoke(editor, "UpdateFormulaCondition", field, "LogicalNot(LogicalNot(Gate(/enabled)))");
+        if (use == "item") Invoke(editor, "UpdateItemCondition", array, "LogicalNot(LogicalNot(Gate(/enabled)))");
+        if (use == "function")
+        {
+            Field(editor, "_newFormulaFunctionName").SetValue(editor, "Other");
+            Field(editor, "_newFormulaFunctionParameters").SetValue(editor, "value");
+            Invoke(editor, "AddFormulaFunction");
+            Invoke(editor, "UpdateFormulaFunctionBody", map.CustomFunctions.Single(function => function.Name == "Other"), "Gate($value)");
+        }
+        var original = settings["mappingJson"];
+        var saved = ParsedDataMapping.ReadMap(original);
+        var savedArray = Assert.Single(saved.Fields);
+        var savedField = Assert.Single(savedArray.Fields);
+        var call = use switch
+        {
+            "formula" => savedField.Formula!,
+            "condition" => savedField.FormulaCondition!.Arguments.Single().Arguments.Single(),
+            "item" => savedArray.ItemCondition!.Arguments.Single().Arguments.Single(),
+            "function" => saved.CustomFunctions.Single(function => function.Name == "Other").Body!,
+            _ => throw new InvalidOperationException()
+        };
+        Assert.Equal("Custom", call.Kind);
+        Assert.Equal("Gate", call.Name);
+        var output = await ParsedDataMapping.MapAsync(original, "{\"items\":[{\"enabled\":\"yes\"},{\"enabled\":\"no\"}]}",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context);
+
+        Invoke(editor, "RemoveFormulaFunction", gate);
+
+        Assert.Equal(original, settings["mappingJson"]);
+        Assert.Contains("Update formulas that call Gate", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.Ordinal);
+        Assert.Contains(map.CustomFunctions, function => function.Name == "Gate");
+        Assert.Equal(output, await ParsedDataMapping.MapAsync(settings["mappingJson"], "{\"items\":[{\"enabled\":\"yes\"},{\"enabled\":\"no\"}]}",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context));
+    }
+
+    [Fact]
+    public void UnusedFormulaFunctionCanBeRemoved()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        Field(editor, "_newFormulaFunctionName").SetValue(editor, "Unused");
+        Field(editor, "_newFormulaFunctionParameters").SetValue(editor, "value");
+        Invoke(editor, "AddFormulaFunction");
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        Invoke(editor, "RemoveFormulaFunction", Assert.Single(map.CustomFunctions));
+        Assert.Empty(ParsedDataMapping.ReadMap(settings["mappingJson"]).CustomFunctions);
+        Assert.Null(Field(editor, "_error").GetValue(editor));
+    }
+
     [Fact]
     public void FormulaTextParserSupportsStructuredXmlAndEscapedJsonPointers()
     {
@@ -123,6 +214,59 @@ public sealed class ParsedDataMappingUiTests
         Assert.Equal(["xml:/{urn}root/text()", "/a~1b/~0name"], XmlFormula.SourcePaths(expression).ToArray());
         Assert.False(XmlFormula.TryParse(new string('x', XmlFormula.MaxFormulaCharacters + 1), out _, out error));
         Assert.Contains("cannot exceed", error);
+    }
+
+    [Theory]
+    [InlineData("RootScope")]
+    [InlineData("ParentScope")]
+    public void ScopedFormulaRoundTripsOnlyInSharedEditorContext(string scope)
+    {
+        var text = $"StringConcat(xml:/Qty, {scope}(xml:/Order/Id))";
+        var shared = new XmlFormulaContext(new Dictionary<string, int>(StringComparer.Ordinal), Shared: true);
+        Assert.True(XmlFormula.TryParse(text, out var expression, out var error, shared), error);
+        Assert.Equal(text, XmlFormula.Format(expression!));
+        Assert.False(XmlFormula.TryParse(text, out _, out _));
+        var body = new XmlFormulaContext(new Dictionary<string, int>(StringComparer.Ordinal), new HashSet<string> { "value" }, Shared: true);
+        Assert.False(XmlFormula.TryParse($"{scope}($value)", out _, out _, body));
+    }
+
+    [Theory]
+    [InlineData("RootScope")]
+    [InlineData("ParentScope")]
+    public void ScopedFunctionsAreReservedAndCannotRebindCustomParameters(string scope)
+    {
+        var function = new ParsedDataFormulaFunction
+        {
+            Name = "Custom", Parameters = [new() { Name = "value" }],
+            Body = new() { Kind = "Function", Function = scope, Arguments = [new() { Kind = "Parameter", Name = "value" }] }
+        };
+        var map = new ParsedDataMap { CustomFunctions = [function] };
+        var error = Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions)));
+        Assert.Contains("custom function body", error.Message, StringComparison.Ordinal);
+        function.Name = scope;
+        function.Body = null;
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions)));
+    }
+
+    [Fact]
+    public async Task ScopedFormulaEditorPersistsAndExecutesRootExistenceCondition()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var map = (ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!;
+        var formula = new ParsedDataFieldViewModel { Kind = "Formula", TargetPath = "/label" };
+        map.Fields.Add(new() { Kind = "Array", SourcePath = "/items", TargetPath = "/rows", Fields = [formula] });
+        Invoke(editor, "UpdateFormula", formula, "StringConcat(/value, RootScope(/tag))");
+        Invoke(editor, "UpdateFormulaCondition", formula, "RootScope(LogicalExistence(/tag))");
+        using var reopened = Editor(new(settings), new MulseApiClient(http));
+        var restored = (ParsedDataMapViewModel)Field(reopened, "_map").GetValue(reopened)!;
+        var restoredFormula = Assert.Single(Assert.Single(restored.Fields).Fields);
+        Assert.Equal("StringConcat(/value, RootScope(/tag))", restoredFormula.FormulaText);
+        Assert.Equal("RootScope(LogicalExistence(/tag))", restoredFormula.FormulaConditionText);
+        var result = await ParsedDataMapping.MapAsync(settings["mappingJson"], "[{\"tag\":\"H\",\"items\":[{\"value\":\"a\"},{\"value\":\"b\"}]},{\"items\":[{\"value\":\"c\"}]}]",
+            cancellationToken: TestContext.Current.CancellationToken, moduleInvoker: ParsedDataMappingTests.TransformInvoker(), context: ParsedDataMappingTests.Context);
+        Assert.Equal("[{\"rows\":[{\"label\":\"aH\"},{\"label\":\"bH\"}]},{\"rows\":[{}]}]", result);
     }
 
     [Fact]
@@ -709,6 +853,67 @@ public sealed class ParsedDataMappingUiTests
         Invoke(editor, "AddSimpleTransform", field, scope, module.Id);
         Assert.Equal(15, field.TransformChain.Count);
         Assert.Equal(atLimit, editor.Settings["mappingJson"]);
+    }
+
+    [Fact]
+    public async Task TextReplacementShortcutPreservesDraftOnRejectionAndRunsInOrder()
+    {
+        using var http = new HttpClient(new MappingHandler()) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "{}" };
+        using var editor = Editor(settings, new MulseApiClient(http));
+        var inputs = new PendingMappingInputs();
+        editor.SharedInputs = inputs;
+        editor.TransformModules = [new("scalar-string-math-transform", "String and math operations", "Transform", "Operations", [], [], [], [])];
+        Invoke(editor, "SelectCanvasInput", "/id");
+        Invoke(editor, "SelectCanvasOutput", "/code");
+        Invoke(editor, "Connect");
+        var field = Assert.Single(((ParsedDataMapViewModel)Field(editor, "_map").GetValue(editor)!).Fields);
+        var scope = Property(editor, "CurrentScopeOwner").GetValue(editor)!;
+        var before = settings["mappingJson"];
+        Invoke(editor, "UpdateInput", field, "replace-find", "Find", "A");
+        Invoke(editor, "UpdateInput", field, "replace-with", "Replacement", "X\"");
+        Invoke(editor, "AddTextReplacement", field, new object());
+        Assert.Equal(before, settings["mappingJson"]);
+        Assert.Equal(2, inputs.Entries.Count);
+        var other = new object();
+        inputs.Set(other, "Other draft", "pending");
+        Invoke(editor, "AddTextReplacement", field, scope);
+        Assert.Empty(field.TransformChain);
+        inputs.Remove(other);
+        Invoke(editor, "AddTextReplacement", field, scope);
+        var step = Assert.Single(field.TransformChain);
+        Assert.Equal("string-replace", step.Settings["operation"]);
+        Assert.Equal(new[] { "Previous", "Constant", "Constant" }, step.Inputs.Select(input => input.Kind));
+        Assert.Equal("X\"", JsonSerializer.Deserialize<string>(step.Inputs[2].ConstantJson));
+        Assert.Empty(inputs.Entries);
+        var mapped = await ParsedDataMapping.MapAsync(settings["mappingJson"], "{\"id\":\"AAaA\"}", "Json", TestContext.Current.CancellationToken,
+            ParsedDataMappingTests.TransformInvoker(), ParsedDataMappingTests.Context);
+        Assert.Equal("X\"X\"aX\"", JsonDocument.Parse(mapped).RootElement[0].GetProperty("code").GetString());
+        Invoke(editor, "UpdateInput", field, "replace-find", "Find", "a");
+        Invoke(editor, "AddTextReplacement", field, scope);
+        mapped = await ParsedDataMapping.MapAsync(settings["mappingJson"], "{\"id\":\"AAaA\"}", "Json", TestContext.Current.CancellationToken,
+            ParsedDataMappingTests.TransformInvoker(), ParsedDataMappingTests.Context);
+        Assert.Equal("X\"X\"X\"", JsonDocument.Parse(mapped).RootElement[0].GetProperty("code").GetString());
+        var nullMapped = await ParsedDataMapping.MapAsync(settings["mappingJson"], "{\"id\":null}", "Json", TestContext.Current.CancellationToken,
+            ParsedDataMappingTests.TransformInvoker(), ParsedDataMappingTests.Context);
+        Assert.Equal("", JsonDocument.Parse(nullMapped).RootElement[0].GetProperty("code").GetString());
+        Invoke(editor, "UpdateInput", field, "replace-find", "Find", new string('a', 4097));
+        var saved = settings["mappingJson"];
+        Invoke(editor, "AddTextReplacement", field, scope);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        Assert.Equal(2, field.TransformChain.Count);
+        editor.TransformModules = [];
+        Invoke(editor, "UpdateInput", field, "replace-find", "Find", "A");
+        Invoke(editor, "AddTextReplacement", field, scope);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
+        editor.TransformModules = [new("scalar-string-math-transform", "String and math operations", "Transform", "Operations", [], [], [], [])];
+        while (field.TransformChain.Count < 16) field.TransformChain.Add(new() { Module = "scalar-string-math-transform" });
+        Invoke(editor, "AddTextReplacement", field, scope);
+        Assert.Equal(16, field.TransformChain.Count);
+        Assert.Equal(saved, settings["mappingJson"]);
+        Assert.True(inputs.HasEntries);
     }
 
     [Fact]

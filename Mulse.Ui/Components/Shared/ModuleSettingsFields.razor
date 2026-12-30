@@ -2,18 +2,25 @@
 {
     <p class="field-hint">@Descriptor.Description</p>
     var structuredXmlMap = Descriptor.Id.Equals("structured-xml-map-render", StringComparison.OrdinalIgnoreCase);
-    var unifiedMap = (Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) || Descriptor.Id.Equals("xslt-render", StringComparison.OrdinalIgnoreCase))
+    var legacyMap = Descriptor.Id.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase)
         && !ExcludedKeys.Any(key => XmlMapEditor.OwnsSetting(Descriptor.Id, key));
+    var xsltMap = Descriptor.Id.Equals("xslt-render", StringComparison.OrdinalIgnoreCase)
+        && !ExcludedKeys.Any(XsltMapEditor.OwnsSetting);
     @if (structuredXmlMap)
     {
-        <StructuredXmlMapEditor Settings="Settings" References="References" Changed="Changed" />
+        <StructuredXmlMapEditor Settings="Settings" TransformModules='@(Modules.Where(module => module.Kind == "Transform").ToArray())' References="References" Changed="Changed" />
     }
-    else if (unifiedMap)
+    else if (legacyMap)
     {
         <XmlMapEditor Module="@Descriptor.Id" Settings="Settings" References="References" Changed="Changed" PipelineSample="PipelineSample" ChoiceSample="ChoiceSample" />
     }
+    else if (xsltMap)
+    {
+        <XsltMapEditor Settings="Settings" References="References" Changed="Changed" />
+    }
     @foreach (var setting in Descriptor.Settings.Where(setting => !ExcludedKeys.Contains(setting.Key, StringComparer.OrdinalIgnoreCase)
-        && !(unifiedMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))
+        && !(legacyMap && XmlMapEditor.OwnsSetting(Descriptor.Id, setting.Key))
+        && !(xsltMap && XsltMapEditor.OwnsSetting(setting.Key))
         && !(structuredXmlMap && (setting.Key is "mappingJson" or "shapeJson" or "sourceSchemasJson" or "targetSchemasJson" or "sourceSchemaNamesJson" or "targetSchemaNamesJson" or "validateSource" or "validateTarget" or "sourceRoot"))))
     {
         <label class="field-label">@setting.Label @(setting.IsRequired ? "*" : "")</label>
@@ -53,6 +60,7 @@
 @code {
     [Parameter] public ModuleViewModel? Descriptor { get; set; }
     [Parameter, EditorRequired] public Dictionary<string, string> Settings { get; set; } = [];
+    [Parameter] public IReadOnlyList<ModuleViewModel> Modules { get; set; } = [];
     [Parameter] public IReadOnlyList<string> References { get; set; } = [];
     [Parameter] public IReadOnlyList<string> ExcludedKeys { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }

@@ -789,18 +789,14 @@ public sealed class XmlMappingHistoryTests
     }
 
     [Fact]
-    public void Proposal_IsInvalidatedByMapChangeAndDisposalInvalidatesPendingWork()
+    public void SchemaWork_IsInvalidatedByMapChangeAndDisposal()
     {
-        var tools = new XmlMappingSourceTools();
-        typeof(XmlMappingSourceTools).GetProperty(nameof(XmlMappingSourceTools.CurrentMapping))!.SetValue(tools, Original);
+        var tools = new XmlMappingSourceTools { CurrentMapping = Original };
         Call(tools, "OnParametersSet");
-        typeof(XmlMappingSourceTools).GetField("_proposal", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tools, new NativeMapConversionViewModel("{}", "", []));
-        typeof(XmlMappingSourceTools).GetField("_confirmProposal", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tools, true);
-        typeof(XmlMappingSourceTools).GetProperty(nameof(XmlMappingSourceTools.CurrentMapping))!.SetValue(tools, "different");
-        Call(tools, "OnParametersSet");
-        Assert.Null(GetField(tools, "_proposal"));
-        Assert.Equal(false, GetField(tools, "_confirmProposal"));
         var revision = (int)GetField(tools, "_revision")!;
+        tools.CurrentMapping = "different";
+        Call(tools, "OnParametersSet");
+        Assert.Equal(++revision, GetField(tools, "_revision"));
         tools.Dispose();
         Assert.Equal(revision + 1, GetField(tools, "_revision"));
     }

@@ -162,14 +162,6 @@ public static class DesignerEndpoints
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 
-        app.MapPost("/api/flow-designer/xml-mapping/import", (XmlMappingImportRequest request, CancellationToken cancellationToken) =>
-                TypedResults.Ok(Service.Mapping.BizTalkNativeMapConverter.Convert(request.MapXml, request.SourceSchemas, request.TargetSchemas, cancellationToken)))
-            .WithName("ImportNativeXmlMapping")
-            .WithSummary("Convert a supported scalar BizTalk map to an editable native mapping proposal")
-            .WithDescription("Requires explicit source/target schemas. Rejects unsupported constructs rather than dropping links. No script execution, deployment-policy association, flow modification, or execution approval.")
-            .WithTags("Designer")
-            .ProducesProblem(StatusCodes.Status400BadRequest);
-
         app.MapPost("/api/flow-designer/xml-mapping/import-shared", (XmlMappingImportRequest request, HttpResponse response, CancellationToken cancellationToken) =>
             {
                 response.Headers.CacheControl = "no-store";
@@ -178,17 +170,6 @@ public static class DesignerEndpoints
             .WithName("ImportSharedXmlMapping")
             .WithSummary("Create a shared XML map and shape proposal from a supported BizTalk grid map")
             .WithDescription("Requires supplied source and target schemas. Unsupported constructs and record-building scripts fail without a partial proposal. Scalar scripting functoids become non-executable stubs. The proposal does not modify a flow or approve execution.")
-            .WithTags("Designer")
-            .ProducesProblem(StatusCodes.Status400BadRequest);
-
-        app.MapPost("/api/flow-designer/xml-mapping/shared-conversion", (XmlMappingSharedConversionRequest request, HttpResponse response, CancellationToken cancellationToken) =>
-            {
-                response.Headers.CacheControl = "no-store";
-                return TypedResults.Ok(Service.Mapping.XmlMappingSharedConverter.Convert(request.MappingJson, request.SourceSchemas, request.TargetSchemas, cancellationToken));
-            })
-            .WithName("ProposeSharedXmlMappingConversion")
-            .WithSummary("Propose a review-only conversion from a supported legacy XML mapping definition to the shared engine")
-            .WithDescription("Requires source and target XSDs, supplied directly or embedded in the legacy definition. Supports schema-backed scalar links/constants, first-occurrence selection, missing-value policies, explicit empty output containers, nested or independent paired repeats, supported repeat conditions, formula trees/custom functions including parameterized RecordCount, RecordPosition, IndexValue and cumulative helpers, and all five legacy string operations. Repeat formulas include enclosing RecordPosition, descendant and non-enclosing-scope RecordCount selectors, single-scope current/parent/root formula reads, nested and eligible non-enclosing-scope IndexValue selections, one-selector descendant folds, root-level record/value folds and descendant-record folds with optional predicates. Mixed-scope formulas, counts of active repeat records, and other unsupported semantics fail explicitly; no flow, owner, or legacy definition is modified, and the candidate requires per-map save/reopen/runtime equivalence review.")
             .WithTags("Designer")
             .ProducesProblem(StatusCodes.Status400BadRequest);
 

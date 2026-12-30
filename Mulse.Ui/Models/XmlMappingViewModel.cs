@@ -75,10 +75,8 @@ public sealed record XmlMappingPreviewRequestViewModel(string MappingJson, strin
 public sealed record XmlMappingPreviewViewModel(string OutputXml, string Xslt);
 public sealed record XmlSchemaAnalysisRequestViewModel(IReadOnlyList<string> Schemas);
 public sealed record XmlMappingImportRequestViewModel(string MapXml, IReadOnlyList<string> SourceSchemas, IReadOnlyList<string> TargetSchemas);
-public sealed record XmlMappingSharedConversionRequestViewModel(string MappingJson, IReadOnlyList<string> SourceSchemas, IReadOnlyList<string> TargetSchemas);
 public sealed record SharedXmlMappingConversionViewModel(string MappingJson, string ShapeJson, string SourceSchemasJson, string TargetSchemasJson, string? SourceRoot, bool ValidateSource, bool ValidateTarget, IReadOnlyList<string> Warnings);
 public sealed record BizTalkSharedMapConversionViewModel(SharedXmlMappingConversionViewModel Shared, IReadOnlyList<string> Warnings, IReadOnlyList<string> PendingFunctions);
-public sealed record NativeMapConversionViewModel(string MappingJson, string Xslt, IReadOnlyList<string> Warnings, IReadOnlyList<string>? PendingFunctions = null);
 public sealed record XmlSchemaTreeViewModel(IReadOnlyDictionary<string, string> Namespaces, IReadOnlyList<XmlSchemaRootViewModel> Roots);
 public sealed record XmlSchemaRootViewModel(string Name, string Path, IReadOnlyList<XmlSchemaFieldViewModel> Fields);
 public sealed record XmlSchemaRootSelectionViewModel(XmlSchemaRootViewModel Root, IReadOnlyDictionary<string, string> Namespaces);

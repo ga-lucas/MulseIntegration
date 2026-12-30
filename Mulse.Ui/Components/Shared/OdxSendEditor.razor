@@ -44,7 +44,7 @@
                     </select>
                 </label>
                 <p class="field-hint">Changing delivery resets this send's delivery settings, not its renderer stages. Ambiguous send failures remain held; retries and compensation are not configured by this adapter.</p>
-                <ModuleSettingsFields Descriptor="descriptor" Settings="send.Settings" References="References" Changed="Persist" ExcludedKeys="ResponseKeys" />
+                <ModuleSettingsFields Descriptor="descriptor" Settings="send.Settings" Modules="Modules" References="References" Changed="Persist" ExcludedKeys="ResponseKeys" />
                 <label class="field-label">Capture transport response</label>
                 <ReferenceInput Label="Capture transport response" InputKind="Boolean" Value="@send.Settings.GetValueOrDefault("expectsResponse", "false")" References="References"
                                 ValueChanged='value => SetResponse(send, value)' />

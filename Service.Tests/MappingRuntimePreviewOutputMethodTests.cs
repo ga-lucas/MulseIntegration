@@ -10,6 +10,26 @@ namespace Service.Tests;
 
 public sealed class MappingRuntimePreviewOutputMethodTests
 {
+    [Theory]
+    [InlineData("<xsl:output method='xml'/>", "XML")]
+    [InlineData("<xsl:output method='text'/>", "Text")]
+    [InlineData("<xsl:output method='html'/>", "HTML")]
+    [InlineData("", "AutoDetect")]
+    public void StandaloneOutputInspectorReportsCompiledMethod(string output, string expected)
+    {
+        var stylesheet = $"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>{output}<xsl:template match='/'><Result/></xsl:template></xsl:stylesheet>";
+        Assert.Equal(expected, XsltOutputFormatInspector.Inspect(stylesheet));
+    }
+
+    [Fact]
+    public void StandaloneOutputInspectorRejectsInvalidStylesheetsAndDtds()
+    {
+        Assert.Throws<ArgumentException>(() => XsltOutputFormatInspector.Inspect(""));
+        Assert.Throws<ArgumentException>(() => XsltOutputFormatInspector.Inspect("<broken>"));
+        const string dtd = "<!DOCTYPE xsl:stylesheet [<!ENTITY x 'value'>]><xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'>&x;</xsl:template></xsl:stylesheet>";
+        Assert.Throws<ArgumentException>(() => XsltOutputFormatInspector.Inspect(dtd));
+    }
+
     [Fact]
     public async Task DispatchComparisonUsesTextOutputMethodWithoutChangingRuntimeContentType()
     {

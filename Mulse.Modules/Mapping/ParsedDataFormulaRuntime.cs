@@ -5,10 +5,10 @@ namespace Mulse.Modules.Mapping;
 
 internal static class ParsedDataFormulaRuntime
 {
-    public const int MaxDepth = 16;
-    public const int MaxNodes = 128;
-    public const int MaxCustomFunctions = 64;
-    public const int MaxCustomParameters = 16;
+    public const int MaxDepth = ParsedDataFormulaCatalog.MaxDepth;
+    public const int MaxNodes = ParsedDataFormulaCatalog.MaxNodes;
+    public const int MaxCustomFunctions = ParsedDataFormulaCatalog.MaxCustomFunctions;
+    public const int MaxCustomParameters = ParsedDataFormulaCatalog.MaxCustomParameters;
     private const int MaxExpandedNodes = 512;
     private const int MaxExpandedDepth = 64;
 
@@ -24,7 +24,7 @@ internal static class ParsedDataFormulaRuntime
         ["MathSubtract"] = (2, 16), ["MathMultiply"] = (2, 16), ["LogicalGte"] = (2, 2), ["LogicalLt"] = (2, 2), ["LogicalLte"] = (2, 2),
         ["StringTrimLeft"] = (1, 1), ["StringTrimRight"] = (1, 1), ["RecordCount"] = (1, 1), ["RecordPosition"] = (1, 1),
         ["IndexValue"] = (3, 17), ["CumulativeSum"] = (1, 3), ["CumulativeAverage"] = (1, 3), ["CumulativeMin"] = (1, 3),
-        ["CumulativeMax"] = (1, 3), ["CumulativeConcat"] = (1, 3), ["AnyRecord"] = (2, 2)
+        ["CumulativeMax"] = (1, 3), ["CumulativeConcat"] = (1, 3), ["AnyRecord"] = (2, 2), ["RootScope"] = (1, 1), ["ParentScope"] = (1, 1)
     };
 
     private static readonly IReadOnlyDictionary<string, (string Module, string Operation)> ScalarOperations = new Dictionary<string, (string, string)>(StringComparer.Ordinal)
@@ -60,18 +60,20 @@ internal static class ParsedDataFormulaRuntime
         };
     }
 
+    public static bool IsBuiltIn(string name) => Arity.ContainsKey(name);
+
     public static void Validate(IReadOnlyList<ParsedDataFormulaFunction> functions, IReadOnlyList<ParsedDataFieldMap> fields)
     {
         if (functions is null || functions.Count > MaxCustomFunctions) throw new ArgumentException($"A mapping supports at most {MaxCustomFunctions} formula functions.");
         var definitions = new Dictionary<string, ParsedDataFormulaFunction>(StringComparer.Ordinal);
         foreach (var function in functions)
         {
-            if (function is null || !IsIdentifier(function.Name) || Arity.ContainsKey(function.Name) || !definitions.TryAdd(function.Name, function))
+            if (function is null || !IsIdentifier(function.Name) || IsBuiltIn(function.Name) || !definitions.TryAdd(function.Name, function))
                 throw new ArgumentException($"Formula function '{function?.Name}' needs a unique non-built-in identifier.");
-            if (function.Parameters is null || function.Parameters.Count > MaxCustomParameters || (function.Description?.Length ?? 0) > 4096
-                || (function.OriginalSource?.Length ?? 0) > 16384 || (function.OriginalSourceLanguage?.Length ?? 0) > 32
-                || function.Usages is null || function.Usages.Count > 64 || function.Usages.Any(usage => usage is null || usage.Length > 1024)
-                || function.Parameters.Any(parameter => parameter is null || !IsIdentifier(parameter.Name) || (parameter.Description?.Length ?? 0) > 4096)
+            if (function.Parameters is null || function.Parameters.Count > MaxCustomParameters || (function.Description?.Length ?? 0) > ParsedDataFormulaCatalog.MaxDescriptionLength
+                || (function.OriginalSource?.Length ?? 0) > ParsedDataFormulaCatalog.MaxOriginalSourceLength || (function.OriginalSourceLanguage?.Length ?? 0) > 32
+                || function.Usages is null || function.Usages.Count > ParsedDataFormulaCatalog.MaxUsages || function.Usages.Any(usage => usage is null || usage.Length > ParsedDataFormulaCatalog.MaxUsageLength)
+                || function.Parameters.Any(parameter => parameter is null || !IsIdentifier(parameter.Name) || (parameter.Description?.Length ?? 0) > ParsedDataFormulaCatalog.MaxDescriptionLength)
                 || function.Parameters.Select(parameter => parameter.Name).Distinct(StringComparer.Ordinal).Count() != function.Parameters.Count)
                 throw new ArgumentException($"Formula function '{function.Name}' exceeds limits or has invalid parameters/documentation.");
         }
@@ -167,6 +169,9 @@ internal static class ParsedDataFormulaRuntime
         int depth, ExpansionCounter counter)
     {
         var name = expression.Function!;
+        if (name is "RootScope" or "ParentScope")
+            return await Evaluate(expression.Arguments[0], functions, environment, name == "RootScope" ? root : parent, parent, root, repeatScopes,
+                invoke, tick, token, active, depth + 1, counter).ConfigureAwait(false);
         if (name == "LogicalExistence")
         {
             var source = ResolveSource(expression.Arguments[0], environment, current, parent, root, repeatScopes);
@@ -444,8 +449,8 @@ internal static class ParsedDataFormulaRuntime
                 _ = ParsedDataMapping.ValidateSourcePath(expression.SourcePath);
                 return;
             case "Constant":
-                if (expression.Constant is null || expression.Constant.Length > 4096 || expression.SourcePath is not null || expression.Function is not null || expression.Name is not null || expression.Arguments.Count != 0)
-                    throw new ArgumentException($"Formula constant in '{target}' must be text of at most 4096 characters.");
+                if (expression.Constant is null || expression.Constant.Length > ParsedDataFormulaCatalog.MaxConstantLength || expression.SourcePath is not null || expression.Function is not null || expression.Name is not null || expression.Arguments.Count != 0)
+                    throw new ArgumentException($"Formula constant in '{target}' must be text of at most {ParsedDataFormulaCatalog.MaxConstantLength} characters.");
                 return;
             case "Parameter":
                 if (parameters is null || expression.Name is null || !parameters.Contains(expression.Name) || expression.SourcePath is not null || expression.Constant is not null || expression.Function is not null || expression.Arguments.Count != 0)
@@ -461,6 +466,8 @@ internal static class ParsedDataFormulaRuntime
                 if (expression.Function is null || !Arity.TryGetValue(expression.Function, out var arity) || expression.SourcePath is not null || expression.Constant is not null || expression.Name is not null
                     || expression.Arguments.Count < arity.Min || expression.Arguments.Count > arity.Max)
                     throw new ArgumentException($"Formula '{target}' calls an unsupported function or supplies the wrong number of arguments.");
+                if (expression.Function is "RootScope" or "ParentScope" && parameters is not null)
+                    throw new ArgumentException($"{expression.Function} cannot be used in a custom function body; pass a scoped expression as an argument instead.");
                 if (expression.Function is "LogicalExistence" or "RecordPosition" or "RecordCount" or "AnyRecord" && !IsSourceArgument(expression.Arguments[0], parameters))
                     throw new ArgumentException($"{expression.Function} requires a direct source path.");
                 if (expression.Function is "CumulativeSum" or "CumulativeAverage" or "CumulativeMin" or "CumulativeMax" or "CumulativeConcat"
@@ -526,7 +533,5 @@ internal static class ParsedDataFormulaRuntime
             foreach (var name in CalledBuiltIns(argument)) yield return name;
     }
 
-    private static bool IsIdentifier(string? name)
-        => !string.IsNullOrEmpty(name) && name.Length <= 64 && (char.IsAsciiLetter(name[0]) || name[0] == '_')
-            && name.All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
+    private static bool IsIdentifier(string? name) => ParsedDataFormulaCatalog.IsIdentifier(name);
 }

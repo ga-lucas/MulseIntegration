@@ -15,7 +15,7 @@ public sealed class XmlValueExpressionViewModel
 }
 
 /// <summary>What a formula may call: the custom functions of the map (name to argument count) and, inside a custom function body, its parameters.</summary>
-public sealed record XmlFormulaContext(IReadOnlyDictionary<string, int> CustomFunctions, IReadOnlySet<string>? Parameters = null)
+public sealed record XmlFormulaContext(IReadOnlyDictionary<string, int> CustomFunctions, IReadOnlySet<string>? Parameters = null, bool Shared = false)
 {
     public static XmlFormulaContext Empty { get; } = new(new Dictionary<string, int>(StringComparer.Ordinal));
 }
@@ -177,7 +177,10 @@ public static class XmlFormula
                     if (Check(argument, depth + 1, ref nodes, context) is { } customError) return customError;
                 return null;
             case "Function":
-                if (expression.Function is null || !Functions.TryGetValue(expression.Function, out var arity)) return $"Unknown formula function '{expression.Function}'.";
+                var sharedScope = context.Shared && expression.Function is ("RootScope" or "ParentScope");
+                if (sharedScope && context.Parameters is not null) return $"{expression.Function} cannot be used in a custom function body.";
+                var arity = (Min: 1, Max: 1);
+                if (!sharedScope && (expression.Function is null || !Functions.TryGetValue(expression.Function, out arity))) return $"Unknown formula function '{expression.Function}'.";
                 if (expression.Arguments is null || expression.Arguments.Count < arity.Min || expression.Arguments.Count > arity.Max)
                     return $"{expression.Function} takes {(arity.Min == arity.Max ? arity.Min.ToString() : arity.Min + " to " + arity.Max)} argument(s).";
                 foreach (var argument in expression.Arguments)
@@ -313,7 +316,7 @@ public static class XmlFormula
             var start = _position;
             while (_position < text.Length && (char.IsAsciiLetterOrDigit(text[_position]) || text[_position] == '_')) _position++;
             var name = text[start.._position];
-            var isNative = Functions.ContainsKey(name);
+            var isNative = Functions.ContainsKey(name) || context.Shared && name is ("RootScope" or "ParentScope");
             if (!isNative && !context.CustomFunctions.ContainsKey(name)) { _position = start; throw Error($"Unknown function '{name}'"); }
             SkipSpace();
             if (_position >= text.Length || text[_position] != '(') throw Error($"Expected '(' after {name}");

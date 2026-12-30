@@ -411,7 +411,7 @@ public static class MappingRuntimePreview
             var rendererFormat = captureFormats ? moduleId switch
             {
                 StructuredXmlMapRenderModule.ModuleId => "XML",
-                "xslt-render" => XmlMapWorkspacePreview.InspectXsltOutputFormat(
+                "xslt-render" => XsltOutputFormatInspector.Inspect(
                     settings.FirstOrDefault(pair => string.Equals(pair.Key, "xsltText", StringComparison.OrdinalIgnoreCase)).Value ?? ""),
                 _ => null
             } : null;

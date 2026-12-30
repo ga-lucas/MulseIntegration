@@ -2,7 +2,7 @@
 @implements IDisposable
 
 <section aria-label="Unified XML map editor">
-    @if (StoredMapReference.IsImportedMap(Settings.GetValueOrDefault(Module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase) ? "mappingJson" : "xsltText")))
+    @if (StoredMapReference.IsImportedMap(Settings.GetValueOrDefault("mappingJson")))
     {
         <p role="status">This imported map is a shared stored configuration value, not inline map source. <a href="/config-values" target="_blank" rel="noopener">Open configuration in a new tab</a> and choose the matching stored map to edit it visually. Saving that value affects every flow using the reference; this flow draft is unchanged. Save any pending flow edits separately.</p>
     }
@@ -46,10 +46,6 @@
         <div hidden="@(_view != XmlMapView.Test)" aria-label="Test mapping view">
             <XmlMapPreview @ref="_testPreview" Module="@Module" Settings="Settings" Expanded="true" SampleChanged="StateHasChanged" />
         </div>
-    }
-    else
-    {
-        <XsltVisualProposalEditor Settings="Settings" References="References" Changed="OnVisualProposalChangedAsync" Tabbed="true" AutoAnalyze="true" Active="@(MappingEditorActive ?? true)" />
     }
 </section>
 
@@ -122,8 +118,6 @@
     }
     public void Dispose() { _revision++; _busy = false; _lifetime.Cancel(); _lifetime.Dispose(); }
     public static bool OwnsSetting(string module, string key) => module.Equals("xml-mapping-render", StringComparison.OrdinalIgnoreCase)
-        ? key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase)
-        : module.Equals("xslt-render", StringComparison.OrdinalIgnoreCase) && key is "xsltPath" or "xsltText" or "parametersJson" or "outputExtension";
-    private Task OnVisualProposalChangedAsync() => Changed.InvokeAsync();
+        && key.Equals("mappingJson", StringComparison.OrdinalIgnoreCase);
     private async Task Set(string key, string value) { Settings[key] = value; await Changed.InvokeAsync(); }
 }

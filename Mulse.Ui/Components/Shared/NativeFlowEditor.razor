@@ -52,7 +52,7 @@
                     else
                     {
                         @if (descriptor is null) { <p role="alert">This renderer is not loaded. Its settings are preserved; return to Augment to configure it.</p> }
-                        <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" References="References" Changed="() => PersistStatement(statement)" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
+                        <ModuleSettingsFields Descriptor="descriptor" Settings="statement.Settings" Modules="Modules" References="References" Changed="() => PersistStatement(statement)" ExcludedKeys="@(statement.SettingExpressions?.Keys.ToArray() ?? [])" />
                     }
                     @if (statement.Kind == "Render" && statement.InputMessages is { Count: > 0 })
                     {

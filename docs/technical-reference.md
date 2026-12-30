@@ -1950,24 +1950,12 @@ For example, `"operations": [{ "kind": "UppercaseAscii" }, { "kind": "Prefix", "
 produces `id:ABC` from `abc`. Chains persist through normal flow save/reopen and schema attach/remove.
 These are explicitly authored native operations, not automatic BizTalk functoid translation.
 
-Every native editor exposes **XSD schema trees and BizTalk map import**:
+The remaining native editor exposes **XSD schema trees** for inspecting supplied schemas and adding scalar mappings. **Use supplied XSDs for runtime validation** explicitly saves both schema sets; inspection alone does not attach them. This legacy editor does not provide BizTalk map import.
 
-1. Paste XSD text or choose multiple `.xsd` files. Inspect source and target trees, namespaces,
-   cardinality and unsupported shapes; select scalar fields to add editable named-path mappings.
-2. Optionally select **Use supplied XSDs for runtime validation**. This explicitly saves both schema
-   sets with the map; uploading/inspecting alone does not. Preview and actual rendering validate input
-   and output using these saved schemas. Validation can also be explicitly removed in the editor.
-3. Paste/upload a `.btm`, provide its exact source/target XSDs, and choose **Create native map proposal**.
-   Conservative scalar direct links/constants are converted, ordered by target schema, and checked for
-   required target fields. Optional-source/optional-target links use Omit. Unsupported settings,
-   ambiguous paths, functoids/scripts and unsupported schema shapes reject the entire proposal.
-4. Inspect the JSON, generated XSLT and warnings. Only **Replace this node's mapping with proposal**
-   changes the node. Save normally to persist it. Proposals are version 2 and retain the selected source
-   root plus exact source/target schemas, including constant-only maps. The source-root assertion is
-   editable as a QName. Invalid proposals preserve the existing definition.
+To import a BizTalk grid map, use **Import a BizTalk grid map for review** in the shared structured XML map editor. Supply the `.btm` and source/target XSD bundles, review the shared mapping and shape proposal and warnings, then explicitly apply and save it. Scalar script stubs must be implemented before execution; record-building scripts and unsupported constructs are rejected rather than returned as partial proposals. Import does not automatically attach the XSDs as runtime validation contracts.
 
 The schema API is `POST /api/flow-designer/xml-mapping/schemas` with `schemas` (XSD strings).
-The proposal API is `POST /api/flow-designer/xml-mapping/import` with `mapXml`, `sourceSchemas` and
+The shared proposal API is `POST /api/flow-designer/xml-mapping/import-shared` with `mapXml`, `sourceSchemas` and
 `targetSchemas`. Neither endpoint executes scripts, wires an orchestration or approves migration.
 Schema imports resolve only from supplied texts; external resolution, includes and redefine are not
 supported. Schema sets allow at most 16 documents / 1,000,000 total characters; inspection allows

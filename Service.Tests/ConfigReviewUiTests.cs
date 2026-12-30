@@ -103,19 +103,30 @@ public sealed class ConfigReviewUiTests
     [Theory]
     [InlineData("parsed-data-map", "biztalk-map.Order-shared", "mappingJson")]
     [InlineData("structured-xml-shape", "biztalk-map.Order-shared-shape", "shapeJson")]
+    [InlineData("xslt-render", "biztalk-map.Order", "xsltText")]
     public async Task StoredSharedEditor_ReviewsSavesAndDetectsConflicts(string module, string reference, string key)
     {
-        var original = module == "parsed-data-map" ? JsonSerializer.Serialize(new ParsedDataMapViewModel(), Json) : "{\"root\":{\"name\":\"Result\"}}";
+        var original = module switch
+        {
+            "parsed-data-map" => JsonSerializer.Serialize(new ParsedDataMapViewModel(), Json),
+            "xslt-render" => XsltVisualProposalTests.Billing,
+            _ => "{\"root\":{\"name\":\"Result\"}}"
+        };
         var handler = new Handler();
         handler.Values[reference] = new(reference, original, Guid.NewGuid());
         handler.Values["unrelated"] = new("unrelated", "keep", Guid.NewGuid());
         await Render(null, async (page, rendered, state) =>
         {
             var html = rendered.ToHtmlString();
-            Assert.Contains(module == "parsed-data-map" ? "Edit shared map visually" : "Edit XML shape visually", html);
+            Assert.Contains(module switch { "parsed-data-map" => "Edit shared map visually", "xslt-render" => "Edit XSLT visually", _ => "Edit XML shape visually" }, html);
             Assert.DoesNotContain("Edit XML map visually", html);
             await Invoke(page, "OpenMap", state.Values[reference], module);
             if (module == "parsed-data-map") Assert.Single(state.Components.OfType<ParsedDataMappingEditor>());
+            else if (module == "xslt-render")
+            {
+                Assert.Single(state.Components.OfType<XsltMapEditor>());
+                Assert.Empty(state.Components.OfType<XmlMapEditor>());
+            }
             else Assert.Single(state.Components.OfType<StructuredXmlShapeEditor>());
 
             var draft = typeof(ConfigPage).GetField("_mapDraft", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page)!;

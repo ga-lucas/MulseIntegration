@@ -81,6 +81,34 @@ public sealed class StructuredDataTests
     }
 
     [Fact]
+    public async Task FirstElementStringValueIsOptInAndPreservesMissingPolicies()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var textNodes = new ParsedDataFieldMap { SourcePath = "xml:/Input/Item/text()", TargetPath = "/value", FirstOccurrence = true };
+        var elements = new ParsedDataFieldMap { SourcePath = "xml:/Input/Item", TargetPath = "/value", FirstOccurrence = true, FirstElementStringValue = true };
+        var input = StructuredXml.Parse("<Input><Item>a<![CDATA[b]]>c</Item><Item>later</Item></Input>", token);
+        Assert.Equal("a", (await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(textNodes), input, token))["value"]!.GetValue<string>());
+        Assert.Equal("abc", (await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), input, token))["value"]!.GetValue<string>());
+        Assert.Equal("", (await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input><Item/><Item>later</Item></Input>", token), token))["value"]!.GetValue<string>());
+        await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input><Item><child/></Item></Input>", token), token));
+        await Assert.ThrowsAsync<ArgumentException>(() => ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Item xsi:nil='true'/></Input>", token), token));
+        Assert.Equal("ok", (await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'><Item xsi:nil='false'>ok</Item><Item><child/></Item></Input>", token), token))["value"]!.GetValue<string>());
+        elements.Missing = "Default";
+        elements.DefaultJson = "\"fallback\"";
+        Assert.Equal("fallback", (await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input/>", token), token))["value"]!.GetValue<string>());
+        elements.Missing = "Omit";
+        elements.DefaultJson = "null";
+        Assert.Null((await ParsedDataMapping.MapSingleDataAsync(ParsedDataMappingTests.MapJson(elements), StructuredXml.Parse("<Input/>", token), token))["value"]);
+        elements.SourcePath = "xml:/Input/Item/text()";
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(ParsedDataMappingTests.MapJson(elements)));
+        elements.SourcePath = "xml:/Input/@id";
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(ParsedDataMappingTests.MapJson(elements)));
+        elements.SourcePath = "xml:/Input/Item";
+        elements.FirstOccurrence = false;
+        Assert.Throws<ArgumentException>(() => ParsedDataMapping.ReadMap(ParsedDataMappingTests.MapJson(elements)));
+    }
+
+    [Fact]
     public async Task SharedXmlMapperUsesDefaultOnlyWhenTheSourcePathIsMissing()
     {
         var token = TestContext.Current.CancellationToken;

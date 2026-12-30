@@ -435,10 +435,11 @@ public sealed class XmlMappingUiTests
             Assert.Contains("Add namespace", html);
             Assert.Contains("Preview XML mapping", html);
             Assert.Contains("not saved", html);
-            Assert.Contains("XSD schema trees and BizTalk map import", html);
+            Assert.Contains("XSD schema trees", html);
             Assert.Contains("Inspect source schema tree", html);
-            Assert.Contains("Create native map proposal", html);
-            Assert.Contains("Create shared-engine migration candidate", html);
+            Assert.Contains("use the shared structured XML map editor", html);
+            Assert.DoesNotContain("Create native map proposal", html);
+            Assert.DoesNotContain("Create shared-engine migration candidate", html);
             Assert.DoesNotContain("Compare candidate with legacy output", html);
             Assert.Contains("Add string operation", html);
             Assert.Contains("ASCII case conversion", html);
@@ -758,6 +759,59 @@ public sealed class XmlMappingUiTests
         Assert.Null(Field(editor, "_ownerError").GetValue(editor));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedEditor_PreviewRejectsUnpublishedEditsAndPendingInputs(bool unpublishedEdit)
+    {
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "original-map", ["shapeJson"] = "original-shape" };
+        using var editor = new StructuredXmlMapEditor { Settings = settings };
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SampleChanged", new ChangeEventArgs { Value = "<input/>" });
+        if (unpublishedEdit)
+            Assert.IsType<Dictionary<string, string>>(Field(editor, "_mappingSettings").GetValue(editor))["mappingJson"] = "pending-map";
+        else
+            Assert.IsType<PendingMappingInputs>(Field(editor, "_localInputs").GetValue(editor)).Set(new object(), "Formula draft", "unfinished(");
+
+        await (Task)Invoke(editor, "PreviewAsync")!;
+
+        Assert.Contains("pending mapping inputs", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.Ordinal);
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+        Assert.Equal("original-map", settings["mappingJson"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedEditor_DiscardsPreviewWhenEditChangesDuringRequest(bool unpublishedEdit)
+    {
+        using var handler = new DelayedPreviewHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        var settings = new Dictionary<string, string> { ["mappingJson"] = "original-map", ["shapeJson"] = "original-shape" };
+        using var editor = new StructuredXmlMapEditor { Settings = settings };
+        Property(editor, "ApiClient").SetValue(editor, new MulseApiClient(http));
+        Invoke(editor, "OnParametersSet");
+        Invoke(editor, "SampleChanged", new ChangeEventArgs { Value = "<input/>" });
+        var pending = (Task)Invoke(editor, "PreviewAsync")!;
+        await handler.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        if (unpublishedEdit)
+            Assert.IsType<Dictionary<string, string>>(Field(editor, "_mappingSettings").GetValue(editor))["mappingJson"] = "pending-map";
+        else
+        {
+            var inputs = Assert.IsType<PendingMappingInputs>(Field(editor, "_localInputs").GetValue(editor));
+            var key = new object();
+            inputs.Set(key, "Formula draft", "unfinished(");
+            inputs.Remove(key);
+        }
+        handler.Completion.SetResult(new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(
+            new MappingRuntimePreviewResponseViewModel(1, "structured-xml-map-render", "Synthetic", [], new(1, 0), true)) });
+        await pending.WaitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Null(Field(editor, "_preview").GetValue(editor));
+        Assert.False((bool)Field(editor, "_busy").GetValue(editor)!);
+        Assert.Contains("changed during preview", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SharedEditor_ChangingOwnerClearsSyntheticFixturesAndPluginTrust()
     {
@@ -1035,63 +1089,6 @@ public sealed class XmlMappingUiTests
         Assert.Contains("exactly one scalar", Assert.IsType<string>(Field(editor, "_error").GetValue(editor)));
         Assert.Null(Field(editor, "_preview").GetValue(editor));
         Assert.Equal(0, handler.Saves);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task NativeProposal_IsAppliedExplicitlyAndSurvivesSaveReopenWithoutChangingProvenance(bool imported)
-    {
-        var pipeline = XmlMappingTests.Pipeline();
-        if (imported) pipeline = FlowMappings.CopyPipeline(pipeline, pipeline.Id, false, null, new("BizTalk", "test.btproj", null, [], [], []));
-        var handler = new SavingHandler();
-        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
-        var client = new MulseApiClient(http);
-        var designer = new Designer();
-        Property(designer, "ApiClient").SetValue(designer, client);
-        Property(designer, "Navigation").SetValue(designer, new TestNavigation());
-        Invoke(designer, "BuildFromFlow", View(pipeline));
-        var settings = RenderSettings(designer);
-        var original = settings["mappingJson"];
-        var tools = new XmlMappingSourceTools();
-        var inputs = new PendingMappingInputs();
-        Property(tools, "Inputs").SetValue(tools, inputs);
-        Property(tools, "ApiClient").SetValue(tools, client);
-        Field(tools, "_sourceXsd").SetValue(tools, NativeMapImportTests.SourceXsd);
-        Field(tools, "_targetXsd").SetValue(tools, NativeMapImportTests.TargetXsd);
-        Field(tools, "_mapXml").SetValue(tools, NativeMapImportTests.Map());
-        var editor = new XmlMappingEditor();
-        Property(editor, "Value").SetValue(editor, original);
-        Property(editor, "ValueChanged").SetValue(editor, EventCallback.Factory.Create<string>(new object(), value => settings["mappingJson"] = value));
-        Invoke(editor, "OnParametersSet");
-        Property(tools, "Applied").SetValue(tools, EventCallback.Factory.Create<string>(new object(), value => (Task)Invoke(editor, "SetRawAsync", value)!));
-        await (Task)Invoke(tools, "ConvertAsync")!;
-        var proposal = Assert.IsType<NativeMapConversionViewModel>(Field(tools, "_proposal").GetValue(tools));
-        Assert.Equal(original, settings["mappingJson"]);
-        Invoke(tools, "ReviewProposal");
-        var draftKey = new object();
-        inputs.Set(draftKey, "Formula draft", "unfinished(");
-        await (Task)Invoke(tools, "ApplyProposalAsync", proposal.MappingJson)!;
-        Assert.Equal(original, settings["mappingJson"]);
-        Assert.Contains("changed since review", Assert.IsType<string>(Field(tools, "_error").GetValue(tools)));
-        inputs.Remove(draftKey);
-        Invoke(tools, "ReviewProposal");
-        await (Task)Invoke(tools, "ApplyProposalAsync", proposal.MappingJson)!;
-        await (Task)Invoke(designer, "SaveAsync")!;
-        Assert.Null(Field(designer, "_errorMessage").GetValue(designer));
-        Assert.Equal(imported, handler.Saved!.Migration is not null);
-        if (imported) Assert.False(handler.Saved.Enabled);
-        Invoke(designer, "BuildFromFlow", View(handler.Saved));
-        Assert.Equal(proposal.MappingJson, RenderSettings(designer)["mappingJson"]);
-        var reopened = JsonSerializer.Deserialize<XmlMappingViewModel>(RenderSettings(designer)["mappingJson"], Options)!;
-        Assert.Equal("sn1:Order", reopened.SourceRoot);
-        Assert.Equal(NativeMapImportTests.SourceXsd, Assert.Single(reopened.SourceSchemas));
-        Assert.Equal(NativeMapImportTests.TargetXsd, Assert.Single(reopened.TargetSchemas));
-        Field(tools, "_mapXml").SetValue(tools, NativeMapImportTests.Map("Order/Item"));
-        await (Task)Invoke(tools, "ConvertAsync")!;
-        Assert.Null(Field(tools, "_proposal").GetValue(tools));
-        Assert.Contains("existing mapping preserved", Assert.IsType<string>(Field(tools, "_error").GetValue(tools)));
-        Assert.Equal(proposal.MappingJson, RenderSettings(designer)["mappingJson"]);
     }
 
     [Fact]
@@ -1449,15 +1446,6 @@ public sealed class XmlMappingUiTests
             {
                 var body = JsonSerializer.Deserialize<XmlMappingImportRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
                 payload = Service.Mapping.BizTalkSharedMapConverter.Convert(body.MapXml, body.SourceSchemas, body.TargetSchemas, cancellationToken);
-            }
-            else if (request.RequestUri.AbsolutePath == "/api/flow-designer/xml-mapping/import")
-            {
-                var body = JsonSerializer.Deserialize<XmlMappingImportRequestViewModel>(await request.Content!.ReadAsStringAsync(cancellationToken), Options)!;
-                try { payload = Service.Mapping.BizTalkNativeMapConverter.Convert(body.MapXml, body.SourceSchemas, body.TargetSchemas); }
-                catch (ArgumentException exception)
-                {
-                    return new(HttpStatusCode.BadRequest) { Content = System.Net.Http.Json.JsonContent.Create(new Microsoft.AspNetCore.Mvc.ProblemDetails { Detail = exception.Message }) };
-                }
             }
             else if (request.RequestUri.AbsolutePath == "/api/flow-designer/maps/preview")
             {

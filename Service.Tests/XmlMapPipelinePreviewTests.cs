@@ -28,6 +28,45 @@ public sealed class XmlMapPipelinePreviewTests
         XmlMapWorkspacePreview.Evaluate(new("render-pipeline", settings, input, expected), TestContext.Current.CancellationToken);
 
     [Theory]
+    [InlineData("xslt-render")]
+    [InlineData("render-pipeline")]
+    [InlineData("render-dispatch")]
+    [InlineData("map-dispatch-augment")]
+    public void InlinePreview_ExecutesWithoutLegacyAdapter(string module)
+    {
+        var pipeline = Pipeline(Xslt(Identity), Xslt(Identity));
+        var settings = module switch
+        {
+            "xslt-render" => new Dictionary<string, string> { ["xsltText"] = Identity },
+            "render-pipeline" => pipeline,
+            _ => new Dictionary<string, string>
+            {
+                ["metadataKey"] = "MapName",
+                ["casesJson"] = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "map", Module = "render-pipeline", Settings = pipeline } }, Options)
+            }
+        };
+        var request = new XmlMapWorkspaceRequest(module, settings, Input, Input, module.Contains("dispatch", StringComparison.Ordinal) ? "map" : null);
+        var result = InlineXmlWorkspacePreview.Evaluate(request, TestContext.Current.CancellationToken);
+        Assert.True(result.MatchesExpected);
+        Assert.True(XNode.DeepEquals(XDocument.Parse(Input), XDocument.Parse(result.OutputXml)));
+        Assert.Equal(module == "xslt-render" ? null : 2, result.Stages?.Count);
+        var adapted = XmlMapWorkspacePreview.Evaluate(request, TestContext.Current.CancellationToken);
+        Assert.Equal(JsonSerializer.Serialize(adapted, Options), JsonSerializer.Serialize(result, Options));
+    }
+
+    [Fact]
+    public void InlinePreview_RejectsLegacyStagesBeforeExecutingAnyXslt()
+    {
+        var settings = Pipeline(Xslt("invalid stylesheet"), new("xml-mapping-render", new Dictionary<string, string> { ["mappingJson"] = VisualMap }));
+        var error = Assert.Throws<ArgumentException>(() => InlineXmlWorkspacePreview.Evaluate(new("render-pipeline", settings, Input), TestContext.Current.CancellationToken));
+        Assert.Contains("Pipeline stage 2", error.Message);
+        Assert.Contains("Legacy XML maps are not supported", error.Message);
+        Assert.Contains("No partial pipeline result", error.Message);
+        Assert.Contains("Legacy XML maps are not supported", Assert.Throws<ArgumentException>(() =>
+            InlineXmlWorkspacePreview.Evaluate(new("xml-mapping-render", new() { ["mappingJson"] = VisualMap }, Input), TestContext.Current.CancellationToken)).Message);
+    }
+
+    [Theory]
     [InlineData("render-pipeline")]
     [InlineData("render-dispatch")]
     [InlineData("map-dispatch-augment")]
@@ -139,8 +178,10 @@ public sealed class XmlMapPipelinePreviewTests
         Assert.Equal(original, JsonSerializer.Serialize(settings));
     }
 
-    [Fact]
-    public void ExecutionCheckpointBudgetIsSharedAcrossStages()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExecutionCheckpointBudgetIsSharedAcrossStages(bool independent)
     {
         const string work = """
             <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>
@@ -148,8 +189,11 @@ public sealed class XmlMapPipelinePreviewTests
             </xsl:stylesheet>
             """;
         var input = "<Input>" + string.Concat(Enumerable.Repeat("<Item/>", 6000)) + "</Input>";
-        Assert.NotNull(Preview(Pipeline(Xslt(work)), input));
-        var error = Assert.Throws<ArgumentException>(() => Preview(Pipeline(Xslt(work), Xslt(work)), input));
+        XmlMapWorkspaceResponse Run(Dictionary<string, string> settings) => independent
+            ? InlineXmlWorkspacePreview.Evaluate(new("render-pipeline", settings, input), TestContext.Current.CancellationToken)
+            : Preview(settings, input);
+        Assert.NotNull(Run(Pipeline(Xslt(work))));
+        var error = Assert.Throws<ArgumentException>(() => Run(Pipeline(Xslt(work), Xslt(work))));
         Assert.Contains("Pipeline stage 2", error.Message);
         Assert.Contains("10,000 execution checkpoints", error.Message);
     }

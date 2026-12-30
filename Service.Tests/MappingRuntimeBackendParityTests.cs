@@ -30,6 +30,8 @@ public sealed class MappingRuntimeBackendParityTests
         var catalog = provider.GetRequiredService<IModuleCatalog>();
         var modules = catalog.GetAll();
         Assert.DoesNotContain(modules, entry => entry.Descriptor.Id == "xml-mapping-render");
+        Assert.Null(typeof(XmlMappingEngine).Assembly.GetType("Mulse.CompatibilityPack.XmlMappingRenderModule"));
+        Assert.NotEqual(typeof(XmlMappingEngine).Assembly, typeof(XmlMappingRenderModule).Assembly);
         Assert.Contains(modules, entry => entry.Descriptor.Id == StructuredXmlMapRenderModule.ModuleId);
         Assert.Contains(modules, entry => entry.Descriptor.Id == "xslt-render");
         Assert.Contains(modules, entry => entry.Descriptor.Id == "flat-file-render");

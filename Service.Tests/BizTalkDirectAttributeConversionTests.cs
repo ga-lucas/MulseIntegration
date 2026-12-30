@@ -88,6 +88,26 @@ public sealed class BizTalkDirectAttributeConversionTests
     }
 
     [Fact]
+    public async Task RequiredFixedAttributeMatchesPreviousPipelineAndLegacy()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var target = TargetSchema.Replace("name=\"codeOut\" type=\"xs:string\" use=\"required\"", "name=\"codeOut\" type=\"xs:string\" use=\"required\" fixed=\"A &amp; B\"", StringComparison.Ordinal);
+        var document = Map();
+        document.Descendants("Link").Single(link => (string?)link.Attribute("LinkID") == "1").Remove();
+        var map = document.ToString();
+        Assert.True(IsDirect(map, SourceSchema, target));
+        var native = BizTalkNativeMapConverter.Convert(map, [SourceSchema], [target], token, embedSchemas: false);
+        var previous = XmlMappingSharedConverter.Convert(native.MappingJson, [SourceSchema], [target], token, allowStubs: true);
+        var actual = BizTalkSharedMapConverter.Convert(map, [SourceSchema], [target], token);
+        Assert.Equal(previous, actual.Shared with { Warnings = previous.Warnings });
+        Assert.Equal(native.Warnings, actual.Warnings);
+        const string input = "<Order xmlns='urn:source'><Value>v</Value></Order>";
+        var output = await RunShared(actual.Shared, input, token);
+        EqualXml(XDocument.Parse(new XmlMappingEngine(native.MappingJson).Transform(input, cancellationToken: token)).Root!, output);
+        Assert.Equal("A & B", output.Attribute(XName.Get("codeOut", "urn:target"))?.Value);
+    }
+
+    [Fact]
     public async Task HttpNamespaceAttributesMatchTheValidatedPipeline()
     {
         var token = TestContext.Current.CancellationToken;
@@ -205,7 +225,7 @@ public sealed class BizTalkDirectAttributeConversionTests
     [InlineData("ambiguous-local-name")]
     [InlineData("xml-reserved-attribute")]
     [InlineData("reserved-namespace")]
-    public void UnprovenAttributeCasesPreserveTheValidatedFallback(string variant)
+    public void AttributeEdgeCasesPreserveValidatedConversion(string variant)
     {
         var document = Map();
         var source = SourceSchema;
@@ -225,7 +245,7 @@ public sealed class BizTalkDirectAttributeConversionTests
         }
         var map = document.ToString();
         var token = TestContext.Current.CancellationToken;
-        Assert.False(IsDirect(map, source, target));
+        Assert.Equal(variant == "unmapped-attribute", IsDirect(map, source, target));
         NativeMapConversion? native = null;
         SharedXmlMappingConversion? previous = null;
         BizTalkSharedMapConversion? actual = null;

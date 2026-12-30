@@ -293,6 +293,15 @@
                     <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || selectedField.TransformChain.Count >= 16 || Inputs.Get(InputKey(selectedField, "simple-literal")) is null)" @onclick='() => AddLiteralTransform(selectedField, scope, false)'>Add suffix</button>
                     <p class="field-hint">Uses the installed concatenate module: values are converted to text and null is skipped, so a null value produces the literal text. Missing or unmatched fields keep their configured behavior.</p>
                 }
+                @if (AvailableTransforms.Any(module => module.Id == "scalar-string-math-transform"))
+                {
+                    <details><summary>Replace text</summary>
+                        <label>Find text <input class="mapping-input" maxlength="4096" aria-label="Text to find" value='@InputText(selectedField, "replace-find", "")' @oninput='e => UpdateInput(selectedField, "replace-find", $"Find text for {selectedField.TargetPath}", e.Value?.ToString())' /></label>
+                        <label>Replace with <input class="mapping-input" maxlength="4096" aria-label="Replacement text" value='@InputText(selectedField, "replace-with", "")' @oninput='e => UpdateInput(selectedField, "replace-with", $"Replacement text for {selectedField.TargetPath}", e.Value?.ToString())' /></label>
+                        <button type="button" class="secondary-button" disabled="@(_busy || _loadFailed || selectedField.TransformChain.Count >= 16 || string.IsNullOrEmpty(Inputs.Get(InputKey(selectedField, "replace-find"))))" @onclick="() => AddTextReplacement(selectedField, scope)">Add text replacement</button>
+                        <p class="field-hint">Replaces every case-sensitive ordinal match. An empty replacement removes matching text. Values are converted to text; null becomes empty text. Preview requires trusted transform execution.</p>
+                    </details>
+                }
             </section>
         }
         <p class="field-hint">This runtime accepts JSON, XML or text and produces JSON arrays; an output renderer may convert those results to another format.</p>
@@ -345,7 +354,7 @@
                             <label>Description <input class="mapping-input" value="@function.Description" @onchange="e => UpdateFormulaFunctionDescription(function, e.Value?.ToString())" /></label>
                             <label>Formula body <textarea class="mapping-input" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" aria-label="Formula body for @function.Name" value="@function.BodyText" @onchange="e => UpdateFormulaFunctionBody(function, e.Value?.ToString())"></textarea></label>
                             @if (function.Body is null) { <p class="field-hint">This is an unimplemented stub and cannot run until a formula body is supplied.</p> }
-                            <button type="button" class="secondary-button" @onclick='() => RequestChange($"Remove formula function {function.Name}? Fields that call it will become invalid.", () => RemoveFormulaFunction(function))'>Remove function</button>
+                            <button type="button" class="secondary-button" @onclick='() => RequestChange($"Remove formula function {function.Name}? Functions in use cannot be removed.", () => RemoveFormulaFunction(function))'>Remove function</button>
                         </section>
                     }
                 </details>
@@ -365,7 +374,7 @@
                         {
                             <label>Formula source scope <select class="selector" @bind="field.SourceScope" @bind:after="Persist"><option value="Current">Current record/item</option><option value="Parent">Parent record/item</option><option value="Root">Root record</option></select></label>
                             <p>Build a value from source paths and functions, for example <code>StringConcat(/first, ' ', StringUpperCase(/last))</code>. The function reference includes nested repeats, index selection and cumulative operations; Test checks the real map runtime.</p>
-                            <details><summary>Available built-in formula functions</summary><ul>@foreach (var functionName in XmlFormula.Functions.Keys) { <li>@XmlFormula.Summaries.GetValueOrDefault(functionName, functionName)</li> }</ul></details>
+                            <details><summary>Available built-in formula functions</summary><ul><li>RootScope(expression): evaluate using the root input record. ParentScope(expression): evaluate using the parent of the current item.</li>@foreach (var functionName in XmlFormula.Functions.Keys) { <li>@XmlFormula.Summaries.GetValueOrDefault(functionName, functionName)</li> }</ul></details>
                             <textarea class="mapping-input" aria-label="Mapping formula" rows="3" maxlength="@XmlFormula.MaxFormulaCharacters" value="@field.FormulaText" @onchange="e => UpdateFormula(field, e.Value?.ToString())"></textarea>
                             @if (field.Formula is null) { <p class="field-hint">Enter a valid formula before saving or previewing this mapping.</p> }
                         }
@@ -401,8 +410,15 @@
                         }
                         @if (field.Kind == "Field" && StructuredXml.IsStructuredPath(field.SourcePath) && field.SourcePath != "xml:/")
                         {
-                            <label><input type="checkbox" @bind="field.FirstOccurrence" @bind:after="Persist" /> Use first matching XML value in document order</label>
-                            <p class="field-hint">Matches legacy first-occurrence selection for scalar XML links. Repeats should normally use an Array mapping instead.</p>
+                            <label><input type="checkbox" @bind="field.FirstOccurrence" @bind:after="() => FirstOccurrenceChanged(field)" /> Use first matching XML value in document order</label>
+                            <p class="field-hint">Repeats should normally use an Array mapping instead.</p>
+                        }
+                        @if (field.Kind == "Field" && (field.FirstElementStringValue || field.FirstOccurrence && StructuredXml.IsStructuredPath(field.SourcePath)
+                            && field.SourcePath != "xml:/" && !field.SourcePath.EndsWith("/text()", StringComparison.Ordinal)
+                            && !field.SourcePath[(field.SourcePath.LastIndexOf('/') + 1)..].StartsWith('@')))
+                        {
+                            <label><input type="checkbox" @bind="field.FirstElementStringValue" @bind:after="Persist" /> Read the complete string value of the first XML element</label>
+                            <p class="field-hint">Includes all text and CDATA in the first scalar element; nested elements and xsi:nil fail. Imported BizTalk scalar links use this option.</p>
                         }
                         <details>
                             <summary>Conditions (@field.Conditions.Count)</summary>
@@ -817,6 +833,9 @@
             if (first.Kind == "Constant" && first.ConstantJson.StartsWith('"') && second.Kind == "Previous") return $"Prefix {first.ConstantJson}";
             if (first.Kind == "Previous" && second.Kind == "Constant" && second.ConstantJson.StartsWith('"')) return $"Suffix {second.ConstantJson}";
         }
+        if (step.Module == "scalar-string-math-transform" && step.Settings.Count == 1 && step.Settings.GetValueOrDefault("operation") == "string-replace"
+            && step.Inputs.Count == 3 && step.Inputs[0].Kind == "Previous" && step.Inputs[1].Kind == "Constant" && step.Inputs[2].Kind == "Constant")
+            return $"Replace {step.Inputs[1].ConstantJson} with {step.Inputs[2].ConstantJson}";
         return AvailableTransforms.FirstOrDefault(module => module.Id == step.Module)?.DisplayName ?? step.Module;
     }
     private sealed record ScopeIdentity(string Kind, string TargetPath, string SourcePath, string SourceScope);
@@ -1399,6 +1418,11 @@
         if (_selectedMapping == field) ClearSelection();
         Persist();
     }
+    private void FirstOccurrenceChanged(ParsedDataFieldViewModel field)
+    {
+        if (!field.FirstOccurrence) field.FirstElementStringValue = false;
+        Persist();
+    }
     private void KindChanged(ParsedDataFieldViewModel field)
     {
         if (field.Kind != "Array" && field.ItemCondition is not null)
@@ -1409,6 +1433,7 @@
         }
         if (field.Kind == "Transform" && field.TransformInputs.Count == 0)
             field.TransformInputs.Add(new() { SourcePath = field.SourcePath, SourceScope = field.SourceScope });
+        if (field.Kind != "Field") field.FirstElementStringValue = false;
         if (field.Kind == "Formula")
         {
             field.TransformModule = string.Empty; field.TransformSettings.Clear(); field.TransformInputs.Clear();
@@ -1435,7 +1460,7 @@
         }
     }
     private XmlFormulaContext FormulaContext(IEnumerable<string>? parameters = null)
-        => new(_map.CustomFunctions.ToDictionary(function => function.Name, function => function.Parameters.Count, StringComparer.Ordinal), parameters?.ToHashSet(StringComparer.Ordinal));
+        => new(_map.CustomFunctions.ToDictionary(function => function.Name, function => function.Parameters.Count, StringComparer.Ordinal), parameters?.ToHashSet(StringComparer.Ordinal), Shared: true);
     private static bool TryParseFormula(string? text, XmlFormulaContext context, out ParsedDataFormulaExpression? formula, out string? error)
     {
         formula = null;
@@ -1497,7 +1522,7 @@
         var parameters = parameterText.Length == 0 ? [] : parameterText.Split(',', StringSplitOptions.TrimEntries);
         if (_map.CustomFunctions.Count >= XmlFormula.MaxCustomFunctions)
         { _error = $"A map supports at most {XmlFormula.MaxCustomFunctions} custom formula functions."; return; }
-        if (!XmlFormula.IsIdentifier(name) || XmlFormula.Functions.ContainsKey(name) || _map.CustomFunctions.Any(function => function.Name == name))
+        if (!XmlFormula.IsIdentifier(name) || name is "RootScope" or "ParentScope" || XmlFormula.Functions.ContainsKey(name) || _map.CustomFunctions.Any(function => function.Name == name))
         { _error = "Choose a unique function name using letters, digits and underscores; built-in names are reserved."; return; }
         if (parameters.Length > XmlFormula.MaxCustomParameters || parameters.Any(parameter => !XmlFormula.IsIdentifier(parameter)) || parameters.Distinct(StringComparer.Ordinal).Count() != parameters.Length)
         { _error = $"Use at most {XmlFormula.MaxCustomParameters} unique parameter names made of letters, digits and underscores."; return; }
@@ -1552,13 +1577,14 @@
     }
     private void RemoveFormulaFunction(ParsedDataFormulaFunctionViewModel function)
     {
-        if (FlattenFields(_map.Fields).Any(field => field.Formula is not null && CallsFunction(field.Formula, function.Name))
-            || _map.CustomFunctions.Any(other => other != function && other.Body is not null && CallsFunction(other.Body, function.Name)))
+        if (FlattenFields(_map.Fields).Any(field => CallsFunction(field.Formula, function.Name)
+                || CallsFunction(field.FormulaCondition, function.Name) || CallsFunction(field.ItemCondition, function.Name))
+            || _map.CustomFunctions.Any(other => other != function && CallsFunction(other.Body, function.Name)))
         { _error = $"Update formulas that call {function.Name} before removing it."; return; }
         _map.CustomFunctions.Remove(function); _error = null; Persist();
     }
-    private static bool CallsFunction(ParsedDataFormulaExpression expression, string name)
-        => expression.Kind == "Custom" && expression.Name == name || expression.Arguments.Any(argument => CallsFunction(argument, name));
+    private static bool CallsFunction(ParsedDataFormulaExpression? expression, string name)
+        => expression is not null && (expression.Kind == "Custom" && expression.Name == name || expression.Arguments.Any(argument => CallsFunction(argument, name)));
     private void AddCondition(ParsedDataFieldViewModel field)
     {
         if (field.Conditions.Count >= 32) { _error = "Each mapping supports at most 32 conditions."; return; }
@@ -1662,6 +1688,39 @@
             return;
         }
         Inputs.Remove(key);
+        _error = null;
+        Persist();
+    }
+    private void AddTextReplacement(ParsedDataFieldViewModel field, object scope)
+    {
+        if (_busy || _loadFailed || !CurrentOwner() || !ReferenceEquals(scope, CurrentScopeOwner)
+            || !ReferenceEquals(_selectedMapping, field) || !CurrentFields.Contains(field) || field.Kind != "Field")
+        { _error = "The mapping owner, scope or selected field changed; select the field again."; return; }
+        var findKey = InputKey(field, "replace-find");
+        var replacementKey = InputKey(field, "replace-with");
+        var find = Inputs.Get(findKey);
+        var replacement = Inputs.Get(replacementKey) ?? string.Empty;
+        if (_pendingChange is not null || Inputs.Entries.Any(entry => !ReferenceEquals(entry.Key, findKey) && !ReferenceEquals(entry.Key, replacementKey)))
+        { _error = "Confirm, apply or discard other pending mapping input before adding a transform."; return; }
+        if (string.IsNullOrEmpty(find) || find.Length > 4096 || replacement.Length > 4096)
+        { _error = "Enter nonempty find text and replacement text of at most 4096 characters each."; return; }
+        if (!AvailableTransforms.Any(module => module.Id == "scalar-string-math-transform"))
+        { _error = "The string and math transform is not available."; return; }
+        if (field.TransformChain.Count >= 16) { _error = "Each mapping supports at most 16 chain steps."; return; }
+        var step = new ParsedDataTransformStepViewModel
+        {
+            Module = "scalar-string-math-transform", Settings = new() { ["operation"] = "string-replace" },
+            Inputs = [new() { Kind = "Previous" }, new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize(find) },
+                new() { Kind = "Constant", ConstantJson = JsonSerializer.Serialize(replacement) }]
+        };
+        field.TransformChain.Add(step);
+        if (JsonSerializer.Serialize(_map, Options).Length > 262_144)
+        {
+            field.TransformChain.RemoveAt(field.TransformChain.Count - 1);
+            _error = "Adding this transform would exceed the 262144-character mapping limit.";
+            return;
+        }
+        Inputs.Remove(findKey); Inputs.Remove(replacementKey);
         _error = null;
         Persist();
     }

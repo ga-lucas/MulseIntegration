@@ -88,6 +88,20 @@
             @if (_newName.Length > 0) { <p class="field-hint">Add or clear the new output name before selecting another element.</p> }
             <p class="field-hint">This scope: @selected.Label. Connect its values or child outputs. Open a child output to map inside it.</p>
             @if (!_hintsAvailable) { <button type="button" class="secondary-button" @onclick="() => SetView(ShapeView.Protocol)">Add a source sample</button> }
+            @if (MappingJson is not null && selected.Ancestors.Count == 0)
+            {
+                <button type="button" class="secondary-button" @onclick="ProposeMapShape">Propose outputs from current map</button>
+                <p class="field-hint">For an empty root, propose nested elements and repeats using map output names. This is not an XSD contract: scalar types, presence, nulls and names must be reviewed. Field and formula results are treated as scalars; constant arrays use their first non-null item as a hint. No values are copied. The proposal does not change the draft until confirmed.</p>
+                @if (_mapShapeProposal is { } proposal)
+                {
+                    <div role="alert">
+                        <p>Review the proposed XML shape. Missing and null values use Error; adjust policies and names before applying. Runtime values can differ from hints. Attributes and target schema requirements are not inferred.</p>
+                        <label>Proposed output shape <textarea aria-label="Proposed output shape" class="mapping-input" readonly rows="10">@proposal.Shape</textarea></label>
+                        <button type="button" class="secondary-button" @onclick="ConfirmMapShape">Add proposed outputs to draft</button>
+                        <button type="button" class="secondary-button" @onclick="CancelMapShape">Cancel output proposal</button>
+                    </div>
+                }
+            }
             @if (ambiguous.Count > 0) { <p role="alert">Duplicate output names cannot be connected graphically. Rename them in Output settings; the draft is unchanged.</p> }
             <div class="action-row" role="group" aria-label="XML shape connection actions">
                 <label>Connect as <select aria-label="XML shape connection kind" @bind="_connectionKind"><option value="Value">Value</option><option value="Object">Object scope</option><option value="Repeat">@(_sampleFormat == "Xml" ? "Repeat matching XML elements" : "Repeat over an array")</option></select></label>
@@ -236,6 +250,8 @@
     private JsonNode? _sampleNode;
     private object? _owner;
     private string? _mappingHintsSource;
+    private sealed record MapShapeProposal(object? Owner, string Mapping, string Draft, string Shape, int Revision, long InputRevision);
+    private MapShapeProposal? _mapShapeProposal;
     private string _baseValue = "", _selectedKey = "0", _sample = "", _sampleFormat = "Json", _rootName = "", _newName = "", _newKind = "Text";
     private string SampleInputLabel => _sampleFormat == "Xml" ? "XML shape sample XML" : "XML shape sample JSON";
     private string? _error, _notice, _preview;
@@ -310,7 +326,7 @@
     private void Load()
     {
         _baseValue = Value; _draft = null; _dirty = _stale = _confirmDiscard = _confirmRemove = _confirmRemoveText = false;
-        _selectedKey = "0"; _error = _notice = _preview = null; _removeAttribute = null; _revision++;
+        _selectedKey = "0"; _error = _notice = _preview = null; _removeAttribute = null; _mapShapeProposal = null; _revision++;
         _canvasInput = _canvasOutput = null; _connectionKind = "Value"; _undo.Clear(); _redo.Clear();
         _draftSnapshot = _initialDraft = "";
         if (string.IsNullOrWhiteSpace(Value)) return;
@@ -424,6 +440,40 @@
             _error = "Cannot discover current map outputs: " + ex.Message;
         }
     }
+    private bool CanProposeMapShape() => !_busy && !_stale && (MappingEditorActive ?? true) && ScopeCurrent()
+        && _draft is not null && _selectedKey == "0" && _newName.Length == 0 && _rootName.Length == 0
+        && !Inputs.Entries.Any(entry => !ReferenceEquals(entry.Key, _draftKey));
+
+    private void ProposeMapShape()
+    {
+        _mapShapeProposal = null;
+        if (!CanProposeMapShape()) { _error = "Activate this output root and apply or discard other pending mapping inputs before proposing outputs."; return; }
+        try
+        {
+            var mapping = MappingJson ?? throw new ArgumentException("No current map is available.");
+            var shape = SharedMappingShapeProposal.Create(mapping, _draft!);
+            _mapShapeProposal = new(Owner, mapping, _draftSnapshot, StructuredXmlShapeDraft.Write(shape), _revision, Inputs.Revision);
+            _error = _notice = null;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        { _error = "Cannot propose outputs from the current map: " + ex.Message; }
+    }
+
+    private void ConfirmMapShape()
+    {
+        var proposal = _mapShapeProposal;
+        _mapShapeProposal = null;
+        if (proposal is null || !CanProposeMapShape() || !ReferenceEquals(proposal.Owner, Owner)
+            || proposal.Mapping != MappingJson || proposal.Draft != _draftSnapshot || proposal.Revision != _revision || proposal.InputRevision != Inputs.Revision)
+        { _error = "The map, shape or pending inputs changed during review. Create the proposal again."; return; }
+        _draft = StructuredXmlShapeDraft.Read(proposal.Shape);
+        ResetCanvasSelection("0");
+        MarkDirty();
+        _notice = "Proposed outputs added to the shape draft. Review, validate and apply the shape, then save the flow.";
+    }
+
+    private void CancelMapShape() => _mapShapeProposal = null;
+
     private TreeMappingNodeDetails SampleDetails(JsonNode? sample, string path)
         => new(StructuredXmlShapeDraft.SampleKind(sample, path), _mappingHintsSource is not null
             ? "Map output hint; scalar types and runtime presence are not guaranteed."

@@ -452,13 +452,13 @@ public static class BizTalkNativeMapConverter
             SharedMapImportDiagnostics.ImportReview
         };
         if (recordGates.Count > 0)
-            warnings.Add($"{recordGates.Count} target record(s) are written only when a logical functoid linked to the record is true (for example {string.Join("; ", recordGates.Take(3).Select(gate => gate.Record.Path))}); inside a repeating record the condition is evaluated once per repeated record. Compiled BizTalk output of unrelated partner maps wraps the record in such a test; it was not compared with this map's own compiled output.");
+            warnings.Add(SharedMapImportDiagnostics.RecordGateWarning(recordGates.Select(gate => gate.Record.Path).ToArray()));
         if (gatedRequired.Count > 0)
-            warnings.Add($"Conditional record(s) {string.Join("; ", gatedRequired.Take(3))} are required by the target schema, so output is invalid whenever the condition is false.");
+            warnings.Add(SharedMapImportDiagnostics.RequiredRecordGateWarning(gatedRequired));
         if (rangedGates.Count > 0)
-            warnings.Add($"Record(s) {string.Join("; ", rangedGates.Take(3))} are switched on by a functoid fed from a repeating source list: each list entry is tested and the record is written once when one passes. BizTalk would write the record once per passing entry; the native map stops with an error when two or more pass, because the target schema allows the record once.");
+            warnings.Add(SharedMapImportDiagnostics.RangedRecordGateWarning(rangedGates));
         if (fixedPaths.Count > 0)
-            warnings.Add($"{fixedPaths.Count} required target element(s) with a fixed schema value were written as constants (for example {string.Join("; ", fixedPaths.Take(3))}). Compiled BizTalk output observed writes the fixed value of a required, unlinked element; it was not compared with this map's own compiled output. Default values and optional fixed values are still refused.");
+            warnings.Add(SharedMapImportDiagnostics.FixedValueWarning(fixedPaths));
         var optionalGroups = targetRoot.Fields.Where(field => field.Path.EndsWith("/(optional-group)", StringComparison.Ordinal) && (field.Path.Length == targetRoot.Path.Length + 17 || produced.Contains(field.Path[..field.Path.LastIndexOf('/')])))
             .Select(field => field.Path[..field.Path.LastIndexOf('/')]).Distinct().ToArray();
         if (optionalGroups.Length > 0)
@@ -467,44 +467,44 @@ public static class BizTalkNativeMapConverter
         if (repeatingGroups.Length > 0)
             warnings.Add($"{repeatingGroups.Length} produced target element(s) belong to a repeating group of elements in the schema (for example {string.Join("; ", repeatingGroups.Take(3))}). Each member is mapped as its own repeating record, so all occurrences of one member are written together before the next member. Whether BizTalk interleaves them as repeating sets was not verified against compiled output.");
         if (impliedLoops.Count > 0)
-            warnings.Add($"{impliedLoops.Count} record link(s) were inferred because fields below a repeating source record are linked into a repeating target record without a record link (for example {string.Join("; ", impliedLoops.Take(3).Select(loop => $"{loop.From.Path} -> {loop.To.Path}"))}). Compiled BizTalk output of unrelated partner maps loops this way; it was not compared with this map's own compiled output. Review them under Repeating records.");
+            warnings.Add(SharedMapImportDiagnostics.InferredRepeatWarning(impliedLoops.Select(loop => $"{loop.From.Path} -> {loop.To.Path}").ToArray()));
         if (unloopedRecords.Count > 0)
             warnings.Add($"{unloopedRecords.Count} repeating target record(s) have no record link and are fed from unrelated repeating source records, so the target record is written once and each field takes the first occurrence ({string.Join("; ", unloopedRecords.Take(3))}). Observed in the compiled output of one map; check it against the map's own compiled output.");
         if (firstOccurrence.Count > 0)
-            warnings.Add($"{firstOccurrence.Count} direct link(s) read a field below a repeating source record with no record link, so only the first occurrence is mapped (for example {string.Join("; ", firstOccurrence.Take(3))}). Compiled BizTalk output observed for such links uses the first occurrence without a loop; it was not compared with this map's own compiled output.");
+            warnings.Add(SharedMapImportDiagnostics.FirstOccurrenceWarning(firstOccurrence));
         if (alwaysCreated.Count > 0)
-            warnings.Add($"{alwaysCreated.Count} optional target record(s) with no record link are always created, even when every source below them is absent (for example {string.Join("; ", alwaysCreated.Take(3))}). Compiled BizTalk output of unrelated partner maps does the same: the record is written unconditionally, any loop for a repeating child sits inside it, and only the fields below are guarded; it was not compared with this map's own compiled output. The target schema may still reject an empty record.");
+            warnings.Add(SharedMapImportDiagnostics.AlwaysCreatedRecordWarning(alwaysCreated));
         if (omittedRequired.Count > 0)
-            warnings.Add($"{omittedRequired.Count} required target element(s) have no link, constant or fixed value and are not written (for example {string.Join("; ", omittedRequired.Take(3))}). Compiled BizTalk output of unrelated partner maps omits such elements too, so the output can violate the target schema. Link them, or add a constant in the mapping editor, if the receiver needs them.");
+            warnings.Add(SharedMapImportDiagnostics.OmittedRequiredWarning(omittedRequired));
         if (optionalToRequired.Count > 0)
             warnings.Add(SharedMapImportDiagnostics.OptionalToRequiredWarning(optionalToRequired));
         if (resolver.Used.Count > 0)
         {
-            warnings.Add($"Functoid formulas were converted for {functoidOutputs.Count} target(s) (FID {string.Join(", ", resolver.Used.Order())}). Their behavior ports the helper code BizTalk compiled into other maps; it has not been compared with this map's compiled output. Current-date functions use the Mulse host's local time. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.FunctoidFormulaWarning(functoidOutputs.Count, resolver.Used));
             var unverified = resolver.Used.Where(fid => FunctoidCatalog.TryGetValue(fid, out var used) && !XmlMappingFunctionCatalog.HelperVerified(used)).Order().ToArray();
             if (unverified.Length > 0)
-                warnings.Add($"FID {string.Join(", ", unverified)} follow the functoid's documented behavior; no compiled BizTalk helper for them was available to compare. Check their outputs against trusted expected data first.");
+                warnings.Add(SharedMapImportDiagnostics.UnverifiedFunctoidWarning(unverified));
         }
         if (resolver.Loopings.Count > 0)
-            warnings.Add($"{resolver.Loopings.Count} Looping functoid(s) (FID {LoopingFid}) with a single record input were converted to a plain record link: one target record per source record. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.LoopingFunctoidWarning(resolver.Loopings.Count));
         if (resolver.MassCopies.Count > 0)
-            warnings.Add($"{resolver.MassCopies.Count} Mass Copy functoid(s) (FID {MassCopyFid}) were expanded into {copyLinks.Count} explicit record and field link(s) by matching the source and target record structure (identical qualified names, kinds and order). BizTalk copies the source nodes verbatim, so anything outside the declared schemas (undeclared elements, comments, exact whitespace) is not carried over, and optional values follow the normal missing-value rules. Edit the expanded links in the Mapping Designer; compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.MassCopyWarning(resolver.MassCopies.Count, copyLinks.Count));
         if (resolver.Used.Contains(IterationFid))
-            warnings.Add($"Iteration functoid(s) (FID {IterationFid}) became RecordPosition: the 1-based position of the current record among its siblings under the same parent, as BizTalk's compiled position() reports it. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.IterationWarning);
         if (resolver.Used.Contains(RecordCountFid))
-            warnings.Add($"Record Count functoid(s) (FID {RecordCountFid}) became RecordCount: the number of nodes at the counted source path (inside a repeating record, within the current record). No compiled BizTalk output was available to confirm this, in particular whether BizTalk counts inside a loop relative to the current record or across the whole message. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.RecordCountWarning);
         if (resolver.Used.Contains(IndexFid))
-            warnings.Add($"Index functoid(s) (FID {IndexFid}) became IndexValue: the value at the index-th occurrence of each repeating ancestor, outermost first, taken from the schema's repeating levels (one index per level). This follows BizTalk's documented behavior; no compiled BizTalk output was available to confirm it, in particular how an index that is missing or out of range behaves (here the target is written empty). Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.IndexWarning);
         if (resolver.Used.Overlaps(CumulativeFids))
-            warnings.Add($"Cumulative functoid(s) (FID {string.Join(", ", resolver.Used.Where(CumulativeFids.Contains).Order())}) became CumulativeSum/Average/Min/Max/Concat formulas that fold the value over every matching source node (computed or conditional inputs are folded per source record). No compiled BizTalk output was available to confirm the exact behavior, in particular inside a loop (relative to the current record versus across the whole message) or what the optional second (scope) input changes. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.CumulativeWarning(resolver.Used.Where(CumulativeFids.Contains)));
         if (resolver.ValueMappings.Count > 0)
-            warnings.Add($"Value Mapping functoid(s) (FID {string.Join(", ", resolver.ValueMappings.Order())}) became conditional targets: the target is written only when the condition equals the text 'true' (BizTalk's compiled test), and nothing is written otherwise. FID 374 (flattening) is converted with the same per-record behavior, which is only equivalent while its inputs are single values in scope. A missing value input reads as empty text. Compare trusted expected outputs before use.");
+            warnings.Add(SharedMapImportDiagnostics.ValueMappingWarning(resolver.ValueMappings));
         if (sourceDocuments.Count > sourceSchemas.Count)
             warnings.Add($"This is a multi-input map: its source is BizTalk's aggregate wrapper ({AggregateNamespace}) holding InputMessagePart_0, InputMessagePart_1, ... Each part is one input message. At run time the map input must be built by the xml-parts-render module placed before the mapping (rootName {sourceRoot.Fields[0].LocalPath[1..]}, rootNamespace {AggregateNamespace}, partNames InputMessagePart_0,InputMessagePart_1,... in the map's input order); the part order is NOT recoverable from the map, so check it against the BizTalk orchestration or transform shape that supplied the messages.");
         if (functoids.Count > 0 && resolver.Contributing.Count < functoids.Count)
             warnings.Add($"{functoids.Count - resolver.Contributing.Count} functoid(s) (for example unconnected sample script stubs) are not connected to any target and were ignored, as BizTalk generates no output for them.");
         if (resolver.PendingFunctions.Count > 0)
-            warnings.Add($"{resolver.PendingFunctions.Count} scripting functoid(s) were imported as unimplemented stubs ({string.Join(", ", resolver.PendingFunctions.Take(8))}{(resolver.PendingFunctions.Count > 8 ? ", ..." : string.Empty)}). The original C# or XSLT is kept as documentation only and is never run. Until each stub has a formula (or is deleted after its record is rebuilt), this map fails closed and cannot run: fill them in from the custom functions editor (an AI prompt is generated there) or replace the calls.");
+            warnings.Add(SharedMapImportDiagnostics.ScriptStubWarning(resolver.PendingFunctions));
         if (resolver.RecordStubTargets.Count > 0)
             warnings.Add($"{resolver.RecordStubTargets.Count} target record(s) are built by hand-written XSLT scripting functoids ({string.Join(", ", resolver.RecordStubTargets.Take(6))}{(resolver.RecordStubTargets.Count > 6 ? ", ..." : string.Empty)}) and were NOT converted: the record and everything below it is missing from the native map, so previews are incomplete and the map must not be enabled. The stub documents the XSLT, its inputs and the Looping inputs; rebuild the record from native field mappings and a record link, then delete the stub.");
         return (new(json, engine.Xslt, warnings, resolver.PendingFunctions.ToArray()) { UnconvertedRecordTargets = resolver.RecordStubTargets.ToArray() }, sourceDocuments);
@@ -575,18 +575,9 @@ public static class BizTalkNativeMapConverter
 
     private static readonly Regex PartWrapper = new(@"^/Root/(?:Input|Output)MessagePart_0(/.+)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    private static string Prefix(string path, string side)
-        => string.Join("/", path.Split('/').Select(segment => segment.Contains(':') && !segment.StartsWith("xml:", StringComparison.Ordinal)
-            && !segment.StartsWith("@xml:", StringComparison.Ordinal)
-                ? segment.StartsWith('@') ? "@" + side + segment[1..] : side + segment
-                : segment));
+    private static string Prefix(string path, string side) => BizTalkSchemaPath.Prefix(path, side);
 
-    private sealed record ScriptChoice(string Language, string Code, IReadOnlyList<(string Language, string Code)> Alternates)
-    {
-        public bool IsXslt => Language is "Xslt" or "XsltCallTemplate";
-    }
-
-    private sealed record Functoid(int Id, int Fid, XElement Element, ScriptChoice? Script = null);
+    private sealed record Functoid(int Id, int Fid, XElement Element, BizTalkScriptChoice? Script = null);
 
     private sealed record ResolvedFunctoid(XmlValueExpression Expression, IReadOnlyList<XmlSchemaField> Sources, int Nodes, int Depth, XmlValueExpression? Condition = null, IReadOnlyList<XmlSchemaField>? Scopes = null);
 
@@ -597,26 +588,10 @@ public static class BizTalkNativeMapConverter
             foreach (var inner in PositionRecordPaths(argument)) yield return inner;
     }
 
-    private static readonly string[] DefaultScriptPrecedence = ["CSharp", "ExternalAssembly", "VbNet", "JScript", "XsltCallTemplate", "Xslt"];
-
-    // BizTalk keeps one script per language in a functoid. Unedited default templates are dropped; if several real scripts remain, the map's
-    // own script precedence picks the primary one (one compiled example agrees) and the rest are documented as alternates. Nothing is run.
-    private static ScriptChoice? ChooseScript(XElement element, IReadOnlyList<string> precedence)
-    {
-        var scripts = element.Elements("ScripterCode").Elements("Script").Select(script => (Language: (string?)script.Attribute("Language") ?? string.Empty, Code: script.Value)).ToArray();
-        if (scripts.Length == 0) return null;
-        var real = scripts.Where(script => !string.IsNullOrWhiteSpace(script.Code) && !BizTalkXsltStub.IsSample(script.Code)).ToArray();
-        if (real.Length == 0) real = scripts[..1];
-        int Rank(string language) => precedence.ToList().IndexOf(language) is var found && found >= 0 ? found : int.MaxValue;
-        var ordered = real.Select((script, index) => (script, index)).OrderBy(entry => Rank(entry.script.Language)).ThenBy(entry => entry.index).Select(entry => entry.script).ToArray();
-        return new(ordered[0].Language, ordered[0].Code, ordered[1..]);
-    }
-
     private static Dictionary<int, Functoid> ReadFunctoids(XElement root)
     {
         var result = new Dictionary<int, Functoid>();
-        var precedence = root.Descendants("ScriptTypePrecedence").Elements().Where(entry => (string?)entry.Attribute("Enabled") != "No").Select(entry => entry.Name.LocalName).ToArray();
-        if (precedence.Length == 0) precedence = DefaultScriptPrecedence;
+        var precedence = BizTalkScriptSelection.ReadPrecedence(root);
         foreach (var element in root.Descendants("Functoid"))
         {
             if (!int.TryParse((string?)element.Attribute("FunctoidID"), NumberStyles.None, CultureInfo.InvariantCulture, out var id)
@@ -626,7 +601,7 @@ public static class BizTalkNativeMapConverter
                 throw new ArgumentException($"Functoid {id} has repeated parameter or script sections. No partial native map was produced.");
             if (element.Elements("ScripterCode").Elements("Script").FirstOrDefault(script => (string?)script.Attribute("Language") is not ("CSharp" or "Xslt" or "XsltCallTemplate")) is { } unsupported)
                 throw new ArgumentException($"Functoid {id} uses script language '{(string?)unsupported.Attribute("Language")}', which cannot be imported (only C# and XSLT scripts become stubs). No partial native map was produced.");
-            if (!result.TryAdd(id, new Functoid(id, fid, element, ChooseScript(element, precedence))))
+            if (!result.TryAdd(id, new Functoid(id, fid, element, BizTalkScriptSelection.Choose(element, precedence))))
                 throw new ArgumentException($"FunctoidID {id} is declared more than once. No partial native map was produced.");
         }
         return result;
@@ -648,8 +623,7 @@ public static class BizTalkNativeMapConverter
         private readonly Dictionary<int, ResolvedFunctoid> cache = [];
         private readonly HashSet<int> active = [];
         private readonly Dictionary<int, List<int>> children = [];
-        private readonly Dictionary<string, ScriptStub> stubsByKey = new(StringComparer.Ordinal);
-        private readonly Dictionary<int, ScriptStub> scriptsByFunctoid = [];
+        private readonly BizTalkScriptRegistry scripts = new();
         private readonly Dictionary<int, List<string>> targetsByFunctoid = [];
         private readonly HashSet<int> loopingIds = [];
         private readonly HashSet<int> massCopyIds = [];
@@ -670,7 +644,7 @@ public static class BizTalkNativeMapConverter
         public IReadOnlyCollection<int> Contributing => cache.Keys.Union(loopingIds).Union(otherContributing).Union(massCopyIds).ToArray();
         public IReadOnlyCollection<int> MassCopies => massCopyIds;
         public IReadOnlyCollection<string> RecordStubTargets => recordStubTargets;
-        public IReadOnlyCollection<string> PendingFunctions => stubsByKey.Values.Select(stub => stub.Name).ToArray();
+        public IReadOnlyCollection<string> PendingFunctions => scripts.Stubs.Select(stub => stub.Name).ToArray();
         public HashSet<int> Used { get; } = [];
         public HashSet<int> ValueMappings { get; } = [];
         public IReadOnlyCollection<int> Loopings => loopingIds;
@@ -986,18 +960,16 @@ public static class BizTalkNativeMapConverter
             var pending = new Stack<int>([producer]);
             while (pending.Count > 0)
             {
-                var current = pending.Pop();
-                if (!seen.Add(current)) continue;
-                if (scriptsByFunctoid.ContainsKey(current))
-                {
-                    var list = targetsByFunctoid.TryGetValue(current, out var known) ? known : targetsByFunctoid[current] = [];
-                    if (!list.Contains(targetPath)) list.Add(targetPath);
-                }
-                if (children.TryGetValue(current, out var inner)) foreach (var child in inner) pending.Push(child);
-            }
-        }
-
-		private static string Sanitize(string text) => new(text.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_').ToArray());
+				var current = pending.Pop();
+				if (!seen.Add(current)) continue;
+				if (scripts.ContainsFunctoid(current))
+				{
+					var list = targetsByFunctoid.TryGetValue(current, out var known) ? known : targetsByFunctoid[current] = [];
+					if (!list.Contains(targetPath)) list.Add(targetPath);
+				}
+				if (children.TryGetValue(current, out var inner)) foreach (var child in inner) pending.Push(child);
+			}
+		}
 
 		private void MarkContributing(int id)
 		{
@@ -1081,97 +1053,21 @@ public static class BizTalkNativeMapConverter
 		}
 
 		private string RegisterScript(Functoid functoid, IReadOnlyList<string> inputNotes, string? recordPath = null)
-		{
-			var script = functoid.Script;
-			if (script is null || string.IsNullOrWhiteSpace(script.Code))
-				throw new ArgumentException($"Functoid {functoid.Id} is a scripting functoid without any code. No partial native map was produced.");
-			var code = script.Code;
-			var signature = script.IsXslt ? null : BizTalkScriptStub.Parse(BizTalkScriptStub.Strip(code));
-			var baseName = script.IsXslt
-				? script.Language == "XsltCallTemplate" && BizTalkXsltStub.Template(code) is { } template ? "Template_" + Sanitize(template) : null
-				: signature?.Name;
-			if (baseName is null || !XmlMappingFunctionCatalog.IsIdentifier(baseName) || baseName.Length > 56 || Enum.TryParse<XmlMappingFunction>(baseName, out _))
-				baseName = $"{(script.IsXslt ? "Xslt" : "Script")}_{functoid.Id.ToString(CultureInfo.InvariantCulture)}";
-			var key = $"{baseName}\0{inputNotes.Count}\0{recordPath is not null}\0{script.Language}\0{code}";
-			if (!stubsByKey.TryGetValue(key, out var stub))
-			{
-				var name = baseName;
-				for (var suffix = 2; stubsByKey.Values.Any(existing => existing.Name == name); suffix++) name = $"{baseName}_{suffix}";
-				var declared = script.IsXslt ? BizTalkXsltStub.Parameters(code).ToArray() : signature?.Parameters?.Select(parameter => parameter.Name).ToArray();
-				var names = declared is not null && declared.Length == inputNotes.Count && declared.All(XmlMappingFunctionCatalog.IsIdentifier) && declared.Distinct(StringComparer.Ordinal).Count() == declared.Length
-					? declared
-					: Enumerable.Range(1, inputNotes.Count).Select(index => $"param{index}").ToArray();
-				stub = new ScriptStub(name, script, signature, names, recordPath is not null);
-				stubsByKey[key] = stub;
-			}
-			stub.Uses.Add((functoid.Id, inputNotes.ToArray()));
-			scriptsByFunctoid[functoid.Id] = stub;
-			return stub.Name;
-		}
+			=> scripts.Register(functoid.Id, functoid.Script, inputNotes, recordPath is not null);
 
 		public IReadOnlyList<XmlCustomFunctionDefinition> CustomFunctions(string mapName)
-		{
-			if (stubsByKey.Count > XmlMappingFunctionCatalog.MaxCustomFunctions)
-				throw new ArgumentException($"The map has {stubsByKey.Count} distinct scripting functoids; at most {XmlMappingFunctionCatalog.MaxCustomFunctions} can be imported as stubs. No partial native map was produced.");
-			return stubsByKey.Values.Select(stub =>
+			=> BizTalkScriptDocumentation.Build(scripts, mapName, targetsByFunctoid, recordNotes).Select(function => new XmlCustomFunctionDefinition
 			{
-				var script = stub.Script;
-				var stripped = script.IsXslt ? script.Code : BizTalkScriptStub.Strip(script.Code);
-				var text = new System.Text.StringBuilder();
-				if (script.IsXslt)
-				{
-					text.AppendLine($"Imported BizTalk scripting functoid (FID {ScriptFid}, {script.Language}) from map '{mapName}'. The original XSLT is kept below for reference and is never run.");
-					text.AppendLine(stub.IsRecord
-						? "This functoid builds a whole target record, not one value, so it cannot be written as a formula and nothing was converted for it. Rebuild the record from native field mappings plus a record link in the mapping designer, then delete this stub. The map fails closed while the stub exists."
-						: "This functoid writes its output into one target field. Implement the function as a formula that returns the text value the XSLT computes (the field mapping writes the element itself), or replace the call.");
-					if (BizTalkXsltStub.Template(script.Code) is { } templateName) text.AppendLine($"Named template: {templateName}");
-				}
-				else
-				{
-					text.AppendLine($"Imported BizTalk scripting functoid (FID {ScriptFid}) from map '{mapName}'. The original C# is kept below for reference and is never run: implement this function as a formula (Body) to use the map.");
-					if (stub.Signature is { } signature)
-					{
-						text.AppendLine($"Original signature: {signature.Display}");
-						text.AppendLine($"Returns: {signature.ReturnType}");
-						if (signature.PublicMethods > 1) text.AppendLine($"Note: the script declares {signature.PublicMethods} public methods; the first was described.");
-					}
-					else text.AppendLine("The method signature could not be read from the script.");
-				}
-				var first = stub.Uses[0];
-				for (var index = 0; index < stub.ParameterNames.Count; index++)
-					text.AppendLine($"Input {index + 1} ({stub.ParameterNames[index]}{(stub.Signature?.Parameters is { } declared && declared.Count == stub.ParameterNames.Count ? ": " + declared[index].Type : string.Empty)}) - first use: {first.Inputs[index]}");
-				var hints = script.IsXslt ? BizTalkXsltStub.Describe(script.Language, stripped) : BizTalkScriptStub.Hints(stripped);
-				if (hints.Count > 0) text.AppendLine("Detected behavior: " + string.Join("; ", hints) + ".");
-				foreach (var path in stub.Uses.SelectMany(use => targetsByFunctoid.TryGetValue(use.FunctoidId, out var fed) ? (IEnumerable<string>)fed : Array.Empty<string>()).Distinct(StringComparer.Ordinal))
-					if (recordNotes.TryGetValue(path, out var notes))
-						foreach (var note in notes) text.AppendLine($"Target record {path}: {note}.");
-				if (script.Alternates.Count > 0)
-					text.AppendLine($"Note: this functoid also holds {string.Join(", ", script.Alternates.Select(alternate => alternate.Language))} script text. BizTalk keeps one script per language and the map file does not name the active one; the {script.Language} script was chosen from the map's script precedence (one compiled example agrees). The others are appended to the original source below.");
-				var usages = stub.Uses.Take(XmlMappingFunctionCatalog.MaxUsages).Select(use =>
-					BizTalkScriptStub.Clip($"Map '{mapName}', functoid {use.FunctoidId}: inputs ({string.Join("; ", use.Inputs)})"
-						+ (targetsByFunctoid.TryGetValue(use.FunctoidId, out var targets) && targets.Count > 0 ? " -> feeds " + string.Join(", ", targets) : string.Empty),
-						XmlMappingFunctionCatalog.MaxUsageLength)).ToArray();
-				var original = script.Code.Trim();
-				foreach (var alternate in script.Alternates)
-					original += $"\n\n----- alternate {alternate.Language} script (not chosen) -----\n{alternate.Code.Trim()}";
-				return new XmlCustomFunctionDefinition
-				{
-					Name = stub.Name,
-					Description = BizTalkScriptStub.Clip(text.ToString().TrimEnd(), XmlMappingFunctionCatalog.MaxDescriptionLength),
-					Parameters = stub.ParameterNames.Select((name, index) => new XmlCustomFunctionParameter
-					{
-						Name = name,
-						Description = BizTalkScriptStub.Clip(stub.Signature?.Parameters is { } declared && declared.Count == stub.ParameterNames.Count ? declared[index].Type : "unknown type", XmlMappingFunctionCatalog.MaxDescriptionLength)
-					}).ToArray(),
-					OriginalSource = BizTalkScriptStub.Clip(original, XmlMappingFunctionCatalog.MaxOriginalSourceLength),
-					OriginalSourceLanguage = script.Language,
-					Usages = usages
-				};
+				Name = function.Name,
+				Description = function.Description,
+				Parameters = function.Parameters.Select(parameter => new XmlCustomFunctionParameter { Name = parameter.Name, Description = parameter.Description }).ToArray(),
+				OriginalSource = function.OriginalSource,
+				OriginalSourceLanguage = function.OriginalSourceLanguage,
+				Usages = function.Usages
 			}).ToArray();
-		}
-    }
+	}
 
-    private const int ScriptFid = 260;
+	private const int ScriptFid = 260;
     private const int LoopingFid = 424;
     private const int MassCopyFid = 802;
     private const int IterationFid = 474;
@@ -1180,14 +1076,4 @@ public static class BizTalkNativeMapConverter
     private static readonly HashSet<int> CumulativeFids = [324, 325, 326, 327, 328];
     private const int ValueMappingFlatteningFid = 374;
     private const int ValueMappingFid = 375;
-
-    private sealed class ScriptStub(string name, ScriptChoice script, BizTalkScriptSignature? signature, IReadOnlyList<string> parameterNames, bool isRecord)
-    {
-        public string Name { get; } = name;
-        public ScriptChoice Script { get; } = script;
-        public bool IsRecord { get; } = isRecord;
-        public BizTalkScriptSignature? Signature { get; } = signature;
-        public IReadOnlyList<string> ParameterNames { get; } = parameterNames;
-        public List<(int FunctoidId, string[] Inputs)> Uses { get; } = [];
-    }
 }

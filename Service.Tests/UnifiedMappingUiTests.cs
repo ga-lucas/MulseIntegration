@@ -369,8 +369,8 @@ public sealed class UnifiedMappingUiTests
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var rendered = await renderer.RenderComponentAsync<XmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
-            { ["Module"] = "xslt-render", ["Settings"] = XmlMapWorkspaceTests.XsltSettings() }));
+            var rendered = await renderer.RenderComponentAsync<XsltMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { ["Settings"] = XmlMapWorkspaceTests.XsltSettings() }));
             var html = rendered.ToHtmlString();
             Assert.Contains("Unified XML map editor", html);
             Assert.Contains("Inline XSLT remains authoritative and is not converted to native mapping JSON", html);
@@ -392,6 +392,45 @@ public sealed class UnifiedMappingUiTests
             Assert.Matches("aria-pressed=\"true\"[^>]*>Design</button>", visual.ToHtmlString());
             Assert.Contains("Generated XSLT is read-only", visual.ToHtmlString());
             Assert.Contains("XML mapping editor", visual.ToHtmlString());
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task XsltModuleSettings_UseIndependentEditorUnlessAnOwnedSettingIsExcluded(bool excludeSource)
+    {
+        using var http = new HttpClient(new WorkspaceHandler()) { BaseAddress = new Uri("http://localhost/") };
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IMulseApiClient>(new MulseApiClient(http))
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new NoJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var descriptor = new ModuleViewModel("XSLT-RENDER", "XSLT", "Render", "Stylesheet", [
+            new("xsltText", "XSLT text", "Source", false, "TextArea", "", []),
+            new("parametersJson", "Parameters JSON", "Parameters", false, "TextArea", "{}", []),
+            new("outputExtension", "Output extension", "Extension", false, "Text", ".xml", [])], [], [], []);
+        var settings = XmlMapWorkspaceTests.XsltSettings();
+        var original = JsonSerializer.Serialize(settings);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var rendered = await renderer.RenderComponentAsync<ModuleSettingsFields>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Descriptor"] = descriptor, ["Settings"] = settings,
+                ["ExcludedKeys"] = excludeSource ? new[] { "xsltText" } : Array.Empty<string>()
+            }));
+            var html = rendered.ToHtmlString();
+            if (excludeSource)
+            {
+                Assert.DoesNotContain("Unified XML map editor", html);
+                Assert.DoesNotContain("XSLT text", html);
+                Assert.Contains("Parameters JSON", html);
+                Assert.Contains("Output extension", html);
+            }
+            else
+            {
+                Assert.Contains("Unified XML map editor", html);
+                Assert.Contains("Inline XSLT remains authoritative", html);
+            }
+            Assert.Equal(original, JsonSerializer.Serialize(settings));
         });
     }
 

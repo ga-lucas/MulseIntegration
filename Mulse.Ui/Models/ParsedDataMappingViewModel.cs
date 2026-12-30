@@ -22,6 +22,8 @@ public sealed class ParsedDataFieldViewModel
     public string Missing { get; set; } = "Error";
     public string DefaultJson { get; set; } = "null";
     public bool FirstOccurrence { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FirstElementStringValue { get; set; }
     public string TransformModule { get; set; } = string.Empty;
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInputViewModel> TransformInputs { get; set; } = [];

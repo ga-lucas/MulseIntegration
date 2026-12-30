@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using Mulse.CompatibilityPack.Mapping;
+using Mulse.Modules.Mapping;
 
 namespace Service.Mapping;
 
@@ -66,7 +66,7 @@ internal static class BizTalkScriptStub
             foreach (var part in text.Split(','))
             {
                 var tokens = part.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (tokens.Length < 2 || !XmlMappingFunctionCatalog.IsIdentifier(tokens[^1])) { parsed = false; break; }
+                if (tokens.Length < 2 || !ParsedDataFormulaCatalog.IsIdentifier(tokens[^1])) { parsed = false; break; }
                 parameters.Add((string.Join(' ', tokens[..^1]), tokens[^1]));
             }
         return new(first.Groups[1].Value, first.Groups[2].Value, parsed ? parameters : null, matches.Count);

@@ -11,6 +11,83 @@ namespace Service.Tests;
 public sealed class StructuredXmlShapeUiTests
 {
     [Fact]
+    public void MapShapeProposalIsReviewedUndoableAndProducesNestedOutput()
+    {
+        var map = new ParsedDataMap { Fields =
+        [
+            new() { Kind = "Array", TargetPath = "/Rows", Fields =
+            [new() { Kind = "Array", TargetPath = "/Items", Fields = [new() { TargetPath = "/Value", SourcePath = "/source" }] }] },
+            new() { Kind = "Constant", TargetPath = "/Note", ConstantJson = "\"private-value\"" }
+        ] };
+        using var editor = Editor("{\"root\":{\"name\":\"Out\"}}", "{}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), System.Text.Json.JsonSerializer.Serialize(map, ParsedDataMapping.JsonOptions));
+        var before = Assert.IsType<string>(Get(editor, "_draftSnapshot"));
+        Invoke(editor, "ProposeMapShape");
+        Assert.Null(Get(editor, "_error"));
+        Assert.NotNull(Get(editor, "_mapShapeProposal"));
+        Assert.Equal(before, Get(editor, "_draftSnapshot"));
+        Assert.Empty(editor.SharedInputs!.Entries);
+        Invoke(editor, "ConfirmMapShape");
+        var after = Assert.IsType<string>(Get(editor, "_draftSnapshot"));
+        Assert.DoesNotContain("private-value", after, StringComparison.Ordinal);
+        var actual = XElement.Parse(Render(editor, "{\"Rows\":[{\"Items\":[{\"Value\":\"A\"},{\"Value\":\"B\"}]},{\"Items\":[{\"Value\":\"C\"}]}],\"Note\":\"hello\"}"));
+        Assert.True(XNode.DeepEquals(XElement.Parse("<Out><Rows><Items><Value>A</Value></Items><Items><Value>B</Value></Items></Rows><Rows><Items><Value>C</Value></Items></Rows><Note>hello</Note></Out>"), actual));
+        Assert.Throws<ArgumentException>(() => Render(editor, "{\"Rows\":[],\"Note\":null}"));
+        Invoke(editor, "UndoDraft");
+        Assert.Equal(before, Get(editor, "_draftSnapshot"));
+        Invoke(editor, "RedoDraft");
+        Assert.Equal(after, Get(editor, "_draftSnapshot"));
+    }
+
+    [Theory]
+    [InlineData("map")]
+    [InlineData("pending")]
+    [InlineData("shape")]
+    public void MapShapeProposalRejectsChangesDuringReview(string changed)
+    {
+        using var editor = Editor("{\"root\":{\"name\":\"Out\"}}", "{}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), "{\"fields\":[{\"targetPath\":\"/Value\",\"sourcePath\":\"/Value\"}]}");
+        var before = Get(editor, "_draftSnapshot");
+        Invoke(editor, "ProposeMapShape");
+        Assert.NotNull(Get(editor, "_mapShapeProposal"));
+        if (changed == "map") SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), "{}");
+        else if (changed == "pending") editor.SharedInputs!.Set(new object(), "Other mapping draft", "pending");
+        else { Draft(editor).Root!.Name = "Changed"; Invoke(editor, "MarkDirty"); before = Get(editor, "_draftSnapshot"); }
+        Invoke(editor, "ConfirmMapShape");
+        Assert.Contains("changed during review", Assert.IsType<string>(Get(editor, "_error")));
+        Assert.Equal(before, Get(editor, "_draftSnapshot"));
+        Assert.Empty(Draft(editor).Root!.Children);
+    }
+
+    [Theory]
+    [InlineData("{\"fields\":[{\"kind\":\"Constant\",\"targetPath\":\"/Bad~1Name\",\"constantJson\":\"1\"}]}")]
+    [InlineData("{\"fields\":[{\"kind\":\"Constant\",\"targetPath\":\"/Value\",\"constantJson\":\"null\"}]}")]
+    [InlineData("{\"fields\":[{\"kind\":\"Constant\",\"targetPath\":\"/Value\",\"constantJson\":\"[]\"}]}")]
+    public void MapShapeProposalRejectsUnrepresentableNamesAndUnknownShapes(string map)
+    {
+        using var editor = Editor("{\"root\":{\"name\":\"Out\"}}", "{}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), map);
+        var before = Get(editor, "_draftSnapshot");
+        Invoke(editor, "ProposeMapShape");
+        Assert.Contains("Cannot propose outputs", Assert.IsType<string>(Get(editor, "_error")));
+        Assert.Null(Get(editor, "_mapShapeProposal"));
+        Assert.Equal(before, Get(editor, "_draftSnapshot"));
+        Assert.Empty(editor.SharedInputs!.Entries);
+    }
+
+    [Fact]
+    public void MapShapeProposalDoesNotReplaceExistingOutput()
+    {
+        using var editor = Editor("{\"root\":{\"name\":\"Out\",\"children\":[{\"name\":\"Keep\"}]}}", "{}");
+        SetParameter(editor, nameof(StructuredXmlShapeEditor.MappingJson), "{\"fields\":[{\"targetPath\":\"/Value\",\"sourcePath\":\"/Value\"}]}");
+        var before = Get(editor, "_draftSnapshot");
+        Invoke(editor, "ProposeMapShape");
+        Assert.Contains("root must be empty", Assert.IsType<string>(Get(editor, "_error")));
+        Assert.Equal(before, Get(editor, "_draftSnapshot"));
+        Assert.Single(Draft(editor).Root!.Children);
+    }
+
+    [Fact]
     public void MapOutputHintsAreTransientScopedAndInvalidatedWhenTheMapChanges()
     {
         var map = new ParsedDataMap { Fields =

@@ -2291,7 +2291,7 @@ public sealed class XsltVisualProposalUiTests
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var settings = new Dictionary<string, string> { ["xsltText"] = XsltVisualProposalTests.Billing };
-            var rendered = await renderer.RenderComponentAsync<XmlMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Module"] = "xslt-render", ["Settings"] = settings }));
+            var rendered = await renderer.RenderComponentAsync<XsltMapEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Settings"] = settings }));
             var editor = activator.Editor!;
             await Prepare(editor);
             await Call(editor, "CompareAsync");

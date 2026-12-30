@@ -57,7 +57,7 @@
                     <button type="button" class="secondary-button" @onclick="ConfirmModuleChange">Replace renderer and clear settings</button>
                     <button type="button" class="secondary-button" @onclick="CancelModuleChange">Keep original renderer</button>
                 }
-                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" References="References" Changed="() => PersistChild(stage)" PipelineSample="() => PipelineSampleFor(stage, stageSettings, stageModule)" />
+                <ModuleSettingsFields @key="stage.Module" Descriptor="descriptor" Settings="stage.Settings" Modules="Modules" References="References" Changed="() => PersistChild(stage)" PipelineSample="() => PipelineSampleFor(stage, stageSettings, stageModule)" />
                 <button type="button" class="secondary-button" disabled="@(index == 0)" @onclick="() => Move(stage, -1)">Move stage earlier</button>
                 <button type="button" class="secondary-button" disabled="@(index == _stages.Count - 1)" @onclick="() => Move(stage, 1)">Move stage later</button>
                 <button type="button" class="secondary-button" @onclick="() => RequestRemove(stage)">Remove stage</button>

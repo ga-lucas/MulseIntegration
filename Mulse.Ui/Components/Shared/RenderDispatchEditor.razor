@@ -88,7 +88,7 @@
                         }
                         else
                         {
-                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" References="References" Changed="() => PersistChildChoice(choice)" ChoiceSample="@(!OdxMode && !NativeSelectionMode ? () => ChoiceSampleFor(choice, choiceSettings, choiceModule) : null)" />
+                            <ModuleSettingsFields @key="choice.Module" Descriptor="descriptor" Settings="choice.Settings" Modules="Modules" References="References" Changed="() => PersistChildChoice(choice)" ChoiceSample="@(!OdxMode && !NativeSelectionMode ? () => ChoiceSampleFor(choice, choiceSettings, choiceModule) : null)" />
                         }
                     }
                     else if (!string.IsNullOrEmpty(choice.Module))

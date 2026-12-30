@@ -25,6 +25,8 @@ public sealed class ParsedDataFieldMap
     public string Missing { get; set; } = "Error";
     public string DefaultJson { get; set; } = "null";
     public bool FirstOccurrence { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FirstElementStringValue { get; set; }
     public string TransformModule { get; set; } = string.Empty;
     public Dictionary<string, string> TransformSettings { get; set; } = [];
     public List<ParsedDataTransformInput> TransformInputs { get; set; } = [];
@@ -83,6 +85,8 @@ public static class ParsedDataMapping
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    public static bool IsBuiltInFormulaFunction(string name) => ParsedDataFormulaRuntime.IsBuiltIn(name);
+
     public static ParsedDataMap ReadMap(string json)
     {
         if (string.IsNullOrWhiteSpace(json) || json.Length > 262_144)
@@ -126,6 +130,9 @@ public static class ParsedDataMapping
             else if (field.DefaultJson != "null") throw new ArgumentException($"DefaultJson at '{field.TargetPath}' is only valid with the Default missing-value policy.");
             if (field.FirstOccurrence && (field.Kind != "Field" || !StructuredXml.IsStructuredPath(field.SourcePath) || field.SourcePath == "xml:/"))
                 throw new ArgumentException($"First-occurrence selection at '{field.TargetPath}' requires a structured XML scalar field path.");
+            if (field.FirstElementStringValue && (!field.FirstOccurrence || field.SourcePath.EndsWith("/text()", StringComparison.Ordinal)
+                || field.SourcePath[(field.SourcePath.LastIndexOf('/') + 1)..].StartsWith('@')))
+                throw new ArgumentException($"First-element string value at '{field.TargetPath}' requires first-occurrence selection of an XML element path.");
             if (field.Kind == "Constant") ParseJson(field.ConstantJson);
             if (field.Fields is null || field.Conditions is null || field.Conditions.Count > MaxConditions
                 || field.TransformChain is null || field.TransformChain.Count > MaxChainSteps)
@@ -411,9 +418,11 @@ public static class ParsedDataMapping
         }
         else
         {
+            var foundSource = false;
             if (field.Kind == "Field" && (field.Missing == "Default" || field.FirstOccurrence))
             {
                 var found = TryRead(scope.Select(field.SourceScope), field.SourcePath, out value, cancellationToken: state.CancellationToken);
+                foundSource = found;
                 if (!found)
                 {
                     if (field.Missing == "Default") value = ParseJson(field.DefaultJson);
@@ -432,6 +441,18 @@ public static class ParsedDataMapping
                     value = null;
                 }
                 else value = matches[0]?.DeepClone();
+            }
+            if (field.FirstElementStringValue && foundSource)
+            {
+                if (!StructuredXml.IsStructuredElement(value)) throw new ArgumentException($"Source field '{field.SourcePath}' must select an XML element in {location}.");
+                var element = (JsonObject)value!;
+                var nil = element["attributes"]!.AsArray().OfType<JsonObject>().Any(attribute =>
+                    attribute["name"] is JsonValue name && name.TryGetValue<string>(out var attributeName)
+                    && attributeName == "{http://www.w3.org/2001/XMLSchema-instance}nil"
+                    && attribute["value"] is JsonValue content && content.TryGetValue<string>(out var text) && text is "true" or "1");
+                if (nil || element["children"]!.AsArray().Any(StructuredXml.IsStructuredElement))
+                    throw new ArgumentException($"Source field '{field.SourcePath}' must select a scalar XML element that is not xsi:nil in {location}.");
+                value = JsonValue.Create(StructuredXml.ElementStringValue(element, state.CancellationToken));
             }
             if (field.Kind == "Object" && (value is not null || field.EmitObjectOnNull))
                 value = await MapObjectAsync(field.Fields, functions, scope.Child(value), state, location).ConfigureAwait(false);

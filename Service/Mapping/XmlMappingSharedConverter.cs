@@ -46,7 +46,7 @@ public static class XmlMappingSharedConverter
             || legacy.RecordConditions is null || legacy.CustomFunctions is null)
             throw new ArgumentException("Legacy XML mapping has unsupported versions or null collections.");
         if (legacy.Fields.Any(field => field is null || field.Operations is null))
-            throw new ArgumentException("Shared conversion currently supports repeated records with direct scalar links/constants and single-scope current/parent/root formulas, explicit empty containers, supported repeating-record conditions and the five legacy string operations. Mixed-scope formulas, selector scopes outside the proven formula guards and unsupported record-condition forms remain in the original map; no partial shared map was produced.");
+            throw new ArgumentException("Legacy XML mapping contains a null field or operations collection; no partial shared map was produced.");
 
         _ = new Mulse.CompatibilityPack.XmlMappingEngine(mappingJson, allowStubs: allowStubs);
         var sources = sourceSchemas.Count > 0 ? sourceSchemas : legacy.SourceSchemas;
@@ -149,6 +149,7 @@ public static class XmlMappingSharedConverter
                     .Where(scope => IsPathPrefix(scope.TargetPath, repeatScope.TargetPath)).OrderBy(scope => scope.TargetPath.Count).ToArray();
                 var formulaExpression = field.Expression;
                 var conditionExpression = field.Condition;
+                var mixedScope = false;
                 if (isRepeatedField)
                 {
                     formulaExpression = ExpandCustomFunctionsForScopeAnalysis(formulaExpression, legacy.CustomFunctions);
@@ -158,15 +159,20 @@ public static class XmlMappingSharedConverter
                         || (conditionExpression is not null && ContainsUnsupportedRepeatFormula(conditionExpression, legacy.CustomFunctions, activeRepeatScopes!, legacy.Namespaces)))
                         throw new ArgumentException($"Formula field '{field.TargetPath}' uses a source-reading custom function or unsupported record-scoped function inside a repeat; no partial shared map was produced.");
                     var scopedExpressions = conditionExpression is null ? new[] { formulaExpression } : [formulaExpression, conditionExpression];
-                    (sourceBasePath, formulaSourceScope) = ResolveFormulaSourceScope(scopedExpressions, activeRepeatScopes!, legacy.Namespaces);
+                    mixedScope = IsSupportedMixedFormula(scopedExpressions, activeRepeatScopes!, sourceRoot, sourceTree.Namespaces, legacy.Namespaces);
+                    if (mixedScope) sourceBasePath = activeRepeatScopes![^1].SourcePath;
+                    else (sourceBasePath, formulaSourceScope) = ResolveFormulaSourceScope(scopedExpressions, activeRepeatScopes!, legacy.Namespaces);
                 }
-                ValidateFormulaSources(formulaExpression, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, sourceBasePath, activeRepeatScopes);
-                if (conditionExpression is not null) ValidateFormulaSources(conditionExpression, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, sourceBasePath, activeRepeatScopes);
+                ValidateFormulaSources(formulaExpression, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, mixedScope ? null : sourceBasePath, activeRepeatScopes);
+                if (conditionExpression is not null) ValidateFormulaSources(conditionExpression, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, mixedScope ? null : sourceBasePath, activeRepeatScopes);
+                ParsedDataFormulaExpression ConvertFieldFormula(Mulse.CompatibilityPack.Mapping.XmlValueExpression expression)
+                    => mixedScope ? ConvertMixedFormula(expression, legacy.Namespaces, activeRepeatScopes!)
+                        : ConvertFormula(expression, legacy.Namespaces, sourceBasePath, isRepeatedField ? repeatScopes : null);
                 fieldMappings.Add(new()
                 {
                     Kind = "Formula", TargetPath = mappedTargetPointer, SourceScope = formulaSourceScope,
-                    Formula = ConvertFormula(formulaExpression, legacy.Namespaces, sourceBasePath, isRepeatedField ? repeatScopes : null),
-                    FormulaCondition = conditionExpression is null ? null : ConvertFormula(conditionExpression, legacy.Namespaces, sourceBasePath, isRepeatedField ? repeatScopes : null),
+                    Formula = ConvertFieldFormula(formulaExpression),
+                    FormulaCondition = conditionExpression is null ? null : ConvertFieldFormula(conditionExpression),
                     TransformChain = ConvertOperations(field.Operations)
                 });
                 if (!targetPath[^1].Attribute)
@@ -187,27 +193,34 @@ public static class XmlMappingSharedConverter
             if (string.IsNullOrWhiteSpace(field.SourcePath))
                 throw new ArgumentException($"Legacy field '{field.TargetPath}' has neither a source nor a constant.");
             var sourcePath = ParsePath(field.SourcePath, legacy.Namespaces, absolute: true);
-            if (repeatScope is not null && (sourcePath.Count != repeatScope.SourcePath.Count + 1 || !IsPathPrefix(repeatScope.SourcePath, sourcePath)))
-                throw new ArgumentException($"Source '{field.SourcePath}' is not a direct scalar field of its mapped repeat record.");
+            IReadOnlyList<PathSegment>? sourceBase = null;
+            var sourceScope = "Current";
+            if (repeatScope is not null)
+            {
+                var activeScopes = repeatScopes.Where(scope => IsPathPrefix(scope.TargetPath, repeatScope.TargetPath)).OrderBy(scope => scope.TargetPath.Count).ToArray();
+                sourceScope = MixedFormulaScope(sourcePath, activeScopes)
+                    ?? throw new ArgumentException($"Source '{field.SourcePath}' is not a direct scalar field of its mapped repeat, immediate parent or root record.");
+                sourceBase = sourceScope switch { "Current" => repeatScope.SourcePath, "Parent" => activeScopes[^2].SourcePath, _ => null };
+            }
             var sourceSchemaField = FindSchemaField(sourceRoot, sourceTree.Namespaces, sourcePath, "source");
             RequireSupportedScalar(sourceSchemaField, "source");
             var repeatsAtSource = repeatScope is not null ? sourceSchemaField.SelfRepeating : sourceSchemaField.Repeating;
             if ((repeatsAtSource && !field.FirstOccurrence) || sourceSchemaField.Nillable || sourceSchemaField.HasDefaultOrFixed)
                 throw new ArgumentException($"Source '{field.SourcePath}' repeats without first-occurrence selection, is nillable, or has a schema default/fixed value; its legacy selection semantics cannot yet be preserved by shared conversion.");
-            var sourceRequired = repeatScope is not null ? sourceSchemaField.RequiredHere : sourceSchemaField.Required;
+            var sourceRequired = repeatScope is not null && sourceScope != "Root" ? sourceSchemaField.RequiredHere : sourceSchemaField.Required;
             if (field.MissingValueBehavior == MissingXmlValueBehavior.Error && (!legacy.ValidateSource || !sourceRequired))
                 throw new ArgumentException($"Source '{field.SourcePath}' is not guaranteed present by enabled source-schema validation, so the legacy error-on-missing behavior cannot be guaranteed by the shared runtime.");
             if (field.MissingValueBehavior == MissingXmlValueBehavior.Default && field.DefaultValue is null)
                 throw new ArgumentException($"Legacy field '{field.TargetPath}' has no missing-value default.");
 
-            var scopedSourcePath = repeatScope is not null ? sourcePath.Skip(repeatScope.SourcePath.Count).ToArray() : sourcePath;
+            var scopedSourcePath = sourceBase is not null ? sourcePath.Skip(sourceBase.Count).ToArray() : sourcePath;
             var structuredPath = StructuredPath(scopedSourcePath);
             if (field.FirstOccurrence)
             {
-                var scalarPath = scopedSourcePath[^1].Attribute ? structuredPath : structuredPath + "/text()";
                 fieldMappings.Add(new()
                 {
-                    Kind = "Field", SourcePath = scalarPath, TargetPath = mappedTargetPointer, FirstOccurrence = true,
+                    Kind = "Field", SourcePath = structuredPath, TargetPath = mappedTargetPointer, SourceScope = sourceScope, FirstOccurrence = true,
+                    FirstElementStringValue = !scopedSourcePath[^1].Attribute,
                     Missing = field.MissingValueBehavior.ToString(),
                     DefaultJson = field.MissingValueBehavior == MissingXmlValueBehavior.Default ? JsonSerializer.Serialize(field.DefaultValue) : "null",
                     TransformChain = ConvertOperations(field.Operations)
@@ -216,7 +229,7 @@ public static class XmlMappingSharedConverter
             else
             {
                 var formula = new ParsedDataFormulaExpression { Kind = "Source", SourcePath = structuredPath };
-                var shared = new ParsedDataFieldMap { Kind = "Formula", TargetPath = mappedTargetPointer, Formula = formula, TransformChain = ConvertOperations(field.Operations) };
+                var shared = new ParsedDataFieldMap { Kind = "Formula", TargetPath = mappedTargetPointer, SourceScope = sourceScope, Formula = formula, TransformChain = ConvertOperations(field.Operations) };
                 if (field.MissingValueBehavior == MissingXmlValueBehavior.Omit)
                     shared.FormulaCondition = new() { Kind = "Function", Function = "LogicalExistence", Arguments = [new() { Kind = "Source", SourcePath = structuredPath }] };
                 else if (field.MissingValueBehavior == MissingXmlValueBehavior.Default)
@@ -269,8 +282,10 @@ public static class XmlMappingSharedConverter
                     .OrderBy(scope => scope.TargetPath.Count).ToArray();
                 if (ContainsUnsupportedRepeatFormula(condition, legacy.CustomFunctions, activeRepeatScopes, legacy.Namespaces))
                     throw new ArgumentException($"Record condition '{recordCondition.TargetPath}' uses a source-reading custom function or unsupported record-scoped function inside a repeat; no partial shared map was produced.");
-                ValidateFormulaSources(condition, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, repeatScope.SourcePath, activeRepeatScopes);
-                repeatScope.Map.ItemCondition = ConvertFormula(condition, legacy.Namespaces, repeatScope.SourcePath, activeRepeatScopes);
+                var mixedScope = IsSupportedMixedFormula([condition], activeRepeatScopes, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, allowSingleAncestor: true);
+                ValidateFormulaSources(condition, sourceRoot, sourceTree.Namespaces, legacy.Namespaces, mixedScope ? null : repeatScope.SourcePath, activeRepeatScopes);
+                repeatScope.Map.ItemCondition = mixedScope ? ConvertMixedFormula(condition, legacy.Namespaces, activeRepeatScopes)
+                    : ConvertFormula(condition, legacy.Namespaces, repeatScope.SourcePath, activeRepeatScopes);
                 continue;
             }
 
@@ -450,14 +465,15 @@ public static class XmlMappingSharedConverter
         if (current.HasValue) throw new ArgumentException($"Output container '{sourcePath}' overlaps a scalar target.");
     }
 
-    private static StructuredXmlElementShape BuildShape(OutputElement element, string path, bool root = false)
+    private static StructuredXmlElementShape BuildShape(OutputElement element, string path, bool root = false, string parentPath = "")
     {
+        var fullPath = parentPath + path;
         var result = new StructuredXmlElementShape { Name = ExpandedName(element.Name), Path = path, Repeat = element.Repeat, EmitEmpty = element.EmitEmpty, Missing = element.Missing };
         foreach (var attribute in element.Attributes)
-            result.Attributes.Add(new() { Name = ExpandedName(attribute.Name), Path = RelativePointer(attribute.ValuePath, path), Missing = attribute.Missing });
+            result.Attributes.Add(new() { Name = ExpandedName(attribute.Name), Path = RelativePointer(attribute.ValuePath, fullPath), Missing = attribute.Missing });
         if (element.HasValue && !root) result.Text = new() { Path = "", Missing = element.ValueMissing };
         foreach (var child in element.Elements)
-            result.Children.Add(BuildShape(child, Pointer([JsonName(child.Name)])));
+            result.Children.Add(BuildShape(child, Pointer([JsonName(child.Name)]), parentPath: fullPath));
         return result;
     }
 
@@ -578,7 +594,12 @@ public static class XmlMappingSharedConverter
         IReadOnlyList<RepeatScope> repeatScopes, IReadOnlyDictionary<string, string> namespaces)
     {
         if (expression.Kind == Mulse.CompatibilityPack.Mapping.XmlValueExpressionKind.Custom)
+        {
+            var definition = customFunctions.FirstOrDefault(function => function.Name == expression.Name);
+            if (definition?.Body is null)
+                return expression.Arguments.Any(argument => ContainsUnsupportedRepeatFormula(argument, customFunctions, repeatScopes, namespaces));
             return ContainsUnsupportedRepeatFormula(ExpandCustomFunctionsForScopeAnalysis(expression, customFunctions), customFunctions, repeatScopes, namespaces);
+        }
         if (expression.Function == Mulse.CompatibilityPack.Mapping.XmlMappingFunction.RecordPosition
             && !HasEnclosingRepeatPosition(expression, repeatScopes, namespaces)) return true;
         if (expression.Function == Mulse.CompatibilityPack.Mapping.XmlMappingFunction.RecordCount
@@ -617,11 +638,13 @@ public static class XmlMappingSharedConverter
             var arguments = current.Arguments.Select(argument => Expand(argument, parameters, depth + 1)).ToList();
             if (current.Kind != Mulse.CompatibilityPack.Mapping.XmlValueExpressionKind.Custom)
                 return current with { Arguments = arguments };
-            var definition = customFunctions.FirstOrDefault(function => function.Name == current.Name);
-            if (definition?.Body is null || !active.Add(definition.Name))
-                throw new ArgumentException($"Custom formula '{current.Name}' cannot be expanded within the shared conversion limits; no partial shared map was produced.");
+            var definition = customFunctions.FirstOrDefault(function => function.Name == current.Name)
+                ?? throw new ArgumentException($"Custom formula '{current.Name}' has no definition; no partial shared map was produced.");
             if (arguments.Count != definition.Parameters.Count)
                 throw new ArgumentException($"Custom formula '{definition.Name}' has an invalid argument count; no partial shared map was produced.");
+            if (definition.Body is null) return current with { Arguments = arguments };
+            if (!active.Add(definition.Name))
+                throw new ArgumentException($"Custom formula '{current.Name}' cannot be expanded within the shared conversion limits; no partial shared map was produced.");
             try
             {
                 var bindings = definition.Parameters.Zip(arguments).ToDictionary(pair => pair.First.Name, pair => pair.Second, StringComparer.Ordinal);
@@ -632,6 +655,47 @@ public static class XmlMappingSharedConverter
 
         static int CountNodes(Mulse.CompatibilityPack.Mapping.XmlValueExpression current)
             => 1 + current.Arguments.Sum(CountNodes);
+    }
+
+    private static bool IsSupportedMixedFormula(IReadOnlyList<Mulse.CompatibilityPack.Mapping.XmlValueExpression> expressions,
+        IReadOnlyList<RepeatScope> repeatScopes, XmlSchemaRoot sourceRoot, IReadOnlyDictionary<string, string> schemaNamespaces,
+        IReadOnlyDictionary<string, string> mappingNamespaces, bool allowSingleAncestor = false)
+    {
+        if (expressions.Any(ContainsRecordScopedFormulaFunction)) return false;
+        var paths = expressions.SelectMany(FormulaSourcePaths).Select(path => ParsePath(path, mappingNamespaces, absolute: true)).ToArray();
+        var scopes = paths.Select(path => MixedFormulaScope(path, repeatScopes)).Distinct(StringComparer.Ordinal).ToArray();
+        if (scopes.Any(scope => scope is null) || !(scopes.Length > 1 || allowSingleAncestor && scopes is ["Root" or "Parent"])) return false;
+        return paths.All(path =>
+        {
+            var field = FindSchemaField(sourceRoot, schemaNamespaces, path, "formula source");
+            return field.Scalar && !field.SelfRepeating && field.UnsupportedReason is null;
+        });
+    }
+
+    private static string? MixedFormulaScope(IReadOnlyList<PathSegment> path, IReadOnlyList<RepeatScope> repeatScopes)
+    {
+        var current = repeatScopes[^1].SourcePath;
+        if (path.Count == current.Count + 1 && IsPathPrefix(current, path)) return "Current";
+        if (repeatScopes.Count > 1)
+        {
+            var parent = repeatScopes[^2].SourcePath;
+            if (path.Count == parent.Count + 1 && IsPathPrefix(parent, path)) return "Parent";
+        }
+        return path.Count == 2 ? "Root" : null;
+    }
+
+    private static ParsedDataFormulaExpression ConvertMixedFormula(Mulse.CompatibilityPack.Mapping.XmlValueExpression expression,
+        IReadOnlyDictionary<string, string> namespaces, IReadOnlyList<RepeatScope> repeatScopes)
+    {
+        var scopes = FormulaSourcePaths(expression).Select(path => MixedFormulaScope(ParsePath(path, namespaces, absolute: true), repeatScopes)).Distinct(StringComparer.Ordinal).ToArray();
+        if (scopes.Length == 0 || scopes is ["Current"]) return ConvertFormula(expression, namespaces, repeatScopes[^1].SourcePath);
+        if (scopes is ["Parent"])
+            return new() { Kind = "Function", Function = "ParentScope", Arguments = [ConvertFormula(expression, namespaces, repeatScopes[^2].SourcePath)] };
+        if (scopes is ["Root"])
+            return new() { Kind = "Function", Function = "RootScope", Arguments = [ConvertFormula(expression, namespaces)] };
+        var result = ConvertFormula(expression with { Arguments = [] }, namespaces, repeatScopes[^1].SourcePath);
+        result.Arguments = expression.Arguments.Select(argument => ConvertMixedFormula(argument, namespaces, repeatScopes)).ToList();
+        return result;
     }
 
     private static (IReadOnlyList<PathSegment>? SourceBasePath, string SourceScope) ResolveFormulaSourceScope(

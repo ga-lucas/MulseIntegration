@@ -73,6 +73,33 @@ public sealed class XsltTemplatePreviewTests
         Assert.Equal(original, JsonSerializer.Serialize(settings));
     }
 
+    [Theory]
+    [InlineData("xslt-render")]
+    [InlineData("render-pipeline")]
+    [InlineData("render-dispatch")]
+    public void InlineParametersSurviveStandalonePipelineAndDispatch(string module)
+    {
+        const string stylesheet = """
+            <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:output omit-xml-declaration="yes"/><xsl:param name="label"/><xsl:param name="number"/>
+              <xsl:template match="/"><Result><xsl:value-of select="$label"/><xsl:value-of select="$number"/></Result></xsl:template>
+            </xsl:stylesheet>
+            """;
+        var inline = new Dictionary<string, string> { ["xsltText"] = stylesheet, ["parametersJson"] = "{\"label\":\"id:\",\"number\":42}" };
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var settings = module switch
+        {
+            "render-pipeline" => new Dictionary<string, string> { ["stagesJson"] = JsonSerializer.Serialize(new[] { new RenderPipelineStage("xslt-render", inline) }, options) },
+            "render-dispatch" => new Dictionary<string, string> { ["metadataKey"] = "MapName", ["casesJson"] = JsonSerializer.Serialize(new[] { new RenderDispatchCase { Value = "selected", Module = "xslt-render", Settings = inline } }, options) },
+            _ => inline
+        };
+        var original = JsonSerializer.Serialize(settings);
+        var result = XmlMapWorkspacePreview.Evaluate(new(module, settings, "<Input/>", SelectionValue: module == "render-dispatch" ? "selected" : null), TestContext.Current.CancellationToken);
+        Assert.Equal("<Result>id:42</Result>", result.OutputXml);
+        Assert.Equal(stylesheet, module == "render-pipeline" ? Assert.Single(result.Stages!).Xslt : result.Xslt);
+        Assert.Equal(original, JsonSerializer.Serialize(settings));
+    }
+
     [Fact]
     public async Task FiniteRecursiveNamedTemplates_MatchRuntime()
     {

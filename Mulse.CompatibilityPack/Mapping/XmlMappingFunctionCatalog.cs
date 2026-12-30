@@ -1,17 +1,19 @@
+using Mulse.Modules.Mapping;
+
 namespace Mulse.CompatibilityPack.Mapping;
 
 /// <summary>Argument counts and limits shared by the engine, the converter and the editor.</summary>
 public static class XmlMappingFunctionCatalog
 {
-    public const int MaxDepth = 16;
-    public const int MaxNodes = 128;
-    public const int MaxConstantLength = 4096;
-    public const int MaxCustomFunctions = 64;
-    public const int MaxCustomParameters = 16;
-    public const int MaxOriginalSourceLength = 16384;
-    public const int MaxDescriptionLength = 4096;
-    public const int MaxUsages = 64;
-    public const int MaxUsageLength = 1024;
+    public const int MaxDepth = ParsedDataFormulaCatalog.MaxDepth;
+    public const int MaxNodes = ParsedDataFormulaCatalog.MaxNodes;
+    public const int MaxConstantLength = ParsedDataFormulaCatalog.MaxConstantLength;
+    public const int MaxCustomFunctions = ParsedDataFormulaCatalog.MaxCustomFunctions;
+    public const int MaxCustomParameters = ParsedDataFormulaCatalog.MaxCustomParameters;
+    public const int MaxOriginalSourceLength = ParsedDataFormulaCatalog.MaxOriginalSourceLength;
+    public const int MaxDescriptionLength = ParsedDataFormulaCatalog.MaxDescriptionLength;
+    public const int MaxUsages = ParsedDataFormulaCatalog.MaxUsages;
+    public const int MaxUsageLength = ParsedDataFormulaCatalog.MaxUsageLength;
 
     public static (int Min, int Max) Arity(XmlMappingFunction function) => function switch
     {
@@ -117,10 +119,8 @@ public static class XmlMappingFunctionCatalog
         _ => throw new ArgumentOutOfRangeException(nameof(function))
     };
 
-    /// <summary>Custom function and parameter names
-    public static bool IsIdentifier(string? name)
-        => !string.IsNullOrEmpty(name) && name.Length <= 64 && (char.IsAsciiLetter(name[0]) || name[0] == '_')
-            && name.All(static character => char.IsAsciiLetterOrDigit(character) || character == '_');
+    /// <summary>Checks custom function and parameter names.</summary>
+    public static bool IsIdentifier(string? name) => ParsedDataFormulaCatalog.IsIdentifier(name);
 
     /// <summary>Every absolute source path an expression reads.</summary>
     public static IEnumerable<string> SourcePaths(XmlValueExpression expression)

@@ -4,8 +4,9 @@
 @implements IDisposable
 
 <details>
-    <summary>XSD schema trees and BizTalk map import</summary>
-    <HelpTooltip Label="Schemas and import">Paste an XSD or select up to 16 files per side, including imported namespaces. Inspection alone does not save schemas; applied proposals include runtime validation. External files/network locations are never resolved. Saved mapping JSON, including schemas, is limited to 1 MiB characters.</HelpTooltip>
+    <summary>XSD schema trees</summary>
+    <HelpTooltip Label="Schemas">Paste an XSD or select up to 16 files per side, including imported namespaces. Inspection alone does not save schemas. External files/network locations are never resolved. Saved mapping JSON, including schemas, is limited to 1 MiB characters.</HelpTooltip>
+    <p>To import a BizTalk map, use the shared structured XML map editor.</p>
     @if (_error is not null)
     {
         <p class="status-banner error" role="alert">@_error</p>
@@ -26,77 +27,25 @@
     <button class="secondary-button" disabled="@(_busy || _sourceSelection is null || _targetSelection is null)" @onclick="AddSelectedAsync">Add selected scalar field mapping</button>
     <button class="secondary-button" disabled="@_busy" @onclick="AttachSchemasAsync">Use supplied XSDs for runtime validation</button>
     <HelpTooltip Label="Runtime validation">Optional sources require an explicit missing-value policy. Repeating/record values cannot be added as scalar mappings. Attaching schemas upgrades the mapping to version 2 and validates input and output in preview and execution; it does not approve an imported flow.</HelpTooltip>
-    <button class="secondary-button" disabled="@(_busy || string.IsNullOrWhiteSpace(CurrentMapping))" @onclick="ProposeSharedConversionAsync">Create shared-engine migration candidate</button>
-    <HelpTooltip Label="Shared-engine migration candidate">Review-only conversion supports schema-backed scalar links/constants, first-occurrence selection, missing-value policies, empty output containers, nested or independent repeats with direct scalar fields, supported repeat conditions, formula trees/custom functions including parameterized RecordCount, RecordPosition, IndexValue and cumulative helpers, and all five string operations. Repeat formulas include enclosing RecordPosition, descendant and non-enclosing-scope RecordCount selectors, single-scope current/parent/root formula reads, nested and eligible non-enclosing-scope IndexValue selections, root-level record/value folds and bounded descendant-record folds with optional predicates. Mixed-scope and other unsupported semantics fail closed. The proposal never replaces the active map or proves equivalence; compare full outputs/failures and use a separate reviewed owner change.</HelpTooltip>
-    @if (_sharedProposal is { } sharedProposal)
-    {
-        @foreach (var warning in sharedProposal.Warnings)
-        {
-            <p class="warning-panel" role="status">@warning</p>
-        }
-        <details><summary>Shared mapping JSON</summary><pre>@sharedProposal.MappingJson</pre></details>
-        <details><summary>XML output shape JSON</summary><pre>@sharedProposal.ShapeJson</pre></details>
-        <details><summary>Structured renderer settings</summary><pre>sourceSchemasJson: @sharedProposal.SourceSchemasJson
- targetSchemasJson: @sharedProposal.TargetSchemasJson
- sourceRoot: @(sharedProposal.SourceRoot ?? "(not asserted)")
- validateSource: @sharedProposal.ValidateSource.ToString().ToLowerInvariant()
- validateTarget: @sharedProposal.ValidateTarget.ToString().ToLowerInvariant()</pre></details>
-        <p role="status">Candidate only; the old renderer has been retired and cannot be compared through production runtime preview. Create and test shared maps in the structured XML workspace.</p>
-    }
-    <label class="field-label">BizTalk map XML (.btm)</label>
-    <textarea class="sample-textarea" aria-label="BizTalk map XML" value="@_mapXml" @oninput="e => { _mapXml = e.Value?.ToString() ?? string.Empty; Invalidate(); }"></textarea>
-    <InputFile OnChange="ReadMapAsync" accept=".btm" disabled="@_busy" />
-    <button class="secondary-button" disabled="@_busy" @onclick="ConvertAsync">Create native map proposal</button>
-    XSLT scripting functoids also become stubs; one that builds a whole record is only documented, and that record must be mapped natively before the stub is deleted. Unknown functoids and unsupported targets fail explicitly; no partial map replaces your work.
-    @if (_proposal is { } proposal)
-    {
-        @foreach (var warning in proposal.Warnings)
-        {
-            <p class="warning-panel">@warning</p>
-        }
-        @if (proposal.PendingFunctions is { Count: > 0 } pending)
-        {
-            <p class="warning-panel" role="status">Stubs to implement after applying: @string.Join(", ", pending). The map fails closed until each has a formula (see Custom functions in the mapping editor).</p>
-        }
-        <details><summary>Proposed native mapping JSON</summary><pre>@proposal.MappingJson</pre></details>
-        <details><summary>Proposed XSLT</summary><pre>@proposal.Xslt</pre></details>
-        @if (_confirmProposal)
-        {
-            <p role="alert">Replace the entire current mapping with this proposal? This changes the draft and can be undone in the map editor.</p>
-            <button class="secondary-button" @onclick="() => ApplyProposalAsync(proposal.MappingJson)">Confirm replacement</button>
-            <button class="secondary-button" @onclick="() => _confirmProposal = false">Keep current mapping</button>
-        }
-        else
-        {
-            <button class="secondary-button" @onclick="ReviewProposal">Replace this node's mapping with proposal</button>
-        }
-        <HelpTooltip Label="Apply proposal">This replaces only the selected mapping, not its flow provenance. Imported flows stay blocked. Save the flow to persist the change.</HelpTooltip>
-    }
 </details>
 
 @code {
-    [Parameter] public EventCallback<string> Applied { get; set; }
     [Parameter] public EventCallback<XmlSchemaFieldPairViewModel> FieldAdded { get; set; }
     [Parameter] public EventCallback<XmlMappingSchemasViewModel> SchemasApplied { get; set; }
     [Parameter] public EventCallback SchemaInputsChanged { get; set; }
     [Parameter] public EventCallback<XmlMappingTreesViewModel> TreesChanged { get; set; }
     [Parameter] public string CurrentMapping { get; set; } = string.Empty;
-    [Parameter] public PendingMappingInputs Inputs { get; set; } = new();
-    private long _proposalInputRevision;
     private string? _loadedMapping;
     private string _sourceXsd = string.Empty;
     private string _targetXsd = string.Empty;
-    private string _mapXml = string.Empty;
     private IReadOnlyList<string> _sourceFiles = [];
     private IReadOnlyList<string> _targetFiles = [];
     private XmlSchemaTreeViewModel? _sourceTree;
     private XmlSchemaTreeViewModel? _targetTree;
     private XmlSchemaSelectionViewModel? _sourceSelection;
     private XmlSchemaSelectionViewModel? _targetSelection;
-    private NativeMapConversionViewModel? _proposal;
-    private SharedXmlMappingConversionViewModel? _sharedProposal;
     private string? _error;
-    private bool _busy, _confirmProposal;
+    private bool _busy;
     private int _revision;
 
     public void Dispose() => _revision++;
@@ -110,32 +59,9 @@
         }
     }
 
-    private void ReviewProposal()
-    {
-        if (_proposal is null) { _error = "Create a proposal before reviewing replacement."; return; }
-        _error = null;
-        _proposalInputRevision = Inputs.Revision;
-        _confirmProposal = true;
-    }
-
-    private async Task ApplyProposalAsync(string value)
-    {
-        if (!_confirmProposal || _proposal is null || _proposal.MappingJson != value || _proposalInputRevision != Inputs.Revision)
-        {
-            _confirmProposal = false;
-            _error = "The proposal or unapplied mapping input changed since review. Review the replacement again.";
-            return;
-        }
-        Invalidate();
-        await Applied.InvokeAsync(value);
-    }
-
     private void Invalidate()
     {
         _revision++;
-        _confirmProposal = false;
-        _proposal = null;
-        _sharedProposal = null;
         _error = null;
     }
 
@@ -177,21 +103,6 @@
         finally { _busy = false; }
     }
 
-    private async Task ReadMapAsync(InputFileChangeEventArgs args)
-    {
-        Invalidate();
-        _busy = true;
-        var revision = _revision;
-        _mapXml = string.Empty;
-        try
-        {
-            var text = await ReadAsync(args.File);
-            if (revision == _revision) _mapXml = text;
-        }
-        catch (Exception exception) { if (revision == _revision) _error = $"Unable to read map file: {exception.Message}"; }
-        finally { _busy = false; }
-    }
-
     private static async Task<string> ReadAsync(IBrowserFile file)
     {
         await using var stream = file.OpenReadStream(2_000_000);
@@ -217,35 +128,6 @@
             }
         }
         catch (Exception exception) { if (revision == _revision) _error = $"Unable to inspect XSDs: {exception.Message}"; }
-        finally { _busy = false; }
-    }
-
-    private async Task ConvertAsync()
-    {
-        Invalidate();
-        _busy = true;
-        var revision = _revision;
-        try
-        {
-            var result = await ApiClient.ImportNativeXmlMappingAsync(new(_mapXml, Schemas(true), Schemas(false)), CancellationToken.None);
-            if (revision == _revision) _proposal = result;
-        }
-        catch (Exception exception) { if (revision == _revision) _error = $"Unable to convert map; existing mapping preserved: {exception.Message}"; }
-        finally { _busy = false; }
-    }
-
-    private async Task ProposeSharedConversionAsync()
-    {
-        Invalidate();
-        _busy = true;
-        var revision = _revision;
-        try
-        {
-            var result = await ApiClient.ProposeSharedXmlMappingConversionAsync(
-                new(CurrentMapping, Schemas(true), Schemas(false)), CancellationToken.None);
-            if (revision == _revision) _sharedProposal = result;
-        }
-        catch (Exception exception) { if (revision == _revision) _error = $"Unable to create shared-engine candidate; active mapping preserved: {exception.Message}"; }
         finally { _busy = false; }
     }
 

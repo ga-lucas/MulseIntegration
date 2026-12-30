@@ -355,8 +355,16 @@
     private async Task PreviewAsync()
     {
         if (_disposed || _busy || string.IsNullOrWhiteSpace(_sample) || !ReferenceEquals(_owner, Settings)) return;
+        if (!SourceCurrent() || _mappingSettings.GetValueOrDefault("mappingJson", "") != _mappingJson || Inputs.HasEntries)
+        {
+            InvalidatePreview();
+            _error = "Apply or discard pending mapping inputs and wait for mapping edits to finish before previewing.";
+            return;
+        }
         var revision = ++_previewRevision;
         var owner = Settings;
+        var inputs = Inputs;
+        var inputRevision = inputs.Revision;
         var signature = JsonSerializer.Serialize(new { Settings, _sample, _expected, _allowTrustedPlugins });
         var cancellation = _previewCancellation = new CancellationTokenSource();
         _busy = true;
@@ -368,6 +376,8 @@
             [new("sample.xml", _sample, "application/xml", new Dictionary<string, string>())], expected,
             _allowTrustedPlugins, expected is null ? null : ["application/xml"]);
         bool IsCurrent() => !_disposed && revision == _previewRevision && ReferenceEquals(owner, Settings)
+            && ReferenceEquals(inputs, Inputs) && inputRevision == inputs.Revision && !inputs.HasEntries
+            && SourceCurrent() && _mappingSettings.GetValueOrDefault("mappingJson", "") == _mappingJson
             && signature == JsonSerializer.Serialize(new { Settings, _sample, _expected, _allowTrustedPlugins });
         try
         {
@@ -381,7 +391,11 @@
         {
             if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null;
             cancellation.Dispose();
-            if (IsCurrent()) _busy = false;
+            if (!_disposed && revision == _previewRevision && ReferenceEquals(owner, Settings))
+            {
+                _busy = false;
+                if (!IsCurrent()) _error = "The mapping or pending inputs changed during preview. Apply or discard edits, then preview again.";
+            }
         }
     }
 
